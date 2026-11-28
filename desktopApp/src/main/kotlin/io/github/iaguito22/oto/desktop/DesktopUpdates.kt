@@ -137,7 +137,8 @@ internal fun rememberDesktopUpdates(prefs: Prefs, quit: () -> Unit): DesktopUpda
 internal val installerScript = """
     Wait-Process -Id ${'$'}env:OTO_UPDATE_PARENT_PID -ErrorAction SilentlyContinue
     try {
-        ${'$'}arguments = '/i "' + ${'$'}env:OTO_UPDATE_MSI + '"'
+        # Solo la barra de progreso: sin el asistente en inglés ni «la carpeta ya existe» (Iago, 28/11, 2.3.0 → 2.3.1).
+        ${'$'}arguments = '/i "' + ${'$'}env:OTO_UPDATE_MSI + '" /passive /norestart'
         Start-Process -FilePath (Join-Path ${'$'}env:SystemRoot 'System32\msiexec.exe') -ArgumentList ${'$'}arguments -Wait
     } finally {
         Remove-Item -LiteralPath ${'$'}env:OTO_UPDATE_MSI -ErrorAction SilentlyContinue

@@ -42,7 +42,7 @@ class DesktopUpdatesTest {
                         if (Get-Process -Id ${'$'}env:OTO_UPDATE_PARENT_PID -ErrorAction SilentlyContinue) { throw 'Oto sigue abierto' }
                         if (${'$'}FilePath -like '*msiexec.exe') {
                             if (-not ${'$'}Wait) { throw 'No espera al instalador' }
-                            if (${'$'}ArgumentList -cne ('/i "' + ${'$'}env:OTO_UPDATE_MSI + '"')) { throw 'Ruta MSI alterada' }
+                            if (${'$'}ArgumentList -cne ('/i "' + ${'$'}env:OTO_UPDATE_MSI + '" /passive /norestart')) { throw 'Ruta MSI alterada o con asistente' }
                             Write-Output 'instalador invocado'
                             ${if (installerFails) "throw 'No se pudo abrir el instalador'" else ""}
                         } elseif (${'$'}FilePath -ceq ${'$'}env:OTO_UPDATE_RELAUNCH) {
