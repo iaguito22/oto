@@ -5,7 +5,7 @@
 ## Tras la 2.3.0
 
 - Móvil, mala conexión: corte entre el final de «Mezclando» y B (28/11). Hipótesis, sin confirmar: mientras se bajaba B entera de principio a fin, SimpleCache bloqueaba lo que le faltaba; el puente leía su tramo de B por la red sin guardarlo y la sesión, al saltar a B, lo volvía a pedir. Ahora la descarga entera se para cuando el puente va a leer B. Sin oír. Si vuelve, mirar en `oto.mix` «salta a B en … (tramo en caché: …)» y «B lista / AÚN CARGANDO a los … ms».
-- Actualizador: 2.3.0 → 2.3.1 probado de verdad el 28/11 (ver `releases.md`), pero la 2.3.0 abre el asistente del MSI en inglés y pide 4 clics. Desde la 2.3.1 el script usa `msiexec /passive /norestart` (solo barra de progreso): comprobarlo con la 2.3.2. Además, un perfil que consultó hace menos de 6 h no ve la versión nueva hasta que pasan.
+- Actualizador: 2.3.0 → 2.3.1 probado de verdad el 28/11 (ver `releases.md`), pero la 2.3.0 abre el asistente del MSI en inglés y pide 4 clics. La 2.3.1 publicada (archivos sustituidos el 28/11) y la instalada en el PC usan `msiexec /passive /norestart` (solo barra de progreso): comprobarlo con la 2.3.2. Además, un perfil que consultó hace menos de 6 h no ve la versión nueva hasta que pasan.
 - Revisión del 28/11 (dudas, sin arreglar): el fondo vivo usa la gráfica dedicada aunque «Gráfica dedicada» esté apagada, y el texto de ese ajuste ya no es del todo cierto (`LiveWallpaper.kt`, `SettingsSpace.kt`): que Iago decida. En Android, si el puente se cancela después de parar la descarga entera de B, esta no se retoma (`wholeNextParkedId`).
 
 ## Bugs (noche de pruebas 23/11)

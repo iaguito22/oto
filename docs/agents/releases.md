@@ -8,6 +8,7 @@
 - SHA-256: Setup `8e1c96b6…9a92`, MSI `1bdb9d07…ca77`, DEB `88887ad1…970c`, Arch `4f10ba1d…403a`, APK `d390b479…bc12`, Android 12 `febc15a9…ca71`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-11-28\release-2.3.1`.
 - Pruebas: core 309 (10 omitidas), escritorio 237 (16), Android 126 (1), 0 fallos. Actions: «Tests» 46192936306, «Comprobar paquetes Linux» 46192994659 y «Comprobar paquete Arch» 46192996963, correctas.
 - Actualizador probado de punta a punta: la Oto 2.3.0 instalada, abierta con un perfil aislado (`APPDATA`/`LOCALAPPDATA` propios), vio la 2.3.1, la bajó (~10 s), se cerró y lanzó `msiexec /i`. El asistente del MSI (en inglés) pidió Next, «la carpeta ya existe» → Yes, Install y Finish. Después: una sola entrada «Oto 2.3.1», `jpackage.app-version=2.3.1`, MSI descargado borrado y Oto reabierto solo (en el mismo perfil aislado). Arreglado para las siguientes en `d4b1ce8`: `/passive /norestart`.
+- **28/11 ~23:50, archivos de escritorio SUSTITUIDOS (`--clobber`) por petición de Iago** con `c0c750d` (actualizador con `/passive`): Setup `6d84bcd5…c2df`, MSI `d8500d5b…1d48`, DEB `e149f6d6…8a95`, Arch `cd7920d4…4729`; APK y Android 12 sin cambios. La etiqueta sigue en `a71f418`; notas con «Actualización del 28/11 (noche)». Los `digest` coinciden. Reinstalada en el PC de Iago (desinstalar + MSI con `/passive`, código 0; JAR `A0F4C960…1B1E` igual al compilado; perfil intacto). Desde aquí, la próxima versión se instala desde la app sin asistente: comprobarlo con la 2.3.2.
 
 ## Release 2.3.0 — 26/11/2026
 
