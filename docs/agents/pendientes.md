@@ -37,7 +37,7 @@ No eran bugs: el DJ normal sale hasta 75 s antes del final porque así lo pidió
 ## Mejoras
 
 - Vincular el móvil habitual con el PC (Dispositivos/QR) y comprobar la sincronización con los perfiles reales; probado solo con datos aislados.
-- Duplicados de YouTube: quedan grupos sin auditar (`../playlist-audit.json`). No borrar solo por nombre.
+- Duplicados de YouTube: los 24 grupos de `../playlist-audit.json` están auditados (28/11; propuesta en `scratchpad/duplicados/INFORME.md`: 8 seguros, 14 dudosos, 2 distintos). Falta que Iago decida y abra cada lista en YouTube antes de borrar: no se pudieron leer sin su sesión. No borrar solo por nombre.
 - MSI y lanzador sin firma Authenticode: no prometer que no salga SmartScreen.
 - Idea (22/11, sin empezar): llevar a Oto la barra del laboratorio visual (`scratchpad/laboratorio-visual`): medidores por instrumento y mapa de la canción con secciones, subidas, drops y respiros. A Iago le sirve para ver «cómo piensa» el análisis; quizá útil para revisar las mezclas del DJ.
 - Fondo de escritorio vivo (23/11): con los valores por defecto (barras en anillo, 120 fps, sin partículas) gasta ~0,5 núcleos y ~32 % de la gráfica integrada (a 30 fps, ~0,17 y ~14 %) y ~300 MB más de RAM (casi todo la propia ventana a pantalla completa); con el escritorio tapado, 0. Bajar la RAM (el fondo de pantalla ya se guarda al tamaño del monitor). Falta: «Calidad» (resolución), varios monitores probados de verdad y que Iago lo oiga. 24/11: cada 10-20 s hay un cuadro de ~0,2 s que no sale del fondo (su cálculo y dibujo < 15 ms; ni la letra ni la consulta del fondo de pantalla): mirar con JFR si es la ventana principal. Clics de la hora/controles probados con `WidgetInput` pero no con el ratón de verdad.
