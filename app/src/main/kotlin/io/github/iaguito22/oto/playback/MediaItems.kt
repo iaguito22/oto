@@ -86,6 +86,15 @@ internal fun Player.queueOrder(shuffled: Boolean = shuffleModeEnabled): List<Int
     }
 }
 
+/**
+ * Cuántas quedan detrás de [current] (índice físico) en el orden de reproducción [order]. Con aleatorio no es
+ * «total − índice − 1»: la que suena puede ser la última física y la primera en sonar.
+ */
+internal fun songsAhead(order: List<Int>, current: Int): Int {
+    val at = order.indexOf(current)
+    return if (at < 0) 0 else order.size - at - 1
+}
+
 internal fun pendingManualIndices(player: Player, order: List<Int>, current: Int): Set<Int> =
     if (current < 0) emptySet() else order.drop(current + 1).takeWhile { player.getMediaItemAt(it).isManual }.toSet()
 

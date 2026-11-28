@@ -128,6 +128,8 @@ class PlaybackService : MediaLibraryService() {
     private var prefetchJob: Job? = null
     private var wholeNextJob: Job? = null
     private var wholeNextId: String? = null
+    /** La siguiente cuyo tramo ya lee el puente: no se vuelve a bajar entera (ver `onIncomingSliceNeeded`). */
+    private var wholeNextParkedId: String? = null
     @Volatile private var wholeNextWriter: CacheWriter? = null
     @Volatile private var writer: CacheWriter? = null
     private var prefetched = emptyList<String>()
@@ -301,6 +303,13 @@ class PlaybackService : MediaLibraryService() {
                 scope.launch(Dispatchers.Default) {
                     runCatching { audioAnalyzer.analyzeIfCached(id, key) }
                 }
+            },
+            onIncomingSliceNeeded = { id ->
+                if (wholeNextId == id && wholeNextJob?.isActive == true) {
+                    cancelWholeNext()
+                    MixLog.i("precarga: se para la descarga entera de $id (el puente lee su tramo)")
+                }
+                wholeNextParkedId = id
             },
         )
         crossfade.start()
@@ -565,7 +574,7 @@ class PlaybackService : MediaLibraryService() {
         val wholeNext = nextId != null && (dj != null || smartMix) && !(saver && connectivity.isActiveNetworkMetered)
         // La siguiente entera va aparte: que el DJ cambie la 2.ª o la 3.ª de la cola no corta su descarga (la necesita
         // el puente). Solo se rehace si cambia la siguiente.
-        if (wholeNext) prefetchWholeNext(nextId!!) else cancelWholeNext()
+        if (wholeNext && nextId != wholeNextParkedId) prefetchWholeNext(nextId!!) else if (!wholeNext) cancelWholeNext()
         // Las cabeceras de la 2.ª y la 3.ª esperan a la siguiente entera (la que necesita el puente: con mala conexión
         // no deben quitarle ancho de banda).
         val wholeFirst = if (wholeNext) wholeNextJob else null
@@ -921,10 +930,13 @@ class PlaybackService : MediaLibraryService() {
     private fun autoplay() {
         if (preserveTransferredQueue && !player.playWhenReady) return
         if (!list || radio != null || auto != null || dj != null || player.repeatMode != Player.REPEAT_MODE_OFF || player.mediaItemCount == 0) return
-        if (player.mediaItemCount - player.currentMediaItemIndex - 1 > RADIO_AHEAD) return
+        // En el orden en que suena: con aleatorio, la última física puede ser la primera en sonar (Iago, 28/11:
+        // aleatorio de una lista en Android Auto y salían canciones que no eran de ella).
+        val order = player.queueOrder()
+        if (songsAhead(order, player.currentMediaItemIndex) > RADIO_AHEAD) return
         val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }.filter { !it.isAuto }
             .map { Shuffle.Item(it.mediaId, it.mediaMetadata.artist?.toString().orEmpty(), null) }
-        auto = Autoplay(Autoplay.seeds(items, player.getMediaItemAt(player.mediaItemCount - 1).mediaId, liked))
+        auto = Autoplay(Autoplay.seeds(items, player.getMediaItemAt(order.last()).mediaId, liked))
         topUpRadio()
     }
 
@@ -946,7 +958,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         if (auto == null || radioJob?.isActive == true) return
-        if (player.mediaItemCount - player.currentMediaItemIndex - 1 > RADIO_AHEAD) return
+        if (songsAhead(player.queueOrder(), player.currentMediaItemIndex) > RADIO_AHEAD) return
         radioJob = scope.launch {
             auto?.let { a ->
                 // Ni lo que hay en la cola ni lo que sonó hace poco, por id ni por canción ([songKey], sin la «~»).
@@ -957,12 +969,14 @@ class PlaybackService : MediaLibraryService() {
                     exclude += songKey(m.mediaMetadata.title?.toString().orEmpty(), m.mediaMetadata.artist?.toString().orEmpty())
                 }
                 recent.mapTo(exclude) { it.removePrefix("~") }
-                val last = player.getMediaItemAt(player.mediaItemCount - 1).mediaId
+                val last = player.getMediaItemAt(player.queueOrder().last()).mediaId
                 repeat(RADIO_PAGES) {
                     val fresh = withContext(Dispatchers.Default) { a.next(exclude, last) }
                     if (auto !== a) return@launch
                     if (fresh.isNotEmpty()) {
-                        player.addMediaItems(fresh.map { it.toMediaItem().markAuto() })
+                        // Detrás de todo lo que queda: con aleatorio, addMediaItems las repartiría entre la lista.
+                        val order = player.queueOrder()
+                        editQueue(order, emptyList(), order.size, fresh.map { it.toMediaItem().markAuto() })
                         Timber.d("reproducción automática: +%d", fresh.size)
                         return@launch
                     }

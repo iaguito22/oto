@@ -27,4 +27,22 @@ class ShuffledQueueEditTest {
         assertEquals(1, shuffled.getNextIndex(2))
         assertEquals(0, shuffled.getNextIndex(1))
     }
+
+    @Test fun songsAheadCountsInPlayOrderNotPhysicalOrder() {
+        // Aleatorio de una lista de 6: empieza por la última física. Quedan 5, no 0.
+        val order = listOf(5, 2, 0, 4, 1, 3)
+        assertEquals(5, songsAhead(order, 5))
+        assertEquals(0, songsAhead(order, 3))
+        assertEquals(2, songsAhead(order, 4))
+        assertEquals(0, songsAhead(order, 9))
+    }
+
+    @Test fun autoplayEntriesGoAfterEveryPendingSongWhenShuffled() {
+        // Las parecidas (físicas 6 y 7) entran al final del orden, no entre las de la lista.
+        val order = listOf(5, 2, 0, 4, 1, 3)
+        val shuffled = ShuffleOrder.DefaultShuffleOrder(shuffledQueueAfterEdit(order, BooleanArray(6), order.size, 2), 0)
+        assertEquals(6, shuffled.getNextIndex(3))
+        assertEquals(7, shuffled.getNextIndex(6))
+        assertEquals(2, shuffled.getNextIndex(5))
+    }
 }

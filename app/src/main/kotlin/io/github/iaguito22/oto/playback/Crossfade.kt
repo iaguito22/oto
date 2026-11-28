@@ -142,6 +142,12 @@ class Crossfade(
     /** Puerta PCM de [player] (ver [CaptureGate]): callado en el audio, no solo con el volumen. */
     private val sessionGate: CaptureGate? = null,
     private val sectionsFor: (String) -> List<SongSection> = { emptyList() },
+    /**
+     * El puente va a leer un tramo de B: lo que la esté bajando entera de principio a fin debe parar. Mientras baja,
+     * SimpleCache tiene bloqueado todo lo que le falta y cualquier otra lectura de B va a la red sin quedarse en la
+     * caché: el puente la bajaba aparte y, al saltar la sesión a B, otra vez (con mala red, un corte al acabar).
+     */
+    private val onIncomingSliceNeeded: (trackId: String) -> Unit = {},
 ) {
     private var plannedExit: Pair<Pair<String, Int>, Long>? = null
     fun plannedExitFor(key: Pair<String, Int>): Long? = plannedExit?.takeIf { it.first == key }?.second
@@ -1232,6 +1238,7 @@ class Crossfade(
         val maxBTo = max(spec.dryBResumeMs + 3_500L, spec.entryInMs + spec.transitionDurationMs + spec.postRollMs + 4_500L)
         val bTo = inDurHint?.let { min(maxBTo, it) } ?: maxBTo
 
+        onIncomingSliceNeeded(incoming.mediaId)
         bridgeRenderJob = scope.launch {
             val startedNs = System.nanoTime()
             val tmpFile = File(dir, "dj_bridge_${startedNs}.tmp")
@@ -1652,6 +1659,10 @@ class Crossfade(
             val priorShiftB = lookupTrackShift(bridge.incomingId) ?: 0L
             val initialBSeek = (bridge.handoffBTrackMs - remainingBeforeDryB - priorShiftB + bSeekLeadMs).coerceAtLeast(0L)
             if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
+            val bCached = sliceDecoder?.hasWindowCachedLocally(bridge.incomingId, cacheKeyFor(player.getMediaItemAt(slots.incoming)),
+                player.getMediaItemAt(slots.incoming).mediaMetadata.durationMs ?: 0L, initialBSeek, bridge.endBTrackMs + 3_000L)
+            MixLog.i("puente ${bridge.spec.style.id}: salta a B en $initialBSeek ms (tramo en caché: ${if (bCached == true) "sí" else "no"}, " +
+                "quedan ${bridge.totalMs - t.currentPosition} ms de puente)")
             seekSession(slots.incoming, initialBSeek)
             val bSeekAtNs = System.nanoTime()
             slots.incoming = player.currentMediaItemIndex
@@ -1701,6 +1712,9 @@ class Crossfade(
                 MixLog.i(whyCancel("esperando a B", slots.incoming))
                 return
             }
+            val bReady = player.playbackState == Player.STATE_READY && player.isPlaying
+            MixLog.i("puente ${bridge.spec.style.id}: B ${if (bReady) "lista" else "AÚN CARGANDO"} a los " +
+                "${(System.nanoTime() - bSeekAtNs) / 1_000_000L} ms de saltar, quedan ${bridge.totalMs - t.currentPosition} ms de puente")
 
             if (measuredShiftB == null) {
                 measuredShiftB = measureWaveShiftMs(
