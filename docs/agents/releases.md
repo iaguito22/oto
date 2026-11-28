@@ -2,6 +2,13 @@
 
 Índice en `AGENTS.md`. Estados de 03–05/11/2026; contrastar con `git log` y GitHub.
 
+## Release 2.3.1 — 28/11/2026
+
+- https://github.com/iaguito22/oto/releases/tag/v2.3.1, etiqueta → `a71f418` en `main`. Setup, MSI (con CDS), DEB, Arch, APK pública (`io.github.iaguito22.oto`, firma 4043c8…, versionCode 18), Android 12 (`.android12`, misma firma; rama local `android12` rebasada, `bd9650b`) y SHA256SUMS. Sin APK phone.
+- SHA-256: Setup `8e1c96b6…9a92`, MSI `1bdb9d07…ca77`, DEB `88887ad1…970c`, Arch `4f10ba1d…403a`, APK `d390b479…bc12`, Android 12 `febc15a9…ca71`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-11-28\release-2.3.1`.
+- Pruebas: core 309 (10 omitidas), escritorio 237 (16), Android 126 (1), 0 fallos. Actions: «Tests» 46192936306, «Comprobar paquetes Linux» 46192994659 y «Comprobar paquete Arch» 46192996963, correctas.
+- Actualizador probado de punta a punta: la Oto 2.3.0 instalada, abierta con un perfil aislado (`APPDATA`/`LOCALAPPDATA` propios), vio la 2.3.1, la bajó (~10 s), se cerró y lanzó `msiexec /i`. El asistente del MSI (en inglés) pidió Next, «la carpeta ya existe» → Yes, Install y Finish. Después: una sola entrada «Oto 2.3.1», `jpackage.app-version=2.3.1`, MSI descargado borrado y Oto reabierto solo (en el mismo perfil aislado). Arreglado para las siguientes en `d4b1ce8`: `/passive /norestart`.
+
 ## Release 2.3.0 — 26/11/2026
 
 - https://github.com/iaguito22/oto/releases/tag/v2.3.0, etiqueta → `dbc7ff2` en `main`. `Oto-2.3.0-Setup.exe`, `Oto-2.3.0-windows-x64.msi` (con CDS), DEB, Arch, APK pública (`io.github.iaguito22.oto`, firma 4043c8…, versionCode 17), Android 12 (`.android12`, misma firma; rama local `android12` rebasada, `f397a8c`) y SHA256SUMS. Sin APK phone.
