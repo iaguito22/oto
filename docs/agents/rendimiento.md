@@ -51,6 +51,25 @@ Monitor del portátil a 120 Hz. `OTO_MOTION_TRACE=1` escribe `lyrics-frames.json
   - 25/11: tirones de la letra en «Aurora» con la gráfica dedicada apagada y el fondo vivo encendido. Al activar «Gráfica dedicada» desaparecieron (Iago). Si vuelve a decir «tirones», mirar primero este ajuste.
 - El latido de la carátula (`rememberCoverPulse`) mantiene su `delay(10)`: en 120 Hz tendrá la misma cadencia irregular.
 
+## Fondo vivo: parón cada 10–16 s (28/11)
+
+Perfil aislado con los ajustes del fondo de Iago (sin «pausa con el escritorio tapado»), «Una ventana», `OTO_FONDO_DEMO` (sin sonido) y `OTO_FONDO_TRAZA`; 75–120 s por prueba; scripts en el scratchpad de la sesión (`run.ps1`, `DeskProbe.java`). Portátil: AMD Radeon integrada + RTX 3050, 1920×1080 a 120 Hz.
+
+| Variante | Cuadros >60 ms (tras arrancar) | RAM residente |
+|---|---|---:|
+| Antes, gráfica automática (AMD) | 5–6 cada 80 s, 156–295 ms, cada ~10,2–16 s | 534–573 MB |
+| Antes, ventana principal minimizada | igual (6 de 228–269 ms) | — |
+| Antes, `-Dskiko.renderApi=OPENGL` / `skiko.vsync.enabled=false` | igual (5 / 3) | — |
+| Todo Oto con la dedicada («Gráfica dedicada») | 0 en 80 s | 696–723 MB |
+| **Ahora**: solo la ventana del fondo en la dedicada | **0 en 110 s** (máx. 30 ms, 120 fps) | 611–706 MB |
+| Sin fondo vivo (referencia) | — | 339 MB (AMD) / 443 MB (todo en la RTX) |
+
+- JFR en el parón: ningún GC ni código de Oto; el hilo de UI espera eventos y el único hilo de render de Skiko (compartido por TODAS las ventanas) está en `Direct3DContextHandler.flush`. Por eso también se para la letra de la ventana principal (los «tirones con el fondo vivo» del 25/11).
+- Sin Oto (`DeskProbe`: una `SkiaLayer` que anima, colgada como el fondo): hija de Progman → 245–293 ms cada 10–16 s, a 1920×1080 y a 500×400; hija del WorkerW, igual; con la RTX, ninguno; en software, ninguno pero a 63 fps sin dibujar nada. Explorer no se bloquea (un `WM_NULL` a Progman cada 15 ms nunca tarda >40 ms). ANGLE no está en este Skiko (cae a Direct3D).
+- Arreglo: `DesktopGraphics.onDedicated` pone `skiko.gpu.priority=discrete` solo mientras se construye esa ventana (Skiko lo lee al crear cada `SkiaLayer`). Con «Gráfica dedicada» encendido o un `-D` a mano no cambia nada.
+- RAM: la ventana del fondo vacía (sin visualizador, letra, hora ni fondo de pantalla) ya suma +170 MB (AMD) / +235 MB (RTX); quitar el fondo de pantalla ahorra ~15 MB, el brillo o el visualizador ~10. En la sonda, 1080p frente a 64×64 cambia +12 MB: el coste es el dispositivo de cada ventana, no la superficie. `OTO_FONDO_DEMO` mete además ~40 MB del audio decodificado (solo en pruebas).
+- Hora y controles solos: con la RTX costaban +125 MB las dos (425 → 550 MB); se dejaron con la gráfica de siempre. No se midió si se paran con la integrada.
+
 ## Arranque: CDS (06/11)
 
 Medido con la imagen de `createDistributable` copiada al scratchpad, perfil aislado (`APPDATA`/`LOCALAPPDATA` propios, bienvenida marcada como vista), desde lanzar `Oto.exe` hasta ver «Oto · Reproductor» (y hasta `animationStartedMs` de `motion-frames.jsonl`); 5–6 vueltas, cierre por WM_CLOSE a «Oto · Sesión».

@@ -37,12 +37,12 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
-import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.awt.ComposeWindow
+import io.github.iaguito22.oto.desktop.DesktopGraphics
 import io.github.iaguito22.oto.desktop.playback.AudioTap
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
@@ -152,14 +152,13 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
 
 @Composable
 private fun WallpaperWindow(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions) {
-    // Nace fuera de la pantalla y pequeña; al colgarla detrás de los iconos se coloca y se estira al monitor.
-    val state = rememberWindowState(position = WindowPosition((-32000).dp, (-32000).dp), size = DpSize(64.dp, 64.dp))
-    Window(onCloseRequest = {}, state = state, title = "Oto · Fondo", undecorated = true, resizable = false, focusable = false, alwaysOnTop = false) {
+    DesktopWindow("Oto · Fondo", dedicated = true) {
         LaunchedEffect(window) {
             delay(150)
             val ok = WallpaperHost.attach(window, monitor)
             WallpaperStatus.issue = if (ok) null else "Windows no dejó poner el fondo detrás de los iconos."
             if (!ok) window.isVisible = false
+            if (FrameTrace.enabled) { delay(1000); FrameTrace.note("gráfica: " + skiaLayerOf(window)?.renderInfo?.lineSequence()?.firstOrNull { "Video card" in it }) }
         }
         WallpaperContent(player, monitor, window, actions)
     }
@@ -384,6 +383,33 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
     }
 }
 
+/**
+ * Una ventana para colgar detrás de los iconos: nace fuera de la pantalla y pequeña, sin marco ni foco; al colgarla
+ * ([WallpaperHost.attach]) se coloca y se estira. Con [dedicated], dibuja con la gráfica dedicada
+ * ([DesktopGraphics.onDedicated]): con la integrada AMD, el fondo vivo colgado de Progman se paraba ~250 ms cada
+ * 10-16 s, y con él todo Oto (comparten el hilo que entrega los cuadros a la gráfica).
+ */
+@Composable
+private fun DesktopWindow(title: String, dedicated: Boolean, content: @Composable FrameWindowScope.() -> Unit) = Window(
+    create = {
+        (if (dedicated) DesktopGraphics.onDedicated { ComposeWindow() } else ComposeWindow()).apply {
+            this.title = title
+            isUndecorated = true; isResizable = false; isAlwaysOnTop = false; focusableWindowState = false
+            defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
+            setBounds(-32000, -32000, 64, 64)
+        }
+    },
+    dispose = ComposeWindow::dispose,
+    content = content,
+)
+
+/** La capa de Skiko de una ventana (para la traza: qué gráfica usa). */
+private fun skiaLayerOf(c: java.awt.Component): org.jetbrains.skiko.SkiaLayer? = when (c) {
+    is org.jetbrains.skiko.SkiaLayer -> c
+    is java.awt.Container -> c.components.firstNotNullOfOrNull(::skiaLayerOf)
+    else -> null
+}
+
 /** Lo que hacen los botones de los controles del escritorio. */
 internal class WidgetActions(private val player: DesktopPlayerConnection, val liked: () -> Boolean, private val like: (Boolean) -> Unit) {
     fun run(id: String, frac: Float, durMs: Long) {
@@ -444,8 +470,8 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
     val box = androidx.compose.ui.unit.IntRect(max(0, (c.left - pad).toInt()), max(0, (c.top - pad).toInt()), min(monitor.w, (c.right + pad).toInt() + 1), min(monitor.h, (c.bottom + pad).toInt() + 1))
     DisposableEffect(Unit) { onDispose { WallpaperHost.refreshWallpaper() } }
     key(box) {
-        val state = rememberWindowState(position = WindowPosition((-32000).dp, (-32000).dp), size = DpSize(64.dp, 64.dp))
-        Window(onCloseRequest = {}, state = state, title = if (clock) "Oto · Hora" else "Oto · Controles", undecorated = true, resizable = false, focusable = false, alwaysOnTop = false) {
+        // sin la dedicada: con ella costaban +125 MB las dos, y redibujan poco (sin medir si se paran con la integrada)
+        DesktopWindow(if (clock) "Oto · Hora" else "Oto · Controles", dedicated = false) {
             LaunchedEffect(window) {
                 delay(150)
                 val ok = WallpaperHost.attach(window, Monitor(monitor.x + box.left, monitor.y + box.top, box.width, box.height, false))
