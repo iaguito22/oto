@@ -19,7 +19,8 @@ if (-not $env:ANDROID_HOME) {
     if (Test-Path $sdk) { $env:ANDROID_HOME = (Resolve-Path $sdk).Path }
 }
 
-$shared = Want 'core/|innertube/|gradle/|build.gradle.kts|settings.gradle.kts'
+# Misma regla que tools/affected-tasks.sh (CI y check.sh): mantenerlas iguales.
+$shared = Want 'core/|innertube/|gradle/|gradlew|build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|tools/|\.github/workflows/ci\.yml'
 $tasks = @()
 if ($shared) { $tasks += ":core:test" }
 if ($shared -or (Want 'desktopApp/')) { $tasks += ":desktopApp:test" }

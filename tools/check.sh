@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests de los módulos que cambian respecto a main (o todos con --all).
-# Tocar :core o :innertube también prueba :app y :desktopApp.
+# Regla en tools/affected-tasks.sh (la misma que usa la CI).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,18 +16,13 @@ else
 fi
 
 tasks=()
-want() { grep -qE "^($1)" <<<"$changed"; }
-shared=0
-want 'core/|innertube/|gradle/|build.gradle.kts|settings.gradle.kts' && shared=1
-(( shared )) && tasks+=(:core:test)
-if (( shared )) || want 'desktopApp/'; then tasks+=(:desktopApp:test); fi
-if (( shared )) || want 'app/'; then
-  if [[ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]] || grep -qs '^sdk.dir' local.properties; then
-    tasks+=(:app:testDebugUnitTest)
-  else
+while read -r task; do
+  if [[ "$task" == :app:* ]] && [[ -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]] && ! grep -qs '^sdk.dir' local.properties; then
     echo "Aviso: sin Android SDK; se omiten los tests de :app (los pasa la CI)." >&2
+    continue
   fi
-fi
+  tasks+=("$task")
+done < <(printf '%s\n' "$changed" | bash tools/affected-tasks.sh)
 
 if (( ${#tasks[@]} == 0 )); then
   echo "Sin cambios en código Gradle: nada que probar."

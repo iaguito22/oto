@@ -36,7 +36,6 @@ No eran bugs: el DJ normal sale hasta 75 s antes del final porque así lo pidió
 
 ## Mejoras
 
-- CI más rápida: probar solo los módulos cambiados (como `tools/check`). FFmpeg ya evita apt: usa los binarios del runner o descarga el respaldo estático con tiempos limitados; comprobado en la CI 45793257788.
 - Vincular el móvil habitual con el PC (Dispositivos/QR) y comprobar la sincronización con los perfiles reales; probado solo con datos aislados.
 - Duplicados de YouTube: quedan grupos sin auditar (`../playlist-audit.json`). No borrar solo por nombre.
 - MSI y lanzador sin firma Authenticode: no prometer que no salga SmartScreen.

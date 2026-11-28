@@ -3,8 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Para lanzarla a mano en una rama sin PR.
+  # A mano: por defecto todos los módulos; sin «todos», solo los cambiados frente a main.
   workflow_dispatch:
+    inputs:
+      todos:
+        description: Probar todos los módulos
+        type: boolean
+        default: true
+  # Pasada completa semanal (lunes 05:00 UTC), por si algo se escapa a la detección.
+  schedule:
+    - cron: "0 5 * * 1"
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
@@ -16,12 +24,46 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Historia completa para comparar con la base del PR o del push.
+          fetch-depth: 0
+      - name: Módulos afectados
+        id: tareas
+        # Misma regla que tools/check: tools/affected-tasks.sh.
+        env:
+          EVENTO: ${{ github.event_name }}
+          TODOS: ${{ github.event.inputs.todos }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          CABEZA_PR: ${{ github.event.pull_request.head.sha }}
+          ANTES: ${{ github.event.before }}
+        run: |
+          bash tools/test-affected-tasks.sh
+          rango=""
+          case "$EVENTO" in
+            pull_request) rango="$BASE_PR...$CABEZA_PR" ;;
+            # Rama nueva (before = 000…): pasada completa.
+            push) if [[ -n "$ANTES" && ! "$ANTES" =~ ^0+$ ]]; then rango="$ANTES...$GITHUB_SHA"; fi ;;
+            workflow_dispatch) if [[ "$TODOS" == "false" ]]; then rango="origin/main...HEAD"; fi ;;
+          esac
+          if [[ -n "$rango" ]] && cambios="$(git diff --name-only "$rango")"; then
+            echo "Cambios en $rango:"; printf '%s\n' "$cambios"
+          else
+            # Cron, «todos» o diff imposible (p. ej. force-push con base perdida).
+            echo "Pasada completa ($EVENTO)."
+            cambios="core/"
+          fi
+          tareas="$(printf '%s\n' "$cambios" | bash tools/affected-tasks.sh | tr '\n' ' ' | sed 's/ $//')"
+          echo "Tareas: ${tareas:-ninguna}"
+          echo "tareas=$tareas" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
+        if: steps.tareas.outputs.tareas != ''
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.tareas.outputs.tareas != ''
       - name: Preparar FFmpeg
+        if: steps.tareas.outputs.tareas != ''
         # Evita apt y sus espejos: usa el del runner o el mismo respaldo estático de antes.
         timeout-minutes: 5
         run: |
@@ -37,8 +79,12 @@ jobs:
             "$RUNNER_TEMP/ffmpeg/ffprobe" -version
             echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           fi
-      - name: Tests de core, escritorio y Android
-        run: ./gradlew :core:test :desktopApp:test :app:testDebugUnitTest --continue
+      - name: Tests de los módulos afectados
+        if: steps.tareas.outputs.tareas != ''
+        env:
+          TAREAS: ${{ steps.tareas.outputs.tareas }}
+        # Sin comillas a propósito: una tarea por palabra.
+        run: ./gradlew $TAREAS --continue
       - name: Informes de tests
         if: failure()
         uses: actions/upload-artifact@v4
