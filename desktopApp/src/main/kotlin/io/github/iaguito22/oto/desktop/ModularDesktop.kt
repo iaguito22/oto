@@ -167,7 +167,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     val ramSaver by prefs.ramSaver.collectAsState(initial = false)
     LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
     val nothingShown = windowsHidden || (!playerOpen && !menuOpen && !lyricsOpen && !queueOpen && !devicesOpen && savingTrack == null)
-    LaunchedEffect(ramSaver, nothingShown) { if (ramSaver && nothingShown) RamSaver.whileHidden() }
+    val extrasOnScreen = rememberExtrasOnScreen()
+    LaunchedEffect(ramSaver, nothingShown, extrasOnScreen) { if (RamSaverRules.trimWhileHidden(ramSaver, nothingShown, extrasOnScreen)) RamSaver.whileHidden() }
     val nextArtwork = if(ramSaver) emptyList() else queue.filter { it.index > localNow.index }.take(2).mapNotNull { it.artwork }
     LaunchedEffect(nextArtwork) {
         nextArtwork.forEach { ArtworkLoader.load(it) }

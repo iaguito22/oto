@@ -251,7 +251,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val drawing = shown && !state.isMinimized
     val ramSaver by prefs.ramSaver.collectAsState(initial = false)
     LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
-    LaunchedEffect(ramSaver, drawing) { if (ramSaver && !drawing) RamSaver.whileHidden() }
+    val extrasOnScreen = rememberExtrasOnScreen()
+    LaunchedEffect(ramSaver, drawing, extrasOnScreen) { if (RamSaverRules.trimWhileHidden(ramSaver, !drawing, extrasOnScreen)) RamSaver.whileHidden() }
     var artworkBackground by remember { mutableStateOf(kv.getString("artwork_background") != "false") }
     var backdropOpacity by remember { mutableFloatStateOf(kv.getString("artwork_opacity")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f) }
     var lyricsScale by remember { mutableFloatStateOf(kv.getString("lyrics_scale")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(.8f, 2f) ?: 1.2f) }

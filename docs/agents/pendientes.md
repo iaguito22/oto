@@ -38,7 +38,6 @@ No eran bugs: el DJ normal sale hasta 75 s antes del final porque así lo pidió
 
 - CI más rápida: probar solo los módulos cambiados (como `tools/check`). FFmpeg ya evita apt: usa los binarios del runner o descarga el respaldo estático con tiempos limitados; comprobado en la CI 45793257788.
 - Vincular el móvil habitual con el PC (Dispositivos/QR) y comprobar la sincronización con los perfiles reales; probado solo con datos aislados.
-- Medir el ahorro de RAM con tres ventanas y audio.
 - Duplicados de YouTube: quedan grupos sin auditar (`../playlist-audit.json`). No borrar solo por nombre.
 - MSI y lanzador sin firma Authenticode: no prometer que no salga SmartScreen.
 - Idea (22/11, sin empezar): llevar a Oto la barra del laboratorio visual (`scratchpad/laboratorio-visual`): medidores por instrumento y mapa de la canción con secciones, subidas, drops y respiros. A Iago le sirve para ver «cómo piensa» el análisis; quizá útil para revisar las mezclas del DJ.

@@ -85,6 +85,17 @@ fun main() {
     cloud.start()
     appScope.launch(Dispatchers.IO) { OtoDirs.trimDj(File(OtoDirs.cacheDir, "dj")) }
 
+    // Solo para pruebas (medir RAM con audio sin clics, como OTO_FONDO_DEMO): OTO_PRUEBA_AHORRO=1|0 fija el ahorro de RAM y
+    // OTO_PRUEBA_SONAR=<id> pone esa canción al arrancar. Usar con un perfil aislado, nunca con el de Iago.
+    System.getenv("OTO_PRUEBA_AHORRO")?.let { v -> appScope.launch { prefs.setRamSaver(v == "1") } }
+    System.getenv("OTO_PRUEBA_SONAR")?.takeIf { it.isNotBlank() }?.let { id ->
+        appScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(4_000)
+            val song = YouTube.queue(listOf(id)).getOrNull()?.firstOrNull() ?: return@launch Timber.w("OTO_PRUEBA_SONAR: no se encontró %s", id)
+            kotlinx.coroutines.withContext(Dispatchers.Main) { player.play(song) }
+        }
+    }
+
     prepareDesktopWindows()
     application {
         val updates = rememberDesktopUpdates(prefs, ::exitApplication)

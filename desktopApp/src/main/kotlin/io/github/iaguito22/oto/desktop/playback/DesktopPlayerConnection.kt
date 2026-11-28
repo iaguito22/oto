@@ -1415,6 +1415,7 @@ class DesktopPlayerConnection(
         // La radio también: para poder reordenar lo que viene por tempo ([retuneRadioTempo]).
         val activeRadio = if (activeDj == null) radio else null
         if (activeDj == null && activeRadio == null) return
+        if (!io.github.iaguito22.oto.desktop.RamSaverRules.scoutQueue(ramSaverEnabled)) return
         if (scoutJob?.isActive == true || resolveFailuresInARow > 0 || !_state.value.playing) return
         val currentId = _state.value.id ?: return
         if (scoutTrackId != currentId) {
