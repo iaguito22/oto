@@ -13,8 +13,11 @@ on:
   # Pasada completa semanal (lunes 05:00 UTC), por si algo se escapa a la detección.
   schedule:
     - cron: "0 5 * * 1"
+# Solo se cancelan los PR (su diff base...cabeza ya incluye lo anterior). Un push no cancela ni deja en espera a otro:
+# cada uno prueba solo lo suyo (antes...después), y si un push solo de docs cancelaba al anterior, ese código se
+# quedaba sin probar.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -45,7 +48,7 @@ jobs:
             push) if [[ -n "$ANTES" && ! "$ANTES" =~ ^0+$ ]]; then rango="$ANTES...$GITHUB_SHA"; fi ;;
             workflow_dispatch) if [[ "$TODOS" == "false" ]]; then rango="origin/main...HEAD"; fi ;;
           esac
-          if [[ -n "$rango" ]] && cambios="$(git diff --name-only "$rango")"; then
+          if [[ -n "$rango" ]] && cambios="$(git diff --name-only --no-renames "$rango")"; then
             echo "Cambios en $rango:"; printf '%s\n' "$cambios"
           else
             # Cron, «todos» o diff imposible (p. ej. force-push con base perdida).

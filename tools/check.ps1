@@ -9,7 +9,7 @@ Set-Location (Join-Path $PSScriptRoot "..")
 if ($All) {
     $changed = @("core/", "desktopApp/", "app/")
 } else {
-    $changed = @(git diff --name-only "$Base...HEAD") + @(git diff --name-only HEAD) + @(git ls-files --others --exclude-standard) | Sort-Object -Unique
+    $changed = @(git diff --name-only --no-renames "$Base...HEAD") + @(git diff --name-only --no-renames HEAD) + @(git ls-files --others --exclude-standard) | Sort-Object -Unique
 }
 function Want($pattern) { [bool]($changed | Where-Object { $_ -match "^($pattern)" }) }
 

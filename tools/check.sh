@@ -12,7 +12,7 @@ base="${CHECK_BASE:-origin/main}"
 if [[ "${1:-}" == "--all" ]]; then
   changed="core/ desktopApp/ app/"
 else
-  changed="$( { git diff --name-only "$base"...HEAD 2>/dev/null; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u )"
+  changed="$( { git diff --name-only --no-renames "$base"...HEAD 2>/dev/null; git diff --name-only --no-renames HEAD; git ls-files --others --exclude-standard; } | sort -u )"
 fi
 
 tasks=()
