@@ -293,4 +293,17 @@ data class DjBridgeSpec(
     val kickShiftRangeMs: LongRange? = null,
     /** Enlace al final: cuándo entra B dentro de la transición si A ya está en silencio. */
     val outroIncomingOffsetMs: Long? = null,
-)
+    /**
+     * `EnergyDropCut` de respaldo: sin hueco de voz donde mezclar, A se corta al acabar una frase (con su eco y reverb,
+     * igual que el corte en drop) pero no hay ningún drop. Suena igual; solo cambia el nombre (issue #5: el 40 % de las
+     * mezclas del DJ rápido salían como «Corte en drop» sin serlo).
+     */
+    val phraseEndCut: Boolean = false,
+) {
+    /** Nombre para la cola y `oto.mix`. */
+    val label: String get() = if (phraseEndCut) PHRASE_END_CUT_LABEL else style.label
+
+    companion object {
+        const val PHRASE_END_CUT_LABEL = "Corte al acabar la frase"
+    }
+}

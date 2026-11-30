@@ -39,6 +39,8 @@ Se puede usar `desktopApp/package-linux.sh` desde Linux, o preparar paquetes des
 
 El empaquetador portable excluye los ejecutables y DLL de Windows; incorpora el runtime Linux, conserva permisos y enlaces simbólicos y genera `.deb` y `.pkg.tar.zst` nativos. FFmpeg es dependencia del paquete. No necesita un JRE instalado globalmente.
 
+Los dos empaquetadores instalan el perfil de ufw `desktopApp/packaging/linux/ufw-oto` en `/etc/ufw/applications.d/oto` (DEB: `conffiles`; Arch: `backup`). Es inerte: solo permite `sudo ufw allow Oto`. No añadir scripts que abran puertos ni toquen el cortafuegos del usuario.
+
 El workflow «Comprobar paquetes Linux» instala el DEB en Ubuntu 22.04, comprueba el manifiesto de Arch y abre la bienvenida y el reproductor bajo Xvfb. Ejecutarlo contra una release en borrador antes de publicarla.
 
 ## Android

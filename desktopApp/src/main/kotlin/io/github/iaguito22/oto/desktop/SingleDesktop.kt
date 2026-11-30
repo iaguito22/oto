@@ -688,6 +688,14 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         val systemPlayback = TaskbarPlayback(now.id != null, now.playing, ::previous, ::playPause, ::next)
         TaskbarTransport(window, shown && nativeFrame, systemPlayback)
         WindowsMediaTransport(SystemMedia(now.id != null, now.playing, now.title, now.artist, now.artwork), systemPlayback)
+        LinuxMediaTransport(
+            MprisMedia.of(now, mirrored?.shuffle ?: shuffle, mirrored?.let { if (it.loop) LoopMode.All else LoopMode.Off } ?: loopMode, level),
+            if (mirrored == null) player.positionMs else devices.mirror.position,
+            MprisActions(::playPause, ::next, ::previous, ::seek,
+                setShuffle = { on -> if (mirrored == null) player.setShuffle(on) else mobile("shuffle", on) },
+                setLoop = { mode -> if (mirrored == null) player.setLoop(mode) else mobile("loop", mode != LoopMode.Off) },
+                setVolume = ::setVolume, raise = ::show, quit = quit),
+        )
         SmoothWheel.Driver(window)
         MaterialTheme(colorScheme = darkColorScheme(primary = accent, onPrimary = Color(0xFF101010), primaryContainer = Color(0xFF303630), secondary = accent, secondaryContainer = Color(0xFF303630), tertiary = accent, background = Color(0xFF0B0B0B), surface = Color(0xFF121212), surfaceVariant = Color(0xFF2A2A2A), surfaceTint = Color.Transparent, surfaceContainerLowest = Color(0xFF0E0E0E), surfaceContainerLow = Color(0xFF151515), surfaceContainer = Color(0xFF1A1A1A), surfaceContainerHigh = Color(0xFF202020), surfaceContainerHighest = Color(0xFF282828)), typography = OtoTypography) {
             val baseDensity = LocalDensity.current

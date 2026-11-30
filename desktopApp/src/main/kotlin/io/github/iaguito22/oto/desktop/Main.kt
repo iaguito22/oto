@@ -42,7 +42,8 @@ fun main() {
     val instance = DesktopInstance.acquire() ?: return
     Runtime.getRuntime().addShutdownHook(Thread { instance.close() })
     ErrorLog.install()
-    Timber.plant(Timber.DebugTree())
+    // Consola y, además, las mezclas y el DJ en `mix.log` (carpeta de datos; el instalado no tiene consola).
+    Timber.plant(MixLogTree({ File(OtoDirs.filesDir, "mix.log") }))
     InnerTubeXPlayer.initialize(null)
 
     val systemLocale = Locale.getDefault()

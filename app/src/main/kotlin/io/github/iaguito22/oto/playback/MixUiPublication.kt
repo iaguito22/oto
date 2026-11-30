@@ -17,7 +17,11 @@ internal fun DjTransitionPlan.decisionDescription(outgoingDurationMs: Long, inco
 internal fun liveMixUi(pair: Pair<String, String>, startMs: Long, fadeMs: Long, plan: DjTransitionPlan?, smart: Boolean): MixUi =
     if (plan == null && smart) MixUi(-1L, -1L, null, MixUiState.Preparing, pair)
     else MixUi(startMs, startMs + fadeMs / 2, plan?.bridgeSpec?.style, MixUiState.Live, pair,
-        plan?.style?.label ?: "Fundido suave")
+        plan?.label ?: "Fundido suave")
+
+/** Aviso de un puente: con su nombre (el corte al acabar la frase usa el estilo del corte en drop, pero no lo es). */
+internal fun DjBridgeSpec.mixUi(startMs: Long, switchMs: Long, state: MixUiState, pair: Pair<String, String>?): MixUi =
+    MixUi(startMs, switchMs, style, state, pair, label)
 
 internal fun DjBridgeSpec.fitsSource(
     outgoingDurationMs: Long,

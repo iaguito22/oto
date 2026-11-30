@@ -36,6 +36,11 @@ jobs:
           grep -q '^opt/oto/runtime/bin/java$' arch-files.txt
           sudo dpkg -i packages/*.deb
           /opt/oto/runtime/bin/java -version
+          # Perfil de ufw (desde la 2.3.2): se instala, ufw lo entiende y no se activa solo.
+          test -f /etc/ufw/applications.d/oto
+          dpkg-deb -e packages/*.deb deb-control
+          grep -qx '/etc/ufw/applications.d/oto' deb-control/conffiles
+          if command -v ufw >/dev/null; then sudo ufw app info Oto; fi
           xvfb-run -a bash -euc '
             openbox > /tmp/openbox.log 2>&1 &
             sleep 2

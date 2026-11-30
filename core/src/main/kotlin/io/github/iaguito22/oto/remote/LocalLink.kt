@@ -81,7 +81,8 @@ class LocalLink(
 
     fun listen(secret: String, port: Int = 0): Int {
         check(listener == null)
-        val server = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port)) }
+        // Si el puerto está ocupado, se cierra y se lanza: quien llama prueba el siguiente (ver LinkPorts en el escritorio).
+        val server = ServerSocket().apply { try { reuseAddress = true; bind(InetSocketAddress(port)) } catch (e: Exception) { close(); throw e } }
         listener = server
         jobs += scope.launch(Dispatchers.IO) {
             while (isActive && !server.isClosed) {

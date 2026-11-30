@@ -339,6 +339,14 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         volume=volume, setVolume=::setVolume, title=nowPlaying.title, artist=nowPlaying.artist, artwork=nowPlaying.artwork)
     val taskbarPlayback = TaskbarPlayback(nowPlaying.id != null, nowPlaying.playing, ::skipPrevious, ::playPause, ::skipNext)
     WindowsMediaTransport(SystemMedia(nowPlaying.id != null, nowPlaying.playing, nowPlaying.title, nowPlaying.artist, nowPlaying.artwork), taskbarPlayback)
+    LinuxMediaTransport(
+        MprisMedia.of(nowPlaying, mirrored?.shuffle ?: shuffle, mirrored?.let { if (it.loop) LoopMode.All else LoopMode.Off } ?: loopMode, volume),
+        if (mirrored == null) player.positionMs else devices.mirror.position,
+        MprisActions(::playPause, ::skipNext, ::skipPrevious, ::seek,
+            setShuffle = { on -> if (mirrored == null) player.setShuffle(on) else toMobile("shuffle") { it.put("value", on) } },
+            setLoop = { mode -> if (mirrored == null) player.setLoop(mode) else toMobile("loop") { it.put("value", mode != LoopMode.Off) } },
+            setVolume = ::setVolume, raise = { showOrHide(force = true) }, quit = quit),
+    )
     ModuleWindow("Reproductor", playerWindow, playerOpen && !windowsHidden, { closePrimary(DockId.Player) }, pinned && playerSolo, accent = palette.primary, dock=docking, dockId=DockId.Player, taskbarPlayback = taskbarPlayback,
         keys = ::shortcuts, typingShortcuts = typingShortcuts, onWindow = { playerFrame = it }, immersive = true, chrome = chrome,
         minimum = if(form == PlayerForm.Vertical) DpSize(96.dp,240.dp) else if(form == PlayerForm.Horizontal) DpSize(280.dp,108.dp) else DpSize(260.dp,370.dp),

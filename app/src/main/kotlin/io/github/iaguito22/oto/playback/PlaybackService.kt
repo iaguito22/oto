@@ -128,8 +128,8 @@ class PlaybackService : MediaLibraryService() {
     private var prefetchJob: Job? = null
     private var wholeNextJob: Job? = null
     private var wholeNextId: String? = null
-    /** La siguiente cuyo tramo ya lee el puente: no se vuelve a bajar entera (ver `onIncomingSliceNeeded`). */
-    private var wholeNextParkedId: String? = null
+    /** La siguiente cuyo tramo ya lee el puente: no se vuelve a bajar entera hasta que el puente la suelte. */
+    private val wholeNextParking = WholeNextParking()
     @Volatile private var wholeNextWriter: CacheWriter? = null
     @Volatile private var writer: CacheWriter? = null
     private var prefetched = emptyList<String>()
@@ -309,7 +309,13 @@ class PlaybackService : MediaLibraryService() {
                     cancelWholeNext()
                     MixLog.i("precarga: se para la descarga entera de $id (el puente lee su tramo)")
                 }
-                wholeNextParkedId = id
+                wholeNextParking.park(id)
+            },
+            onIncomingSliceReleased = { id ->
+                if (wholeNextParking.release(id)) {
+                    MixLog.i("precarga: el puente ya no lee $id, vuelve su descarga entera si sigue siendo la siguiente")
+                    prefetch()
+                }
             },
         )
         crossfade.start()
@@ -574,7 +580,9 @@ class PlaybackService : MediaLibraryService() {
         val wholeNext = nextId != null && (dj != null || smartMix) && !(saver && connectivity.isActiveNetworkMetered)
         // La siguiente entera va aparte: que el DJ cambie la 2.ª o la 3.ª de la cola no corta su descarga (la necesita
         // el puente). Solo se rehace si cambia la siguiente.
-        if (wholeNext && nextId != wholeNextParkedId) prefetchWholeNext(nextId!!) else if (!wholeNext) cancelWholeNext()
+        if (wholeNext) {
+            if (wholeNextParking.shouldFetchWhole(nextId)) prefetchWholeNext(nextId)
+        } else cancelWholeNext()
         // Las cabeceras de la 2.ª y la 3.ª esperan a la siguiente entera (la que necesita el puente: con mala conexión
         // no deben quitarle ancho de banda).
         val wholeFirst = if (wholeNext) wholeNextJob else null

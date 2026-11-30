@@ -131,6 +131,8 @@ class MobileConnection(private val app: OtoApp) {
         } }
     }
     val canResume get() = prefs.contains("pair")
+    /** El puerto del ordenador según el último QR (para la pista del cortafuegos). */
+    val pairedPort: Int? get() = portFromPair(prefs.getString("pair", null))
     fun pair(text: String) {
         val json = JSONObject(text)
         require(json.getInt("oto") == 1)

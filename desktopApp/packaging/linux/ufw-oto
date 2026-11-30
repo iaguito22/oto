@@ -1,0 +1,4 @@
+[Oto]
+title=Oto (enlace con el movil)
+description=Enlace local entre Oto de escritorio y Oto movil: TCP 48731-48740 y descubrimiento UDP 48732. Activalo con: sudo ufw allow Oto
+ports=48731:48740/tcp|48732/udp

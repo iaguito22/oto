@@ -95,6 +95,10 @@ class DevicesActivity : ComponentActivity() {
                         }
                         linked -> {
                             Text("Oto reintentará la conexión. Comprueba que los dos equipos estén en la misma red y que Oto esté abierto en el ordenador.",style=MaterialTheme.typography.bodyMedium,color=faint)
+                            // Tras ~20 s sin conectar (QR escaneado o descubrimiento sin respuesta), sugerir el cortafuegos del PC.
+                            var waitedTooLong by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) { kotlinx.coroutines.delay(FIREWALL_HINT_AFTER_MS); waitedTooLong=true }
+                            AnimatedVisibility(waitedTooLong) { Text(firewallHint(devices.pairedPort),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurface.copy(alpha=.75f)) }
                             OutlinedButton(onClick=::scan,shape=RoundedCornerShape(16.dp)) { Text("Volver a escanear el QR") }
                         }
                         else -> {

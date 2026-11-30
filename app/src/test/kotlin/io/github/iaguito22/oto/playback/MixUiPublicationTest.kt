@@ -130,6 +130,21 @@ class MixUiPublicationTest {
         assertEquals("Bucle y roll", selected(analyzed).styleLabel)
     }
 
+    @Test fun phraseEndCutIsNotAnnouncedAsADrop() {
+        // El corte con eco al acabar la frase (respaldo sin hueco de voz) usa el mismo puente que el corte en drop (issue #5).
+        val spec = io.github.iaguito22.oto.dj.DjBridgeSpec(
+            style = io.github.iaguito22.oto.dj.DjBridgeStyle.EnergyDropCut, preRollStartMs = 96_000, cueOutStartMs = 99_500,
+            cueOutEndMs = 100_000, entryInMs = 30_000, dryBResumeMs = 30_750, transitionDurationMs = 2_850, phraseEndCut = true,
+        )
+        val plan = DjTransitionPlan(DjTransitionStyle.EnergyDropCut, 2_850, outgoingFadeStartMs = 99_500, incomingStartMs = 30_000,
+            bridgeSpec = spec)
+        assertEquals("Corte al acabar la frase", liveMixUi(pair, 99_500, 2_850, plan, true).styleLabel)
+        assertEquals("Corte en drop", liveMixUi(pair, 99_500, 2_850, plan.copy(bridgeSpec = spec.copy(phraseEndCut = false)), true).styleLabel)
+        // Puente preparado o preparándose: también con su nombre.
+        assertEquals("Corte al acabar la frase", spec.mixUi(99_500, 100_000, MixUiState.Ready, pair).styleLabel)
+        assertEquals("Corte en drop", spec.copy(phraseEndCut = false).mixUi(99_500, 100_000, MixUiState.Preparing, pair).styleLabel)
+    }
+
     @Test fun smartPlanNotKnownDoesNotInventAProgressMarker() {
         val pending = liveMixUi(pair, 100_000, 10_000, null, true)
         assertEquals(MixUiState.Preparing, pending.state)

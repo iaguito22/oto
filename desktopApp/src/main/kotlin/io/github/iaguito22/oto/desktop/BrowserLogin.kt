@@ -1,8 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
 import com.metrolist.innertube.YouTube
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.account.Account
 import io.github.iaguito22.oto.account.Session
@@ -19,8 +17,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.awt.Desktop
 import java.io.File
-import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -52,7 +48,7 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
     private val _state = MutableStateFlow<LoginState>(LoginState.Idle)
     val state: StateFlow<LoginState> = _state.asStateFlow()
 
-    private var server: HttpServer? = null
+    private var server: LoginEndpoint? = null
     private var timeout: Job? = null
     private var chromeJob: Job? = null
     private var chrome: Process? = null
@@ -62,12 +58,12 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
     var currentToken: String? = null
         private set
 
-    val currentPort: Int? get() = server?.address?.port
+    val currentPort: Int? get() = server?.port
 
     fun getConsoleSnippet(): String? {
         val p = currentPort ?: return null
         val t = currentToken ?: return null
-        return """fetch("http://127.0.0.1:$p/session?token=$t",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cookie:document.cookie,v:window.yt?.config_?.VISITOR_DATA||"",d:window.yt?.config_?.DATASYNC_ID||"",u:String(window.yt?.config_?.SESSION_INDEX||0)})}).then(r=>alert(r.ok?"¡Sesión conectada con Oto!":"Error: "+r.status));"""
+        return loginConsoleSnippet(p, t)
     }
 
     suspend fun signInWithCookie(rawText: String): Result<Unit> = runCatching {
@@ -119,9 +115,15 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
     private fun startBrowserFallback() {
         val token = ByteArray(18).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         currentToken = token
-        val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        http.createContext("/session") { ex -> handle(ex, token) }
-        http.start()
+        val http = LoginEndpoint(token) { session ->
+            timeout?.cancel()
+            close()
+            scope.launch {
+                runCatching { account.signIn(session) }
+                    .onSuccess { _state.value = LoginState.Done }
+                    .onFailure { _state.value = LoginState.Failed(it.message ?: "No se pudo iniciar sesion") }
+            }
+        }
         server = http
         _state.value = LoginState.Waiting(automated = false)
         timeout = scope.launch {
@@ -130,7 +132,7 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
                 fail("Sin respuesta del navegador: pega el comando en la consola (F12) o pega tu cookie directamente.")
             }
         }
-        val url = "https://music.youtube.com/?oto_login=${http.address.port}.$token"
+        val url = "https://music.youtube.com/?oto_login=${http.port}.$token"
         runCatching { Desktop.getDesktop().browse(URI(url)) }
             .onFailure { fail("No se pudo abrir el navegador. Abre: $url") }
     }
@@ -309,40 +311,8 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
         return dir
     }
 
-    private fun handle(ex: HttpExchange, token: String) {
-        try {
-            val ok = ex.requestMethod == "POST" && ex.requestURI.query?.contains("token=$token") == true
-            if (!ok) return reply(ex, 403)
-            val body = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
-            val cookie = body.getString("cookie")
-            val visitor = body.getString("v")
-            if ("SAPISID" !in cookie || visitor.isEmpty()) return reply(ex, 422)
-            val session = Session(
-                cookie = cookie,
-                visitorData = visitor,
-                dataSyncId = body.optString("d").substringBefore("||"),
-                authUser = body.optString("u", "0"),
-            )
-            reply(ex, 200)
-            timeout?.cancel()
-            close()
-            scope.launch {
-                runCatching { account.signIn(session) }
-                    .onSuccess { _state.value = LoginState.Done }
-                    .onFailure { _state.value = LoginState.Failed(it.message ?: "No se pudo iniciar sesion") }
-            }
-        } catch (e: Exception) {
-            reply(ex, 400)
-        }
-    }
-
-    private fun reply(ex: HttpExchange, code: Int) {
-        ex.sendResponseHeaders(code, -1)
-        ex.close()
-    }
-
     private fun close() {
-        server?.stop(0)
+        server?.close()
         server = null
     }
 

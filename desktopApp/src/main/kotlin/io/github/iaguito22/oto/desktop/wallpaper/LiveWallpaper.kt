@@ -49,6 +49,7 @@ import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.desktop.ui.artworkUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
@@ -131,11 +132,20 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
     // sin el fondo vivo, la hora puede ir sola (es una entrada aparte en Extras)
     val like by rememberUpdatedState(liked); val likeAction by rememberUpdatedState(onLike)
     val actions = remember { WidgetActions(player, { like }, { on -> likeAction?.invoke(on) }) }
+    // ¿Otro fondo animado detrás (Wallpaper Engine…)? Se vuelve a mirar cada pocos segundos: puede abrirse después.
+    var foreign by remember { mutableStateOf(WallpaperHost.foreignWallpaper()) }
+    if (enabled || settings.reloj || settings.controles) LaunchedEffect(Unit) {
+        while (isActive) {
+            val now = withContext(Dispatchers.IO) { WallpaperHost.foreignWallpaper() }
+            if (now != foreign) { Timber.i("Fondo vivo: ${if (now) "hay" else "ya no hay"} otro fondo animado detrás"); foreign = now }
+            delay(3000)
+        }
+    }
     // sin el fondo vivo, la hora y los controles pueden ir solos (cada uno es una entrada aparte en Extras)
     if (!enabled) {
         if (settings.reloj || settings.controles) WallpaperHost.monitors().let { all -> (all.firstOrNull { it.primary } ?: all.firstOrNull()) }?.let { m ->
-            if (settings.reloj) key(m, "hora") { WidgetOnlyWindow(m, true, player, actions) }
-            if (settings.controles) key(m, "controles") { WidgetOnlyWindow(m, false, player, actions) }
+            if (settings.reloj) key(m, "hora", foreign) { WidgetOnlyWindow(m, true, player, actions, foreign) }
+            if (settings.controles) key(m, "controles", foreign) { WidgetOnlyWindow(m, false, player, actions, foreign) }
         }
         return
     }
@@ -147,25 +157,28 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
             else -> listOfNotNull(all.firstOrNull { it.primary } ?: all.firstOrNull())
         }
     }
-    for (m in monitors) key(m) { WallpaperWindow(m, player, actions) }
+    // «Tu fondo actual» con otro fondo animado: ventana transparente para que se vea a través
+    val transparent = foreign && settings.fondo == "actual"
+    for (m in monitors) key(m, transparent) { WallpaperWindow(m, player, actions, transparent) }
 }
 
 @Composable
-private fun WallpaperWindow(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions) {
-    DesktopWindow("Oto · Fondo", dedicated = true) {
+private fun WallpaperWindow(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean) {
+    DesktopWindow("Oto · Fondo", dedicated = true, transparent = transparent) {
         LaunchedEffect(window) {
             delay(150)
             val ok = WallpaperHost.attach(window, monitor)
             WallpaperStatus.issue = if (ok) null else "Windows no dejó poner el fondo detrás de los iconos."
             if (!ok) window.isVisible = false
             if (FrameTrace.enabled) { delay(1000); FrameTrace.note("gráfica: " + skiaLayerOf(window)?.renderInfo?.lineSequence()?.firstOrNull { "Video card" in it }) }
+            if (ok && transparent) keepUnlayered(window)
         }
-        WallpaperContent(player, monitor, window, actions)
+        WallpaperContent(player, monitor, window, actions, transparent)
     }
 }
 
 @Composable
-private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, window: java.awt.Window, actions: WidgetActions) {
+private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, window: java.awt.Window, actions: WidgetActions, transparent: Boolean) {
     val settings by WallpaperStore.settings.collectAsState()
     val p by rememberUpdatedState(settings)
     val np by player.state.collectAsState()
@@ -201,6 +214,7 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
     var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
     var fit by remember { mutableStateOf("rellenar") }
     LaunchedEffect(Unit) {
+        if (transparent) return@LaunchedEffect   // se ve el otro fondo animado: no hace falta la imagen
         var key = ""
         while (isActive) {
             withContext(Dispatchers.IO) {
@@ -331,10 +345,10 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         }
     }
     val glow = min(1.2f, p.resplandor * (if (p.estilo == "malla") .7f else if (p.estilo == "onda") 1.3f else if (p.estilo == "eclipse") .8f else 1f))
-    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { size = it }) {
-        // 1 · tu fondo de siempre (o el que elijas)
+    Box(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black).onSizeChanged { size = it }) {
+        // 1 · tu fondo de siempre (o el que elijas); con otro fondo animado detrás, nada: se ve ese
         // no lee el reloj: solo se vuelve a pintar si cambia el fondo de pantalla o el tamaño
-        if (p.fondo == "actual") Canvas(Modifier.fillMaxSize()) { wallpaper?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt())) } }
+        if (p.fondo == "actual" && !transparent) Canvas(Modifier.fillMaxSize()) { wallpaper?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt())) } }
         if (p.fondo == "caratula") {
             val blur = (6 + p.desenfoque * 60) * density
             Canvas(Modifier.fillMaxSize().graphicsLayer { renderEffect = BlurEffect(blur, blur, TileMode.Clamp) }) {
@@ -390,11 +404,13 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
  * 10-16 s, y con él todo Oto (comparten el hilo que entrega los cuadros a la gráfica).
  */
 @Composable
-private fun DesktopWindow(title: String, dedicated: Boolean, content: @Composable FrameWindowScope.() -> Unit) = Window(
+private fun DesktopWindow(title: String, dedicated: Boolean, transparent: Boolean = false, content: @Composable FrameWindowScope.() -> Unit) = Window(
     create = {
         (if (dedicated) DesktopGraphics.onDedicated { ComposeWindow() } else ComposeWindow()).apply {
             this.title = title
             isUndecorated = true; isResizable = false; isAlwaysOnTop = false; focusableWindowState = false
+            // transparente (alfa por píxel): deja ver otro fondo animado que haya detrás (Wallpaper Engine…)
+            if (transparent) isTransparent = true
             defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
             setBounds(-32000, -32000, 64, 64)
         }
@@ -402,6 +418,18 @@ private fun DesktopWindow(title: String, dedicated: Boolean, content: @Composabl
     dispose = ComposeWindow::dispose,
     content = content,
 )
+
+/**
+ * Una ventana transparente colgada del escritorio solo se ve sin WS_EX_LAYERED, y AWT se lo vuelve a poner poco después
+ * de mostrarla (30/11, con Wallpaper Engine). Se mira a menudo al principio y luego cada 2 s, mientras viva la ventana.
+ */
+private suspend fun keepUnlayered(window: java.awt.Window) {
+    var n = 0
+    while (currentCoroutineContext().isActive) {
+        if (WallpaperHost.dropLayered(window) && n > 20) Timber.i("Fondo vivo: AWT volvió a hacer «layered» la ventana")
+        delay(if (n++ < 20) 250 else 2000)
+    }
+}
 
 /** La capa de Skiko de una ventana (para la traza: qué gráfica usa). */
 private fun skiaLayerOf(c: java.awt.Component): org.jetbrains.skiko.SkiaLayer? = when (c) {
@@ -459,7 +487,7 @@ private fun loadWallpaper(f: File, w: Int, h: Int, fit: String): ImageBitmap? = 
  * fondo) y solo se vuelve a pintar cuando cambia algo (el vinilo, mientras gira, ~30 veces por segundo).
  */
 @Composable
-private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPlayerConnection, actions: WidgetActions) {
+private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean = false) {
     val settings by WallpaperStore.settings.collectAsState()
     val p by rememberUpdatedState(settings)
     val d = remember { runCatching { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration.defaultTransform.scaleX.toFloat() }.getOrDefault(1f) }
@@ -471,11 +499,12 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
     DisposableEffect(Unit) { onDispose { WallpaperHost.refreshWallpaper() } }
     key(box) {
         // sin la dedicada: con ella costaban +125 MB las dos, y redibujan poco (sin medir si se paran con la integrada)
-        DesktopWindow(if (clock) "Oto · Hora" else "Oto · Controles", dedicated = false) {
+        DesktopWindow(if (clock) "Oto · Hora" else "Oto · Controles", dedicated = false, transparent = transparent) {
             LaunchedEffect(window) {
                 delay(150)
                 val ok = WallpaperHost.attach(window, Monitor(monitor.x + box.left, monitor.y + box.top, box.width, box.height, false))
                 if (!ok) window.isVisible = false
+                if (ok && transparent) keepUnlayered(window)
             }
             val st = remember { WidgetState() }
             val scene = remember { WallpaperScene().apply { audio = Spectrum() } }
@@ -486,6 +515,7 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
             }
             var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
             LaunchedEffect(Unit) {
+                if (transparent) return@LaunchedEffect   // se ve el otro fondo animado: sin su trozo de imagen fija
                 var key = ""
                 while (isActive) {
                     withContext(Dispatchers.IO) {
@@ -498,12 +528,12 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
             }
             if (clock) {
                 LaunchedEffect(settings.hora24, settings.segundos, settings.relojIdioma) { while (isActive) { st.tick(settings); delay(1000 - System.currentTimeMillis() % 1000 + 5) } }
-                Canvas(Modifier.fillMaxSize().background(Color.Black)) {
+                Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black)) {
                     wallpaper?.let { drawImage(it, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
                     scene.p = settings
                     drawClock(scene, local, tm, st)
                 }
-            } else WidgetControls(monitor, d, g, local, box, wallpaper, st, scene, tm, player, actions)
+            } else WidgetControls(monitor, d, g, local, box, wallpaper, st, scene, tm, player, actions, transparent)
         }
     }
 }
@@ -513,6 +543,7 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
 private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     monitor: Monitor, d: Float, g: Geometry, local: Geometry, box: androidx.compose.ui.unit.IntRect, wallpaper: ImageBitmap?,
     st: WidgetState, scene: WallpaperScene, tm: androidx.compose.ui.text.TextMeasurer, player: DesktopPlayerConnection, actions: WidgetActions,
+    transparent: Boolean,
 ) {
     val settings by WallpaperStore.settings.collectAsState()
     val p by rememberUpdatedState(settings)
@@ -581,7 +612,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
             delay(if (ptr == null) 60 else 16)
         }
     }
-    Canvas(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { px = it }) {
+    Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black).onSizeChanged { px = it }) {
         frame.longValue
         wallpaper?.let { drawImage(it, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         scene.p = settings; scene.playing = st.playing

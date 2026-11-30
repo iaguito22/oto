@@ -1025,15 +1025,20 @@ object DjBridgePlanner {
                 // B entra entera tras el silencio: por un sitio en el que no esté cantando y, entre esos, con una intensidad
                 // parecida a la de A justo antes del corte (escucha del 25/11: «lo de coincidencias de intensidad está mal»).
                 val levelA = nearestBar(barsA, cut - 600L)
-                val cutEntry = quietEntries.minByOrNull { e ->
+                // Y nunca a mitad de una frase suya (sonda del 30/11, issue #5: ~7 % del DJ rápido). B entra entera tras el
+                // silencio, así que el beat importa menos que la frase: si llevarla a su beat la mete en una frase (hasta
+                // medio beat, o uno entero en el borde de la ventana), entra donde estaba.
+                fun cutEntryOk(e: Long) = voiceB == null || voiceB.freeFrom(e) > 0L || voiceB.startsAt(e)
+                fun cutSnap(e: Long) = snapEntry(e).let { s -> if (cutEntryOk(s) || !cutEntryOk(e)) s else e }
+                val cutEntry = quietEntries.map(::cutSnap).minByOrNull { e ->
                     val bar = nearestBar(barsB, e + 1_000L)
-                    abs(bar.lufs - levelA.lufs) / 3.0 + abs(bar.drumEnergy - levelA.drumEnergy) / 0.25
-                } ?: fallbackEntry
+                    (if (cutEntryOk(e)) 0.0 else 100.0) + abs(bar.lufs - levelA.lufs) / 3.0 + abs(bar.drumEnergy - levelA.drumEnergy) / 0.25
+                } ?: cutSnap(fallbackEntry)
                 CandidatePair(
                     style = DjBridgeStyle.EnergyDropCut,
                     cueOutStartMs = (cut - pickup).coerceAtLeast(0L),
                     cueOutEndMs = cut,
-                    entryInMs = snapEntry(cutEntry),
+                    entryInMs = cutEntry,
                     transitionDurMs = pickup + gapEchoMs + 750L,
                     pickupMs = pickup,
                     silenceMs = gapEchoMs,
@@ -1149,7 +1154,7 @@ object DjBridgePlanner {
         val phaseBounds = if (winner.style == DjBridgeStyle.BeatMatchLongMix || winner.beatAligned) {
             phaseBoundsB(spec.entryInMs)
         } else null
-        return spec.copy(tempoNote = tempoNote, kickShiftRangeMs = phaseBounds)
+        return spec.copy(tempoNote = tempoNote, kickShiftRangeMs = phaseBounds, phraseEndCut = cutWinner != null && winner === cutWinner)
     }
 
     private fun buildSpec(
@@ -1425,7 +1430,9 @@ object DjBridgePlanner {
 
     private fun varietyPenalty(style: DjBridgeStyle, recentStyles: List<DjBridgeStyle>): Double {
         if (recentStyles.isEmpty()) return 0.0
-        val lastSame = if (recentStyles.lastOrNull() == style) 1.85 else 0.0
+        // Dos cortes seguidos (en drop o al acabar la frase: suenan igual) se notan más que dos fundidos (issue #5: la base
+        // del drop, ~6–9, le sacaba de sobra los 1,85 a un fundido o un filtro).
+        val lastSame = if (recentStyles.lastOrNull() != style) 0.0 else if (style == DjBridgeStyle.EnergyDropCut) DROP_REPEAT_PENALTY else 1.85
         val recentCount = recentStyles.takeLast(3).count { it == style }
         val freqPenalty = when {
             recentCount >= 2 -> 1.65
@@ -1462,6 +1469,8 @@ object DjBridgePlanner {
     private const val PHRASE_CUT_TAIL_MS = 150L
     /** Una entrada de B «sin voz»: no canta en al menos esto desde ella. */
     private const val QUIET_ENTRY_MS = 1_000L
+    /** Castigo al corte en drop si la mezcla anterior ya fue un corte (el resto de estilos repetidos: 1,85). */
+    internal const val DROP_REPEAT_PENALTY = 3.5
     /**
      * B que entra justo al empezar una frase (como mucho esto antes de su primera palabra) no entra «a mitad de letra»:
      * en canciones que cantan sin parar es la mejor entrada que hay (sonda del 25/11: el trozo del DJ rápido empezaba

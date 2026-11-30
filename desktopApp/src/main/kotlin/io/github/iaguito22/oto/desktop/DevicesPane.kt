@@ -90,6 +90,10 @@ internal fun DevicesPane(devices: DeviceConnection, revoke: () -> Unit) {
                 Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { Image(qr,"Código QR de vinculación",Modifier.sizeIn(maxWidth=260.dp).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color.White).padding(10.dp)) }
             }
         }
+        // Tras ~20 s sin que llegue el móvil, la causa más común en Linux es el cortafuegos del PC (issue #2).
+        val waitedTooLong = rememberWaitedTooLong(connected)
+        val advice = remember(devices.port) { firewallAdvice(devices.port, devices.discoveryPort) }
+        AnimatedVisibility(!connected && waitedTooLong) { FirewallHint(advice) }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         result?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary) }
         failure?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error) }
@@ -108,7 +112,7 @@ internal fun DevicesPane(devices: DeviceConnection, revoke: () -> Unit) {
         HorizontalDivider(color=MaterialTheme.colorScheme.onSurface.copy(alpha=.07f))
         RemoteDisclosure("Conexión", status, details, { details=!details })
         AnimatedVisibility(details) {
-            Text("Este PC: ${devices.host}:${devices.port}",style=MaterialTheme.typography.bodySmall,color=faint)
+            Text("Este PC: ${devices.host}:${devices.port} (TCP) · descubrimiento UDP ${devices.discoveryPort}",style=MaterialTheme.typography.bodySmall,color=faint)
         }
         if (linked) TextButton(onClick={confirmRevoke=true}) { Text("Desvincular",color=MaterialTheme.colorScheme.error) }
     }

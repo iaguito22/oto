@@ -86,6 +86,10 @@ class DjBridgeVoiceTest {
             outgoingLyrics = a, djMode = DjMode.Normal,
         )
         assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.EnergyDropCut, spec.style)
+        // Suena como el corte (eco y reverb), pero no hay drop: ni la cola ni `oto.mix` lo llaman «Corte en drop» (issue #5).
+        assertTrue(spec.phraseEndCut)
+        assertEquals("Corte al acabar la frase", spec.label)
+        assertEquals("Corte al acabar la frase", DjTransitionPlanner.fromBridgeSpec(spec, null, null).label)
         assertFalse("corta una palabra en ${spec.cueOutEndMs}", DjLyricMatcher.cutsWordOrPhrase(a, spec.cueOutEndMs))
         assertEquals("tras el corte A no vuelve a cantar en el respiro", 0L, sungIn(a, spec.cueOutEndMs, spec.cueOutEndMs + 120L))
         // Y las guardas del PC y del móvil lo dejan empezar: el corte no interrumpe ningún estribillo aunque su arranque
@@ -97,6 +101,31 @@ class DjBridgeVoiceTest {
         // Un corte dentro de un estribillo, no.
         val chorusMid = sections.first { it.isChorus }.let { (it.startMs + it.endMs) / 2 }
         assertFalse(ChorusSafety.cutAllowed(chorusMid, sections))
+    }
+
+    @Test
+    fun theCutLetsBInAtAPhraseStartNotABeatLater() {
+        // Sonda del 30/11 (issue #5): en el corte al acabar la frase B entraba a mitad de letra en ~7 % del DJ rápido. Su
+        // entrada (el comienzo de una frase) se llevaba al beat más cercano, ya dentro de la frase. B entra entera tras el
+        // silencio: mejor en su frase que en el beat.
+        val chorus = (0 until 6).flatMap { round ->
+            val s = 150_000L + round * 8_000L
+            listOf(line(s, s + 3_600L, "oh oh esto es el estribillo", lineEnd = s + 4_000L), line(s + 4_000L, s + 7_600L, "y aquí se repite otra vez", lineEnd = s + 8_000L))
+        }
+        val a = Lyrics.Synced(verses(60_000L, 150_000L, "v") + chorus, "t")
+        // B canta sin parar; su única frase nueva en la ventana empieza en 29,83 s, 130 ms antes de un beat (29,96 s).
+        val first = (0L until 27_000L step 3_000L).map { s -> line(s, s + 2_900L, "b primera parte $s sin parar") } +
+            line(27_000L, 29_700L, "b acaba la primera parte")
+        val second = (29_830L until 120_000L step 3_000L).map { s -> line(s, s + 2_900L, "c segunda parte $s sin parar") }
+        val b = Lyrics.Synced(first + second, "t")
+        val spec = DjBridgePlanner.plan(
+            outgoingDurationMs = 200_000L, incomingDurationMs = 200_000L, configuredFadeMs = 10_000L,
+            outgoingAudio = metrics("a", 200_000L), incomingAudio = metrics("b", 200_000L, bpm = 140.0),
+            outgoingLyrics = a, incomingLyrics = b, djMode = DjMode.Normal,
+        )
+        assertTrue("${spec.reason} · ${spec.tempoNote}", spec.phraseEndCut)
+        val startsPhrase = b.lines.any { l -> l.words.first().start in (spec.entryInMs - 60L)..(spec.entryInMs + 250L) }
+        assertTrue("B entra a mitad de frase en ${spec.entryInMs}", startsPhrase || sungIn(b, spec.entryInMs, spec.entryInMs + 1L) == 0L)
     }
 
     @Test

@@ -34,5 +34,5 @@ class LocalDiscovery(private val scope: CoroutineScope) : AutoCloseable {
         }
     }
     override fun close() { job?.cancel();socket?.close() }
-    companion object { private const val PORT=48732 }
+    companion object { /** UDP fijo; la pantalla Dispositivos lo cita en el aviso del cortafuegos. */ const val PORT=48732 }
 }

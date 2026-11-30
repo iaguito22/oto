@@ -122,7 +122,9 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
             }
         }
     }
-    val port = runCatching { link.listen(secret, kv.getLong("port", 48731).toInt()) }.getOrElse { link.listen(secret) }.also { kv.putLong("port", it.toLong()) }
+    // Rango fijo antes que aleatorio: así una regla de cortafuegos lo cubre (ver LinkPorts y FirewallHint).
+    val port = LinkPorts.bind(kv.getLong("port", LinkPorts.FIRST.toLong()).toInt()) { link.listen(secret, it) }.also { kv.putLong("port", it.toLong()) }
+    val discoveryPort = LocalDiscovery.PORT
     private val discovery = LocalDiscovery(scope).also { it.advertise(identity, port) }
     val host: String = runCatching { DatagramSocket().use { it.connect(InetAddress.getByName("8.8.8.8"), 53); it.localAddress.hostAddress } }.getOrDefault("127.0.0.1")
     val pairing: String get() = JSONObject().put("oto", 1).put("identity",identity).put("host", host).put("port", port).put("secret", secret).toString()

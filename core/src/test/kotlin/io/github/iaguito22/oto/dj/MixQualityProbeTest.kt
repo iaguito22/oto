@@ -89,8 +89,23 @@ class MixQualityProbeTest {
                 )
                 done++
                 val spec = plan.bridgeSpec
-                val style = spec?.style?.name ?: if (plan.fadeDurationMs <= 0L) "sin mezcla" else plan.style.name
+                // El corte al acabar la frase (respaldo sin hueco de voz) aparte del corte en drop de verdad.
+                val style = spec?.let { if (it.reason.startsWith("Corte con eco al acabar la frase")) "${it.style.name}·frase" else it.style.name }
+                    ?: if (plan.fadeDurationMs <= 0L) "sin mezcla" else plan.style.name
                 styles[style] = (styles[style] ?: 0) + 1
+                // Variedad: dos cortes con eco seguidos (en drop o al acabar la frase suenan parecido).
+                val isCut = spec?.style == DjBridgeStyle.EnergyDropCut && spec.transitionDurationMs > 0L
+                if (isCut && recent.lastOrNull() == DjBridgeStyle.EnergyDropCut) hit("corte tras corte", "")
+                // Por qué no salió el cuadre de beats (puerta de la canción o descartes de la pareja).
+                spec?.tempoNote?.let { note ->
+                    val gate = Regex("cuadre cerrado: ([^(0-9]+)").find(note)?.groupValues?.get(1)?.trim()
+                    if (gate != null) hit("  cuadre cerrado: $gate", "")
+                    else if (spec.style != DjBridgeStyle.BeatMatchLongMix && note.contains("descartes de cuadre")) {
+                        val rej = Regex("bombo (\\d+), voz (\\d+), no cabe (\\d+), timbre (\\d+)").find(note)?.groupValues
+                        val top = rej?.let { g -> listOf("bombo" to g[1].toInt(), "voz" to g[2].toInt(), "no cabe" to g[3].toInt(), "timbre" to g[4].toInt()).maxBy { it.second } }
+                        hit("  cuadre abierto, no ganó (${if (top == null || top.second == 0) "puntuación" else "más descartes: ${top.first}"})", "")
+                    }
+                }
                 spec?.style?.let { recent += it }
                 val ex = "$a→$b ${spec?.style} A ${spec?.cueOutStartMs}-${spec?.cueOutEndMs} B ${spec?.entryInMs} · ${plan.reason.take(90)}"
                 val reason = plan.reason
@@ -137,7 +152,8 @@ class MixQualityProbeTest {
                 val startsPhrase = lb.lines.any { l -> val w = l.words.minOfOrNull { it.start } ?: l.start; w in (spec.entryInMs - 60L)..(spec.entryInMs + 250L) }
                 val entryMid = !startsPhrase && (DjLyricMatcher.isMidVocal(lb, audibleFrom) ||
                     (spec.style != DjBridgeStyle.EnergyDropCut && (sungRatio(lb, spec.entryInMs, audibleFrom) ?: 0.0) > 0.30))
-                if (spec.style != DjBridgeStyle.LyricLoopCut && entryMid) { hit("entra a mitad de letra B", ex); hit("  · B a mitad de letra con ${spec.style}", ex) }
+                if (spec.style != DjBridgeStyle.LyricLoopCut && entryMid) { hit("entra a mitad de letra B", ex); hit("  · B a mitad de letra con $style", ex) }
+                if (exitSings) hit("  · A cantando con $style", ex)
                 if (entryMid && System.getenv("OTO_PROBE_BDEBUG") != null && (count["entra a mitad de letra B"] ?: 0) <= 5) {
                     println("  ·· B $b (${mode.name}) trozo ${segs[b]?.startMs} entra ${spec.entryInMs} oye desde $audibleFrom ${spec.style} · ${spec.reason.take(50)} · $lastTrace".take(400))
                     lb.lines.filter { it.end > spec.entryInMs - 3_000L && it.start < spec.entryInMs + 8_000L }.forEach { l ->

@@ -79,6 +79,10 @@ cp -a "$APP_IMAGE" "$DEB/data/opt/oto"
 ln -s /opt/oto/bin/Oto "$DEB/data/usr/bin/oto"
 cp "$APPDIR/oto.desktop" "$DEB/data/usr/share/applications/oto.desktop"
 cp "$ICON" "$DEB/data/usr/share/icons/hicolor/512x512/apps/oto.png"
+# Perfil de ufw: no abre nada por sí solo; deja `sudo ufw allow Oto` (issue #2).
+mkdir -p "$DEB/data/etc/ufw/applications.d"
+cp desktopApp/packaging/linux/ufw-oto "$DEB/data/etc/ufw/applications.d/oto"
+chmod 0644 "$DEB/data/etc/ufw/applications.d/oto"
 
 SIZE_KB="$(du -sk "$DEB/data" | cut -f1)"
 cat > "$DEB/control/control" <<CONTROL
@@ -97,7 +101,8 @@ Description: Tu música de YouTube Music
 CONTROL
 
 ( cd "$DEB/data" && find . -type f -printf '%P\0' | sort -z | xargs -0 md5sum > "$ROOT/$DEB/control/md5sums" )
-chmod 0644 "$DEB/control/md5sums" "$DEB/control/control"
+printf '/etc/ufw/applications.d/oto\n' > "$DEB/control/conffiles"
+chmod 0644 "$DEB/control/md5sums" "$DEB/control/control" "$DEB/control/conffiles"
 
 printf '2.0\n' > "$WORK/debian-binary"
 tar -C "$DEB/control" -czf "$WORK/control.tar.gz" .

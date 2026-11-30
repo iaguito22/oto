@@ -642,7 +642,7 @@ class DesktopPlayerConnection(
                         ?: DjCrossfadeFallback.window(state.durationMs, activeAdhd?.endMs ?: state.durationMs, length,
                             current?.let { song -> sectionsOf(song.id) }.orEmpty())?.let { it.startMs to it.durationMs }
                 }
-                nextMixState(next.id, prepared = ready != null, window = window, style = ready?.plan?.takeIf { it.fadeDurationMs > 0L && it.bridgeSpec?.style != DjBridgeStyle.OutroTail }?.style?.label,
+                nextMixState(next.id, prepared = ready != null, window = window, style = ready?.plan?.takeIf { it.fadeDurationMs > 0L && it.bridgeSpec?.style != DjBridgeStyle.OutroTail }?.label,
                     preparing = preparingKey == key)
             }
             if (_nextMix.value != mix) _nextMix.value = mix
@@ -837,6 +837,8 @@ class DesktopPlayerConnection(
         val dropCut = if (simple || plan?.style != DjTransitionStyle.EnergyDropCut) null else
             plan.bridgeSpec?.let(DesktopTransitionPlanner::dropCutScript)
                 ?.takeIf { old.state.value.positionMs + old.pendingOutputMs() < it.cutMs - DROP_CUT_MARGIN_MS }
+        // «Corte en drop» o «Corte al acabar la frase» (el mismo corte, sin drop): así lo dice `oto.mix`.
+        val cutName = plan?.label ?: DjTransitionStyle.EnergyDropCut.label
         // Si la mezcla se cancela (salto, pausa, otra cola) antes de pasar a B, A no se puede quedar cortada.
         var dropCommitted = false
         if (dropCut != null) {
@@ -846,8 +848,8 @@ class DesktopPlayerConnection(
             old.scheduleBands(dropCut.outgoing)
             currentCoroutineContext()[Job]?.invokeOnCompletion { if (!dropCommitted) old.resetMixBands() }
             Timber.tag("oto.mix").i(
-                "Corte en drop %s -> %s: A corta en %d ms (va por %d), silencio con eco %d ms, B entra en %d ms",
-                next.currentId, next.next.id, dropCut.cutMs, old.state.value.positionMs, dropCut.gapMs, dropCut.entryMs,
+                "%s %s -> %s: A corta en %d ms (va por %d), silencio con eco %d ms, B entra en %d ms",
+                cutName, next.currentId, next.next.id, dropCut.cutMs, old.state.value.positionMs, dropCut.gapMs, dropCut.entryMs,
             )
             // B arranca cuando A llega a su momento (B tarda en sonar lo que tardó la última vez).
             val resumeAt = dropCut.resumeBAtMs(dropCutLagMs)
@@ -859,7 +861,7 @@ class DesktopPlayerConnection(
                 true
             } == true
             if (!waited) {
-                Timber.tag("oto.mix").i("Corte en drop %s -> %s cancelado antes de entrar B", next.currentId, next.next.id)
+                Timber.tag("oto.mix").i("%s %s -> %s cancelado antes de entrar B", cutName, next.currentId, next.next.id)
                 old.resetMixBands()
                 deck.stop(); deck.resetMixBands(); deck.setTempo(1f); deck.setGain(volumeGain())
                 preparedNext = null; preparingKey = null
@@ -876,7 +878,7 @@ class DesktopPlayerConnection(
         val started = withTimeoutOrNull(1500) { deck.state.first { it.playing && !it.buffering } } != null
         if (dropCut != null && started) {
             val lag = (System.nanoTime() - resumedAt) / 1_000_000L
-            Timber.tag("oto.mix").i("Corte en drop: B sonó a los %d ms (se esperaban %d)", lag, dropCutLagMs)
+            Timber.tag("oto.mix").i("%s: B sonó a los %d ms (se esperaban %d)", cutName, lag, dropCutLagMs)
             dropCutLagMs = ((dropCutLagMs * 2 + lag) / 3).coerceIn(60L, 900L)
         }
         if (!started || nextMixIndex() != nextIndex || engine !== old || !old.state.value.playing || songQueue.getOrNull(nextIndex)?.id != next.next.id || currentIndex != originalIndex) {
@@ -981,7 +983,7 @@ class DesktopPlayerConnection(
         val safeLength = minOf(length, oldRemaining).coerceAtLeast(250L)
         Timber.tag("oto.mix").i(
             "Iniciando mezcla %s -> %s: style=%s safeLength=%d ms oldPos=%d/%d ms tempo=%.3f adhd=%s fase=%s %s",
-            next.currentId, song.id, plan?.style ?: "Legacy", safeLength, oldPos, oldDur,
+            next.currentId, song.id, plan?.let { "${it.style} «${it.label}»" } ?: "Legacy", safeLength, oldPos, oldDur,
             if (useTempoNudge) plan.incomingTempoNudge else 1.0, prevAdhd != null, plan?.phaseLock == true,
             plan?.bridgeSpec?.tempoNote.orEmpty(),
         )
@@ -1010,7 +1012,7 @@ class DesktopPlayerConnection(
                     delay(16)
                 }
                 Timber.tag("oto.mix").i(
-                    "Corte en drop %s -> %s finalizado: clean=%s elapsed=%d ms (A en %d, B en %d)", next.currentId, song.id,
+                    "%s %s -> %s finalizado: clean=%s elapsed=%d ms (A en %d, B en %d)", cutName, next.currentId, song.id,
                     completedCleanly, (System.nanoTime() - start) / 1_000_000L, old.state.value.positionMs, deck.state.value.positionMs,
                 )
             }

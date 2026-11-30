@@ -1956,6 +1956,10 @@ val DjTransitionStyle.label: String
         DjTransitionStyle.EnergyDropCut -> "Corte en drop"
     }
 
+/** Nombre del plan para la cola y `oto.mix`: el de su estilo, salvo el corte al acabar la frase, que no es un drop. */
+val DjTransitionPlan.label: String
+    get() = if (bridgeSpec?.phraseEndCut == true) DjBridgeSpec.PHRASE_END_CUT_LABEL else style.label
+
 /** Plan de transición ejecutable por Android (`Crossfade`/`SmartMix`) y Desktop (`DesktopAudioEngine`/`DesktopAudioMix`). */
 data class DjTransitionPlan(
     val style: DjTransitionStyle,

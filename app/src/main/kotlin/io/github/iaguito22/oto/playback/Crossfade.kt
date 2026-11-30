@@ -148,7 +148,21 @@ class Crossfade(
      * caché: el puente la bajaba aparte y, al saltar la sesión a B, otra vez (con mala red, un corte al acabar).
      */
     private val onIncomingSliceNeeded: (trackId: String) -> Unit = {},
+    /** El puente ya no lee el tramo de B (cancelado, fallido, tirado o ya sonó): su descarga entera puede volver. */
+    private val onIncomingSliceReleased: (trackId: String) -> Unit = {},
 ) {
+    private val sliceHold = IncomingSliceHold()
+
+    /** ¿Sigue algún puente (renderizándose, listo o cargado) leyendo el tramo de [id]? */
+    private fun bridgeReadsSlice(id: String): Boolean {
+        if (preparedBridgeFailedFor?.third == id) return false
+        return (bridgeRenderJob?.isActive == true && bridgeRenderKey?.third == id) ||
+            preparedBridge?.incomingId == id || preparedBridgeWav?.incomingId == id
+    }
+
+    private fun checkSliceHold() {
+        sliceHold.check(::bridgeReadsSlice)?.let(onIncomingSliceReleased)
+    }
     private var plannedExit: Pair<Pair<String, Int>, Long>? = null
     fun plannedExitFor(key: Pair<String, Int>): Long? = plannedExit?.takeIf { it.first == key }?.second
     private fun safeBridge(bridge: PreparedBridge): Boolean =
@@ -355,6 +369,7 @@ class Crossfade(
         job = scope.launch {
             while (isActive) {
                 val wait = step()
+                checkSliceHold()
                 delay(wait)
             }
         }
@@ -575,12 +590,11 @@ class Crossfade(
         if (simple) plannedExit = me to liveEnd
         if (preparedFor == me && preparedBridgeWav == null && (preparedAtMs != liveAt || switchToBridge)) stopTail()
         val loadedBridge = preparedBridgeWav?.takeIf { preparedFor == me }
-        fun PreparedBridge.asUi() = MixUi(spec.cueOutStartMs, spec.preRollStartMs + switchWavMs,
-            spec.style, MixUiState.Ready, uiPair)
+        fun PreparedBridge.asUi() = spec.mixUi(spec.cueOutStartMs, spec.preRollStartMs + switchWavMs, MixUiState.Ready, uiPair)
         // handOver receives this step's mixPlan too: analysis/lyrics may have changed it since deck preparation.
         val liveUi = liveMixUi(uiPair, liveAt, liveEnd - liveAt, mixPlan.takeUnless { simple }, smart && !simple)
         val pendingUi = bridgeSpec?.let {
-            MixUi(it.cueOutStartMs, plannedSwitchMs(it), it.style, MixUiState.Preparing, uiPair)
+            it.mixUi(it.cueOutStartMs, plannedSwitchMs(it), MixUiState.Preparing, uiPair)
         } ?: MixUi(-1L, -1L, null, MixUiState.Preparing, uiPair)
         val notice = selectedMixUi(
             live = liveUi,
@@ -1238,6 +1252,7 @@ class Crossfade(
         val maxBTo = max(spec.dryBResumeMs + 3_500L, spec.entryInMs + spec.transitionDurationMs + spec.postRollMs + 4_500L)
         val bTo = inDurHint?.let { min(maxBTo, it) } ?: maxBTo
 
+        sliceHold.hold(incoming.mediaId)?.let(onIncomingSliceReleased)
         onIncomingSliceNeeded(incoming.mediaId)
         bridgeRenderJob = scope.launch {
             val startedNs = System.nanoTime()

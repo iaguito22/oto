@@ -27,6 +27,7 @@ a.output.mkdir(parents=True, exist_ok=True)
 stamp = int(os.environ.get('SOURCE_DATE_EPOCH', time.time()))
 repo = Path(__file__).resolve().parent.parent
 payload = a.output / 'oto-linux-payload.tar'
+UFW_PROFILE = 'etc/ufw/applications.d/oto'
 
 def ensure_parents(tar, name):
     directories = getattr(tar, '_oto_directories', set())
@@ -105,6 +106,8 @@ with tarfile.open(payload, 'w', format=tarfile.PAX_FORMAT) as out:
     add_link(out, 'usr/bin/oto', '/opt/oto/bin/Oto')
     add_bytes(out, 'usr/share/applications/oto.desktop', desktop)
     add_bytes(out, 'usr/share/icons/hicolor/512x512/apps/oto.png', (repo / 'desktopApp/src/main/resources/oto-icon.png').read_bytes())
+    # Perfil de ufw: no abre nada por sí solo; deja `sudo ufw allow Oto` (issue #2). Sin ufw, no hace nada.
+    add_bytes(out, UFW_PROFILE, (repo / 'desktopApp/packaging/linux/ufw-oto').read_bytes().replace(b'\r\n', b'\n'))
     license_file = next((f for f in (repo/'LICENSE',repo/'LICENSE.md',repo/'COPYING') if f.exists()), None)
     if license_file:
         add_bytes(out, 'usr/share/licenses/oto/LICENSE', license_file.read_bytes())
@@ -133,6 +136,8 @@ Description: Tu musica, a tu manera
 control_stream = io.BytesIO()
 with tarfile.open(fileobj=control_stream, mode='w:gz') as tar:
     add_bytes(tar, 'control', control)
+    # Archivo de configuración: dpkg respeta los cambios del usuario al actualizar.
+    add_bytes(tar, 'conffiles', f'/{UFW_PROFILE}\n'.encode())
 data_gz = a.output / 'data.tar.gz'
 with payload.open('rb') as src, gzip.open(data_gz,'wb',compresslevel=6) as dst:
     import shutil
@@ -175,6 +180,7 @@ depend = fontconfig
 depend = alsa-lib
 depend = libglvnd
 depend = ffmpeg
+backup = {UFW_PROFILE}
 '''.encode()
 arch = a.output / f'oto-{a.version}-1-x86_64.pkg.tar.zst'
 with arch.open('wb') as file, zstandard.ZstdCompressor(level=12).stream_writer(file) as compressed:

@@ -4,6 +4,7 @@ import io.github.iaguito22.oto.lyrics.Line
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.Word
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,9 +40,25 @@ class PlaylistTransitionVarietyTest {
     fun playlistCanCutToAnEnergeticOpeningWithoutSkippingTheIntro() {
         val s = plan(audio("a", 66.0, lift = true), audio("b", 98.0))
         assertEquals(s.reason, DjBridgeStyle.EnergyDropCut, s.style)
+        // Un drop de verdad sí se llama así.
+        assertFalse(s.phraseEndCut)
+        assertEquals("Corte en drop", s.label)
+        assertEquals("Corte en drop", DjTransitionPlanner.fromBridgeSpec(s, null, null).label)
         assertEquals(0L, s.entryInMs)
         assertTrue(s.cueOutEndMs in 159_000L until 160_000L)
         assertTrue(ChorusSafety.allows(s, emptyList(), emptyList()))
+    }
+
+    @Test
+    fun aCutRightAfterAnotherCutLosesToAMix() {
+        // Issue #5: la base del corte en drop le sacaba de sobra el castigo por repetir (1,85) a un fundido o un filtro.
+        val s = DjBridgePlanner.plan(
+            outgoingDurationMs = 180_000L, incomingDurationMs = 180_000L, configuredFadeMs = 8_000L,
+            outgoingAudio = audio("a", 66.0, lift = true), incomingAudio = audio("b", 98.0), isDjSession = false,
+            recentStyles = listOf(DjBridgeStyle.SmartFade, DjBridgeStyle.FilterEcho, DjBridgeStyle.SmartFade, DjBridgeStyle.EnergyDropCut),
+        )
+        assertNotEquals(s.reason, DjBridgeStyle.EnergyDropCut, s.style)
+        assertTrue(s.transitionDurationMs > 0L)
     }
 
     @Test

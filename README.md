@@ -28,6 +28,31 @@ El APK público actualiza las versiones públicas anteriores. No está en Play S
 
 Los paquetes Linux incluyen Java y dependen de FFmpeg. El instalador de Windows todavía no está firmado con Authenticode, así que SmartScreen puede mostrar un aviso de reputación. Los hashes van adjuntos a cada release.
 
+### Linux: cortafuegos y enlace con el móvil
+
+Para vincular el móvil, el PC tiene que aceptar conexiones de la red local en **TCP 48731** (enlace) y **UDP 48732** (descubrimiento). Muchos cortafuegos de Linux las bloquean por defecto, por ejemplo el `/etc/nftables.conf` de Arch. Si `48731` está ocupado, Oto usa el siguiente libre hasta `48740`; el puerto real sale en **Dispositivos → Conexión**, y si el móvil no conecta en unos 20 s, Dispositivos muestra estos mismos comandos con ese puerto.
+
+Ninguno de los paquetes toca tu cortafuegos. Ábrelo con el que uses:
+
+```sh
+# nftables: añade estas líneas a la cadena input de /etc/nftables.conf, antes del «reject», y recarga
+#   tcp dport 48731-48740 accept comment "oto enlace"
+#   udp dport 48732 accept comment "oto descubrimiento"
+sudo nft -f /etc/nftables.conf
+
+# ufw: los paquetes DEB y Arch instalan el perfil /etc/ufw/applications.d/oto (no se activa solo)
+sudo ufw allow Oto
+# o, sin el perfil:
+sudo ufw allow 48731:48740/tcp
+sudo ufw allow 48732/udp
+
+# firewalld
+sudo firewall-cmd --permanent --add-port=48731-48740/tcp --add-port=48732/udp
+sudo firewall-cmd --reload
+```
+
+Para comprobarlo, desde otro aparato de la misma Wi-Fi: `nc -z <ip-del-pc> 48731` debe conectar. Si da «No route to host» mientras el ping funciona, el cortafuegos del PC sigue rechazándolo.
+
 ## En el ordenador
 
 Desde la versión 2.2.0, **Una ventana** es la interfaz inicial. Reúne tu biblioteca, la cola y el reproductor flotante. Puedes elegir **Varias ventanas** en **Ajustes → Interfaz** y reiniciar Oto para aplicar el cambio.
@@ -109,7 +134,7 @@ Además:
 
 ## En los dos
 
-- **Vincular móvil y ordenador** desde «Dispositivos» con un QR, en la misma red. Se sincronizan tus listas y Me gusta de Oto; puedes pasar la música de uno a otro, controlar el otro y añadir canciones a su cola. Depende también del cortafuegos.
+- **Vincular móvil y ordenador** desde «Dispositivos» con un QR, en la misma red. Se sincronizan tus listas y Me gusta de Oto; puedes pasar la música de uno a otro, controlar el otro y añadir canciones a su cola. Depende también del cortafuegos (en Linux, mira [cortafuegos y enlace con el móvil](#linux-cortafuegos-y-enlace-con-el-móvil)).
 - **Letra sincronizada palabra a palabra** cuando la fuente lo trae, con los coros aparte y la pronunciación debajo del japonés, chino, coreano o cirílico. Se guarda en el aparato: abrirla es al momento.
 - **DJ:** una mezcla continua de lo tuyo, lo que te falta de tus artistas y artistas nuevos. Aprende de cuánto te quedas con cada canción; lo que guardas en tus listas pesa más que un Me gusta.
 - **Hecho con lo tuyo,** en Explorar: En bucle, mezclas de tus artistas, lo que hace tiempo que no oyes y lo mejor del DJ.

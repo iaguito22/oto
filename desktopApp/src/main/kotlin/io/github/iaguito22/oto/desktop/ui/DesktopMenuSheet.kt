@@ -4946,7 +4946,7 @@ internal fun SettingsAndAccountPane(
                                         if (ls.automated) {
                                             "Se ha abierto un navegador temporal. Entra en YouTube Music; Oto leerá la sesión y cerrará esa ventana. Si Google lo rechaza como no seguro, usa «Entrar con tu navegador»."
                                         } else {
-                                            "Se ha abierto YouTube Music en tu navegador habitual. Inicia sesión allí si hace falta. Para conectar esa sesión con Oto, usa la extensión o copia el comando de abajo y ejecútalo en la consola (F12) de esa pestaña."
+                                            "Se ha abierto YouTube Music en tu navegador habitual. Inicia sesión allí si hace falta. Para conectar esa sesión con Oto, usa la extensión o copia el comando de abajo y ejecútalo en la consola (F12) de esa pestaña. En Firefox o Zen, la primera vez hay que escribir «allow pasting» y pulsar Intro antes de pegar."
                                         },
                                         style = OtoType.rowSub,
                                         color = Color.White,

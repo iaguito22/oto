@@ -65,6 +65,7 @@ internal object WallpaperHost {
     private const val WS_EX_TOOLWINDOW = 0x00000080
     private const val WS_EX_APPWINDOW = 0x00040000
     private const val WS_EX_NOACTIVATE = 0x08000000
+    private const val WS_EX_LAYERED = 0x00080000
     private const val SWP_NOACTIVATE = 0x0010
     private const val SWP_SHOWWINDOW = 0x0040
     private const val SWP_FRAMECHANGED = 0x0020
@@ -123,7 +124,10 @@ internal object WallpaperHost {
             style = (style and (WS_POPUP or WS_CAPTION or WS_THICKFRAME).inv()) or WS_CHILD
             u.SetWindowLong(hwnd, GWL_STYLE, style)
             var ex = u.GetWindowLong(hwnd, GWL_EXSTYLE)
-            ex = (ex and WS_EX_APPWINDOW.inv()) or WS_EX_TOOLWINDOW or WS_EX_NOACTIVATE
+            // Sin WS_EX_LAYERED: AWT lo pone en las ventanas transparentes y, ya dentro de Progman, una hija «layered» no
+            // se ve (probado 30/11 con Wallpaper Engine: no salía nada). Sin él, Skiko dibuja con alfa por píxel
+            // (DirectComposition) y se ve el fondo animado de detrás.
+            ex = (ex and (WS_EX_APPWINDOW or WS_EX_LAYERED).inv()) or WS_EX_TOOLWINDOW or WS_EX_NOACTIVATE
             u.SetWindowLong(hwnd, GWL_EXSTYLE, ex)
             u.SetParent(hwnd, target.parent)
             // Coordenadas del monitor dentro del padre.
@@ -136,6 +140,23 @@ internal object WallpaperHost {
             Timber.i("Fondo vivo colgado (${if (target.newLayout) "Progman, 24H2+" else "WorkerW clásico"}) en ${monitor.w}x${monitor.h}")
             true
         }.onFailure { Timber.w(it, "No se pudo poner el fondo vivo detrás de los iconos") }.getOrDefault(false)
+    }
+
+    /**
+     * Quita WS_EX_LAYERED a una ventana ya colgada. AWT se lo vuelve a poner a las transparentes un poco después de
+     * mostrarlas, y una hija «layered» de Progman no se ve. Devuelve true si lo tenía.
+     */
+    fun dropLayered(window: Window): Boolean {
+        if (!wallpaperSupported) return false
+        return runCatching {
+            val u = User32.INSTANCE
+            val hwnd = WinDef.HWND(Native.getWindowPointer(window))
+            val ex = u.GetWindowLong(hwnd, GWL_EXSTYLE)
+            if (ex and WS_EX_LAYERED == 0) return false
+            u.SetWindowLong(hwnd, GWL_EXSTYLE, ex and WS_EX_LAYERED.inv())
+            u.SetWindowPos(hwnd, null, 0, 0, 0, 0, SWP_FRAMECHANGED or SWP_NOACTIVATE or 0x0001 or 0x0002 or 0x0004)   // sin mover, cambiar tamaño ni orden
+            true
+        }.getOrDefault(false)
     }
 
     /** Vuelve a pintar el fondo de pantalla de siempre (al apagar el fondo vivo o salir de Oto). */
@@ -252,6 +273,36 @@ internal object WallpaperHost {
             val down = user32x.GetAsyncKeyState(vk).toInt() and 0x8000 != 0
             DesktopPointer((pt.x - r.left) * pxW.toFloat() / (r.right - r.left), (pt.y - r.top) * pxH.toFloat() / (r.bottom - r.top), down)
         }.getOrNull()
+    }
+
+    /**
+     * ¿Hay otro fondo animado (Wallpaper Engine, Lively…)? Esos programas cuelgan su ventana dentro del WorkerW que hay
+     * detrás de los iconos, justo debajo de la de Oto. Con uno así, «tu fondo actual» es esa animación: Oto no debe
+     * pintar la imagen fija de Windows (taparía la animación; con Wallpaper Engine salía negro, Iago 29/11), sino
+     * dejar la ventana transparente para que se vea a través ([LiveWallpaperWindows]).
+     */
+    fun foreignWallpaper(): Boolean {
+        if (!wallpaperSupported) return false
+        return runCatching {
+            val u = User32.INSTANCE
+            val me = ProcessHandle.current().pid().toInt()
+            val workers = ArrayList<WinDef.HWND>()
+            u.FindWindow("Progman", null)?.let { progman -> u.FindWindowEx(progman, null, "WorkerW", null)?.let(workers::add) }   // 24H2+
+            u.EnumWindows({ top, _ ->   // clásico: el WorkerW de primer nivel que va detrás del que lleva los iconos
+                if (u.FindWindowEx(top, null, "SHELLDLL_DefView", null) != null) u.FindWindowEx(null, top, "WorkerW", null)?.let(workers::add)
+                true
+            }, null)
+            workers.any { w ->
+                var found = false
+                var child = u.FindWindowEx(w, null, null as String?, null)
+                while (child != null && !found) {
+                    val pid = IntByReference(); u.GetWindowThreadProcessId(child, pid)
+                    if (pid.value != me && u.IsWindowVisible(child)) found = true
+                    child = u.FindWindowEx(w, child, null as String?, null)
+                }
+                found
+            }
+        }.getOrDefault(false)
     }
 
     private val IGNORED = setOf("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow")

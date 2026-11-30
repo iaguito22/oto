@@ -41,6 +41,10 @@ dependencies {
     // Ya llega con el escritorio: acceso explícito a RegisterHotKey en Windows.
     implementation("net.java.dev.jna:jna-platform:5.6.0")
     implementation(project(":innertube"))
+    // MPRIS en Linux (LinuxMpris.kt). Va en todos los paquetes porque los de Linux se hacen con los mismos JAR,
+    // pero en Windows nunca se carga. El transporte usa los sockets Unix del JDK, sin código nativo.
+    implementation("com.github.hypfvieh:dbus-java-core:5.2.2")
+    implementation("com.github.hypfvieh:dbus-java-transport-native-unixsocket:5.2.2")
 
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
@@ -58,6 +62,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    // Bus D-Bus embebido por TCP: prueba MPRIS de verdad también en Windows (LinuxMprisBusTest).
+    testImplementation("com.github.hypfvieh:dbus-java-transport-tcp:5.2.2")
 }
 
 compose.desktop {
@@ -80,7 +86,9 @@ compose.desktop {
             }
             description = "Oto — Tu música, a tu manera"
             vendor = "iaguito22"
-            modules("java.instrument", "java.management", "jdk.management","java.naming", "java.prefs", "java.sql", "jdk.unsupported", "jdk.httpserver", "java.desktop", "java.net.http")
+            // jdk.security.auth (UID para la autenticación EXTERNAL) y jdk.net: los pide dbus-java (MPRIS en Linux).
+            modules("java.instrument", "java.management", "jdk.management","java.naming", "java.prefs", "java.sql", "jdk.unsupported", "jdk.httpserver", "java.desktop", "java.net.http",
+                "jdk.security.auth", "jdk.net")
             linux {
                 packageName = "oto"
                 debMaintainer = "hola@ejemplo.com"
