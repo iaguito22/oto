@@ -133,8 +133,29 @@ internal object WidgetFonts {
     }
     private fun dirs() = listOfNotNull(runCatching { java.io.File(io.github.iaguito22.oto.OtoDirs.filesDir, "fuentes") }.getOrNull(),
         System.getenv("WINDIR")?.let { java.io.File(it, "Fonts") }, System.getenv("LOCALAPPDATA")?.let { java.io.File(it, "Microsoft/Windows/Fonts") })
-    fun file(name: String): java.io.File? = dirs().asSequence().flatMap { it.listFiles()?.asSequence().orEmpty() }
-        .firstOrNull { it.name.lowercase().startsWith(name) && it.extension.lowercase() in setOf("ttf", "otf") }
+    @Volatile private var dirSnapshot: List<Pair<String, java.io.File>> = emptyList()
+    @Volatile private var dirSnapshotAt = 0L
+    private fun snapshotFiles(): List<Pair<String, java.io.File>> {
+        val now = System.currentTimeMillis()
+        val cur = dirSnapshot
+        if (cur.isNotEmpty() && now - dirSnapshotAt < 10_000L) return cur
+        synchronized(cache) {
+            val again = dirSnapshot
+            if (again.isNotEmpty() && now - dirSnapshotAt < 10_000L) return again
+            val list = ArrayList<Pair<String, java.io.File>>(256)
+            for (d in dirs()) {
+                val fs = d.listFiles() ?: continue
+                for (f in fs) {
+                    val lower = f.name.lowercase()
+                    if (lower.endsWith(".ttf") || lower.endsWith(".otf")) list.add(lower to f)
+                }
+            }
+            dirSnapshot = list
+            dirSnapshotAt = now
+            return list
+        }
+    }
+    fun file(name: String): java.io.File? = snapshotFiles().firstOrNull { (lower, _) -> lower.startsWith(name) }?.second
     fun installed(name: String) = name == "michroma" || name == "oto" || file(name) != null
     /** La familia de [name]; si es una de fuera y no está, Michroma. */
     fun family(name: String): FontFamily = when (name) {
@@ -178,6 +199,7 @@ internal fun evenText(text: String, face: org.jetbrains.skia.Typeface, size: Flo
         else { xs[i] = cur - b.left; cur += b.width + gap }
     }
     val m = font.metrics
+    evenCache?.font?.let { old -> runCatching { old.close() } }
     return EvenText(text, font, xs, max(0f, cur - gap), -m.ascent, m.descent - m.ascent).also { evenCache = it; evenKey = key }
 }
 /** Los iconos de los botones (pintores de Material, creados una vez en la ventana). */
@@ -230,6 +252,15 @@ internal fun DrawScope.drawClock(sc: WallpaperScene, g: Geometry, tm: TextMeasur
     }
 }
 
+private val dayShadowPaint = org.jetbrains.skia.Paint().apply {
+    isAntiAlias = true
+    mode = org.jetbrains.skia.PaintMode.STROKE
+    strokeJoin = org.jetbrains.skia.PaintStrokeJoin.ROUND
+}
+private val dayFillPaint = org.jetbrains.skia.Paint().apply {
+    isAntiAlias = true
+}
+
 /** «MARTES» en grande y muy espaciado, la fecha debajo y «— 21:47 —» en pequeño, como los widgets de Android. */
 private fun DrawScope.drawDayClock(sc: WallpaperScene, g: Geometry, r: Rect, tm: TextMeasurer, st: WidgetState) {
     val p = sc.p; val k = r.height / clockSize(p, g.H).second
@@ -240,14 +271,14 @@ private fun DrawScope.drawDayClock(sc: WallpaperScene, g: Geometry, r: Rect, tm:
     val dayFont = if (p.relojFuente == "estilo") "anurati" else p.relojFuente
     // el día con el mismo hueco entre letras (medido sobre su dibujo); con la letra de Oto, como siempre
     val even = WidgetFonts.typeface(dayFont)?.let { evenText(st.day, it, fs, fs * .34f) }
-    val dayL = tm.measure(st.day, TextStyle(fontFamily = WidgetFonts.family(dayFont), fontSize = (fs / density).sp, letterSpacing = sp.em))
+    val dayL = if (even == null) tm.measure(st.day, TextStyle(fontFamily = WidgetFonts.family(dayFont), fontSize = (fs / density).sp, letterSpacing = sp.em)) else null
     val dateL = if (p.fecha && st.dateLine.isNotEmpty()) tm.measure(st.dateLine, TextStyle(fontFamily = rubik, fontWeight = FontWeight.Normal, fontSize = (ss / density).sp, letterSpacing = .3f.em)) else null
     val timeL = tm.measure("—  ${st.time}${if (st.suffix.isEmpty()) "" else " " + st.suffix}  —", TextStyle(fontFamily = rubik, fontWeight = FontWeight.Normal, fontSize = (ss * 1.05f / density).sp, letterSpacing = .2f.em))
     val align = when (p.relojPos) { "ai", "bi", "derecha" -> 0; "ad", "bd", "izquierda" -> 2; else -> 1 }
     // el espaciado también se añade detrás de la última letra: se descuenta para que quede bien centrado
     fun x(l: TextLayoutResult, trail: Float) = (l.size.width - trail).let { w -> when (align) { 0 -> r.left; 2 -> r.right - w; else -> r.center.x - w / 2 } }
     val beat = if (p.relojLatido && sc.playing) 1 + .035f * clamp(sc.U.kick, 0f, 1f) else 1f
-    val dayH = even?.height ?: dayL.size.height.toFloat()
+    val dayH = even?.height ?: dayL!!.size.height.toFloat()
     val blockH = dayH + ss * .5f + (dateL?.size?.height ?: 0) + timeL.size.height
     var y = r.top + (r.height - blockH) / 2
     scale(beat, beat, r.center) {
@@ -261,13 +292,14 @@ private fun DrawScope.drawDayClock(sc: WallpaperScene, g: Geometry, r: Rect, tm:
             val base = y + even.ascent
             drawIntoCanvas { c ->
                 val nc = c.nativeCanvas
-                val shadow = org.jetbrains.skia.Paint().apply { isAntiAlias = true; mode = org.jetbrains.skia.PaintMode.STROKE; strokeWidth = fs * .08f
-                    strokeJoin = org.jetbrains.skia.PaintStrokeJoin.ROUND; this.color = Color.Black.copy(alpha = shadowA).toArgb() }
-                val fill = org.jetbrains.skia.Paint().apply { isAntiAlias = true; this.color = color.copy(alpha = a).toArgb() }
-                for (paint in listOf(shadow, fill)) even.text.forEachIndexed { i, ch -> nc.drawString(ch.toString(), x0 + even.x[i], base, even.font, paint) }
+                dayShadowPaint.strokeWidth = fs * .08f
+                dayShadowPaint.color = Color.Black.copy(alpha = shadowA).toArgb()
+                dayFillPaint.color = color.copy(alpha = a).toArgb()
+                for (i in even.text.indices) nc.drawString(even.text[i].toString(), x0 + even.x[i], base, even.font, dayShadowPaint)
+                for (i in even.text.indices) nc.drawString(even.text[i].toString(), x0 + even.x[i], base, even.font, dayFillPaint)
             }
             y += even.height
-        } else line(dayL, fs * sp, 1f, fs * .08f)
+        } else line(dayL!!, fs * sp, 1f, fs * .08f)
         y += ss * .5f
         dateL?.let { line(it, ss * .3f, .85f, ss * .14f) }
         line(timeL, ss * 1.05f * .2f, .7f, ss * .14f)

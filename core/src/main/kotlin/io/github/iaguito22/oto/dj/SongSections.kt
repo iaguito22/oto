@@ -47,7 +47,7 @@ object SongSections {
     private const val MIN_LINE_CHARS = 6
     /** Un estribillo de verdad no pasa de esto (los dobles, ~40 s); más es un bloque repetido que hay que partir. */
     private const val MAX_CHORUS_MS = 45_000L
-    private const val MIN_PART_MS = 8_000L
+    private const val MIN_PART_MS = 6_500L
     /**
      * Antes de una unión, desde cuándo puede empezar una salida rápida (la del DJ rápido baja en 400 ms) que acabe con el
      * último verso de la parte. Un fundido más largo no cabe: se metería en la voz de un lado o del otro.
@@ -142,7 +142,11 @@ object SongSections {
             if (!repeats[run]) { run++; continue }
             var end = run + 1
             while (end < sung.size && repeats[end] && sung[end].start - ends[end - 1] < 4_500L) end++
-            if (end - run >= 2) for (i in run until end) chorusLine[i] = true
+            val spanMs = ends[end - 1] - sung[run].start
+            // Un remate corto de 2 líneas (<5,5 s, p. ej. un susurro aislado en un outro 4×4) no es un estribillo entero.
+            if (end - run >= 3 || (end - run >= 2 && spanMs >= 5_500L)) {
+                for (i in run until end) chorusLine[i] = true
+            }
             run = end
         }
         // An isolated non-repeated tag belongs to the surrounding chorus, not a new verse.
@@ -167,7 +171,10 @@ object SongSections {
             if (!split) continue
             val members = (first..i)
             val repeated = members.count { (count[keys[it]] ?: 0) >= 2 }
-            val whole = SongSection(sung[first].start, ends[i], repeated.toDouble() / members.count(),
+            val spanMs = ends[i] - sung[first].start
+            val shortTag = members.count() <= 2 && spanMs < 5_500L
+            val repeatRatio = if (shortTag) 0.0 else repeated.toDouble() / members.count()
+            val whole = SongSection(sung[first].start, ends[i], repeatRatio,
                 members.map { sung[it].start }, breathsMs = measuredBreaths(first, i, sung, ends))
             sections += if (whole.isChorus && whole.endMs - whole.startMs > MAX_CHORUS_MS) {
                 splitLongRepeat(first, i, sung, ends, keys, count)
@@ -186,9 +193,12 @@ object SongSections {
     ): List<SongSection> {
         // Rangos de versos [desde, hasta]; los que aún pasan de MAX_CHORUS_MS se vuelven a partir (pocas vueltas).
         var ranges = listOf(first to last)
-        repeat(3) {
+        repeat(4) {
             ranges = ranges.flatMap { (a, b) ->
-                if (ends[b] - sung[a].start <= MAX_CHORUS_MS) listOf(a to b) else cutAtRestarts(a, b, sung, ends, keys)
+                if (ends[b] - sung[a].start <= MAX_CHORUS_MS) listOf(a to b) else {
+                    val byRestart = cutAtRestarts(a, b, sung, ends, keys)
+                    if (byRestart.size > 1) byRestart else cutAtLargestGapOrMid(a, b, sung, ends)
+                }
             }
         }
         if (ranges.size == 1) return listOf(SongSection(sung[first].start, ends[last], 1.0,
@@ -230,6 +240,27 @@ object SongSections {
         }
         if (cuts.isEmpty()) return listOf(a to b)
         return (listOf(a) + cuts).zip(cuts.map { it - 1 } + listOf(b))
+    }
+
+    /**
+     * Respaldo cuando un bloque repetido >[MAX_CHORUS_MS] no tiene un único verso de reinicio limpio (p. ej. intro
+     * cantada pegada al primer estribillo): parte en el mayor respiro vocal (≥800 ms) o cerca de la mitad.
+     */
+    private fun cutAtLargestGapOrMid(a: Int, b: Int, sung: List<Line>, ends: List<Long>): List<Pair<Int, Int>> {
+        val startMs = sung[a].start
+        val endMs = ends[b]
+        val candidates = (a + 1..b).filter { j ->
+            sung[j].start - startMs >= MIN_PART_MS && endMs - sung[j].start >= MIN_PART_MS
+        }
+        if (candidates.isEmpty()) return listOf(a to b)
+        val bestGap = candidates.maxByOrNull { j -> sung[j].start - ends[j - 1] }
+        val splitAt = if (bestGap != null && sung[bestGap].start - ends[bestGap - 1] >= 800L) {
+            bestGap
+        } else {
+            val midMs = (startMs + endMs) / 2L
+            candidates.minByOrNull { j -> kotlin.math.abs(sung[j].start - midMs) } ?: return listOf(a to b)
+        }
+        return listOf(a to (splitAt - 1), splitAt to b)
     }
 
     /**

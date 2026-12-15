@@ -132,6 +132,9 @@ class AndroidAudioSliceDecoder(
 
             extractor.selectTrack(trackIndex)
             val format = extractor.getTrackFormat(trackIndex)
+            val floatFormat = extractor.getTrackFormat(trackIndex).apply {
+                setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+            }
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
             val encoderDelay = format.getIntegerOrDefault("encoder-delay", 0)
             val formatDurUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else Long.MAX_VALUE
@@ -148,12 +151,28 @@ class AndroidAudioSliceDecoder(
                 extractor.seekTo(reqStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
-            codec = MediaCodec.createDecoderByType(mime).apply {
-                configure(format, null, null, 0)
-                start()
+            var startedCodec: MediaCodec? = null
+            try {
+                startedCodec = MediaCodec.createDecoderByType(mime).apply {
+                    configure(floatFormat, null, null, 0)
+                    start()
+                }
+            } catch (_: Throwable) {
+                runCatching { startedCodec?.release() }
+                startedCodec = MediaCodec.createDecoderByType(mime).apply {
+                    configure(format, null, null, 0)
+                    start()
+                }
             }
+            codec = startedCodec
+            pcmEncoding = runCatching {
+                startedCodec.outputFormat.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, pcmEncoding)
+            }.getOrDefault(pcmEncoding)
 
-            val stereoChunks = ArrayList<FloatArray>()
+            val stopUsWithPad = reqEndUs + 120_000L
+            val estFrames = (((stopUsWithPad - reqStartUs).coerceAtLeast(1_000_000L) / 1_000_000.0) * sampleRate).roundToInt()
+                .coerceIn(sampleRate, sampleRate * 90)
+            var merged = FloatArray(estFrames * 2)
             var totalStereoFloats = 0
             var actualOriginUs = -1L
             var inputDone = false
@@ -162,7 +181,6 @@ class AndroidAudioSliceDecoder(
             var pcmBytes = ByteArray(0)
             var floatScratch = FloatArray(0)
             val info = MediaCodec.BufferInfo()
-            val stopUsWithPad = reqEndUs + 120_000L
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
@@ -222,7 +240,11 @@ class AndroidAudioSliceDecoder(
                                         actualOriginUs = bufPtsUs + ((skipFrames.toDouble() / sampleRate) * 1_000_000.0).roundToLong()
                                     }
                                     val keepFrames = framesInBuf - skipFrames
-                                    val outChunk = FloatArray(keepFrames * 2)
+                                    val needed = totalStereoFloats + keepFrames * 2
+                                    if (needed > merged.size) {
+                                        merged = merged.copyOf(max(needed, merged.size + merged.size / 2))
+                                    }
+                                    val dstBase = totalStereoFloats
                                     if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
                                         val fb = outBuf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
                                         val count = fb.remaining()
@@ -232,8 +254,8 @@ class AndroidAudioSliceDecoder(
                                             val base = (skipFrames + f) * ch
                                             val l = floatScratch[base]
                                             val r = if (ch > 1) floatScratch[base + 1] else l
-                                            outChunk[f * 2] = l
-                                            outChunk[f * 2 + 1] = r
+                                            merged[dstBase + f * 2] = l
+                                            merged[dstBase + f * 2 + 1] = r
                                         }
                                     } else {
                                         if (pcmBytes.size < info.size) pcmBytes = ByteArray(info.size)
@@ -244,12 +266,11 @@ class AndroidAudioSliceDecoder(
                                             val r = if (ch > 1) {
                                                 (((pcmBytes[bBase + 3].toInt() shl 8) or (pcmBytes[bBase + 2].toInt() and 0xFF)).toShort()) / 32768f
                                             } else l
-                                            outChunk[f * 2] = l
-                                            outChunk[f * 2 + 1] = r
+                                            merged[dstBase + f * 2] = l
+                                            merged[dstBase + f * 2 + 1] = r
                                         }
                                     }
-                                    stereoChunks += outChunk
-                                    totalStereoFloats += outChunk.size
+                                    totalStereoFloats = needed
                                 }
                                 if (bufPtsUs + bufDurUs >= stopUsWithPad) outputDone = true
                             }
@@ -264,15 +285,10 @@ class AndroidAudioSliceDecoder(
             }
 
             if (totalStereoFloats < sampleRate / 4 || actualOriginUs < 0L) return null
-            val merged = FloatArray(totalStereoFloats)
-            var dst = 0
-            for (c in stereoChunks) {
-                System.arraycopy(c, 0, merged, dst, c.size)
-                dst += c.size
-            }
+            val exactMerged = if (merged.size == totalStereoFloats) merged else merged.copyOf(totalStereoFloats)
             val resampled = if (sampleRate != targetSampleRate) {
-                resampleStereoCubic(merged, sampleRate, targetSampleRate)
-            } else merged
+                io.github.iaguito22.oto.dj.DjDsp.resampleStereo(exactMerged, sampleRate, targetSampleRate)
+            } else exactMerged
             return DecodedAudioSlice(
                 stereoPcm = resampled,
                 originMs = (actualOriginUs / 1_000.0).roundToLong().coerceAtLeast(0L),
@@ -287,32 +303,6 @@ class AndroidAudioSliceDecoder(
             runCatching { extractor.release() }
             runCatching { dataSource.close() }
         }
-    }
-
-    private fun resampleStereoCubic(src: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
-        val srcFrames = src.size / 2
-        if (srcFrames <= 1 || srcRate == dstRate) return src
-        val ratio = srcRate.toDouble() / dstRate.toDouble()
-        val dstFrames = ((srcFrames.toDouble() * dstRate) / srcRate).roundToInt().coerceAtLeast(1)
-        val out = FloatArray(dstFrames * 2)
-        val last = srcFrames - 1
-        fun hermite(ym1: Float, y0: Float, y1: Float, y2: Float, t: Float): Float {
-            val a0 = -0.5f * ym1 + 1.5f * y0 - 1.5f * y1 + 0.5f * y2
-            val a1 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2
-            val a2 = -0.5f * ym1 + 0.5f * y1
-            return ((a0 * t + a1) * t + a2) * t + y0
-        }
-        for (i in 0 until dstFrames) {
-            val pos = i * ratio
-            val idx = pos.toInt().coerceIn(0, last)
-            val i0 = (idx - 1).coerceAtLeast(0)
-            val i2 = min(last, idx + 1)
-            val i3 = min(last, idx + 2)
-            val frac = (pos - idx).toFloat()
-            out[i * 2] = hermite(src[i0 * 2], src[idx * 2], src[i2 * 2], src[i3 * 2], frac).coerceIn(-1.2f, 1.2f)
-            out[i * 2 + 1] = hermite(src[i0 * 2 + 1], src[idx * 2 + 1], src[i2 * 2 + 1], src[i3 * 2 + 1], frac).coerceIn(-1.2f, 1.2f)
-        }
-        return out
     }
 
     private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
@@ -361,6 +351,7 @@ class AndroidAudioSliceDecoder(
     ) : MediaDataSource() {
         private val source = CacheDataSource(cache, null, FileDataSource(), null, CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR, null)
         private var currentPos = -1L
+        private var lastSpan: androidx.media3.datasource.cache.CacheSpan? = null
 
         override fun getSize(): Long = totalLength
 
@@ -369,9 +360,11 @@ class AndroidAudioSliceDecoder(
             if (size == 0) return 0
             if (position < 0 || position >= totalLength) return -1
             val toRead = min(size.toLong(), totalLength - position).toInt()
-            val span = cache.getCachedSpans(cacheKey).firstOrNull { s ->
-                s.isCached && position >= s.position && position < s.position + s.length
-            } ?: return -1
+            val span = lastSpan?.takeIf { s -> s.isCached && position >= s.position && position < s.position + s.length }
+                ?: cache.getCachedSpans(cacheKey).firstOrNull { s ->
+                    s.isCached && position >= s.position && position < s.position + s.length
+                }?.also { lastSpan = it }
+                ?: return -1
             val cachedSpan = min(toRead.toLong(), span.position + span.length - position).toInt()
             if (cachedSpan <= 0) return -1
             if (currentPos != position) {

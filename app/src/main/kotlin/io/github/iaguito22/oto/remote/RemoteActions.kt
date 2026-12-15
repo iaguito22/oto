@@ -159,33 +159,55 @@ private fun RemotePlay(playing: Boolean, enabled: Boolean, onClick: () -> Unit) 
 internal fun RemoteDisclosure(title: String, subtitle: String, expanded: Boolean, onClick: () -> Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if(hovered)1.06f else 1f,tween(150),label="disclosureHover")
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(vertical = 10.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall.copy(fontSize=MaterialTheme.typography.titleSmall.fontSize*scale))
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .4f))
-        Icon(if (expanded) ImageVector.vectorResource(R.drawable.ic_link_expand_less) else ImageVector.vectorResource(R.drawable.ic_link_expand_more), null, Modifier.padding(start = 10.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .4f))
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(180), label = "desplegar")
+    val ink = MaterialTheme.colorScheme.onSurface
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = if (hovered) .055f else 0f)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).heightIn(min = 48.dp).padding(vertical = 8.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(subtitle, Modifier.weight(1.5f), textAlign = androidx.compose.ui.text.style.TextAlign.End, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f))
+        Icon(ImageVector.vectorResource(R.drawable.ic_link_expand_more), null,
+            Modifier.padding(start = 10.dp).size(18.dp).graphicsLayer { rotationZ = angle }, tint = ink.copy(alpha = .68f))
     }
 }
 
 @Composable
-internal fun DeviceIdentity(name: String, subtitle: String, connected: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .1f), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) { Icon(ImageVector.vectorResource(R.drawable.ic_link_devices), null, Modifier.size(27.dp), tint = MaterialTheme.colorScheme.primary) }
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (connected) MaterialTheme.colorScheme.primary.copy(alpha = .8f) else MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+internal fun DeviceIdentity(name: String, subtitle: String, connected: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(Brush.linearGradient(listOf(colors.primary.copy(alpha = .16f), colors.primary.copy(alpha = .035f))))
+            .border(1.dp, colors.primary.copy(alpha = .14f), shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(46.dp).background(colors.primary.copy(alpha = .14f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_link_devices), null, Modifier.size(24.dp), tint = colors.primary)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val ink = if (connected) colors.primary else colors.onSurface.copy(alpha = .68f)
+                    Box(Modifier.size(7.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ink)
+                }
+            }
         }
+        content()
     }
 }
 
 @Composable
-internal fun ContinueListening(song: String?, where: String, action: String, sending: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun ContinueListening(song: String?, artwork: String?, where: String, action: String, sending: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Continuar escuchando", style = MaterialTheme.typography.titleSmall)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .08f)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(song ?: "No suena nada", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(where, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (song != null) RemoteArtwork(artwork, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(song ?: "No suena nada", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(where, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f))
+                }
             }
             Button(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Icon(if (sending) ImageVector.vectorResource(R.drawable.ic_link_north_east) else ImageVector.vectorResource(R.drawable.ic_link_south_west), null, Modifier.size(18.dp))

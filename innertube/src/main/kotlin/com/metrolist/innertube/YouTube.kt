@@ -1539,8 +1539,8 @@ object YouTube {
             )
         }
 
-    /** Oto: sin sesión, para pedir la portada de cualquiera (las listas de éxitos, no lo tuyo). */
-    private val guest by lazy { InnerTube() }
+    /** Oto: sin sesión, compartiendo el HttpClient/ConnectionPool para evitar doble pool y caché en disco. */
+    private val guest by lazy { InnerTube(innerTube.extractionTransport().httpClient) }
 
     /** Oto: [guest] pide la portada como si no hubiera cuenta: la de todos, no la hecha con tu biblioteca. */
     suspend fun home(

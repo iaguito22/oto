@@ -49,7 +49,7 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
     LaunchedEffect(id, playing, lead, lyrics is Lyrics.Synced) {
         if (lyrics !is Lyrics.Synced) return@LaunchedEffect
         if (!playing) {
-            while (true) { clock.ms = position() + lead; delay(150) }
+            while (true) { clock.ms = position() + lead; delay(500) }
         }
         var anchorPos = position().toDouble()
         var anchorTime = -1L
@@ -72,9 +72,12 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
         loading -> LyricsSkeleton()
         lyrics is Lyrics.Synced -> {
             val rows = remember(lyrics) { rowsOf(lyrics.lines) }
+            val measurer = rememberTextMeasurer(cacheSize = 256)
+            val lyricStyle = remember(fontScale) { LYRIC.copy(fontSize = LYRIC.fontSize * fontScale, lineHeight = LYRIC.lineHeight * fontScale) }
+            val backgroundStyle = remember(fontScale) { BG.copy(fontSize = BG.fontSize * fontScale, lineHeight = BG.lineHeight * fontScale) }
+            val romanStyle = remember(fontScale) { ROM.copy(fontSize = ROM.fontSize * fontScale, lineHeight = ROM.lineHeight * fontScale) }
             val active by remember(rows) { derivedStateOf(structuralEqualityPolicy()) {
-                val now=clock.ms
-                rows.indexOfLast { it.start <= now }
+                rows.activeIndexAt(clock.ms) { it.start }
             } }
             val list = remember(rows) { LazyListState(active.coerceAtLeast(0)) }
             val dragged by list.interactionSource.collectIsDraggedAsState()
@@ -91,11 +94,17 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
             fun toAnchor(i:Int):Float? = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i }?.offset?.toFloat()
             val firstActive = remember(rows) { active }
             val openedAt = remember(rows) { System.nanoTime() }
-            BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-                drawContent()
+            BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
                 val fade = 40.dp.toPx()
-                drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), endY = fade), size = androidx.compose.ui.geometry.Size(size.width, fade), blendMode = BlendMode.DstOut)
-                drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height-fade, endY = size.height), Offset(0f,size.height-fade), androidx.compose.ui.geometry.Size(size.width,fade), blendMode = BlendMode.DstOut)
+                val topBrush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), endY = fade)
+                val botBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height)
+                val fadeSize = androidx.compose.ui.geometry.Size(size.width, fade)
+                val botOffset = Offset(0f, size.height - fade)
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(topBrush, size = fadeSize, blendMode = BlendMode.DstOut)
+                    drawRect(botBrush, botOffset, fadeSize, blendMode = BlendMode.DstOut)
+                }
             }) {
                 LaunchedEffect(active, dragged, following, syncRequest) {
                     if (!following || dragged || rows.isEmpty()) return@LaunchedEffect
@@ -110,10 +119,19 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
                     }
                 }
                 LazyColumn(state = list, modifier = Modifier.fillMaxSize().onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { following = false; userAt = System.currentTimeMillis() }, contentPadding = PaddingValues(top = maxHeight * .3f, bottom = maxHeight * .7f)) {
-                    itemsIndexed(rows) { i, row -> when(row) {
+                    itemsIndexed(
+                        rows,
+                        key = { i, r -> if (r is Row.Gap) "g:$i:${r.start}" else "s:$i:${r.start}" },
+                        contentType = { _, r -> if (r is Row.Gap) 0 else 1 },
+                    ) { i, row -> when(row) {
                         is Row.Sung -> {
                             val cascade = remember { System.nanoTime() - openedAt < 400_000_000L }
-                            SungLine(row.line, if(active < 0) i+1 else i-active, if(cascade) i-max(firstActive,0) else null, rom?.get(row.line.text), romanize, clock, !following, fontScale, { scope.launch { prefs.setRomanize(!romanize) } }, { following=true; syncRequest++; seek((row.start - lead).coerceAtLeast(0)) })
+                            SungLine(
+                                row.line, if (active < 0) i + 1 else i - active, if (cascade) i - max(firstActive, 0) else null,
+                                rom?.get(row.line.text), romanize, clock, !following, lyricStyle, backgroundStyle, romanStyle, measurer,
+                                { scope.launch { prefs.setRomanize(!romanize) } },
+                                { following = true; syncRequest++; seek((row.start - lead).coerceAtLeast(0)) },
+                            )
                         }
                         is Row.Gap -> GapDots(row, i == active, clock)
                     } }
@@ -174,12 +192,15 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
 
 private const val USER_HOLD_MS = 2500L
 
+private val SKELETON_WIDTHS = floatArrayOf(.72f, .94f, .58f, .84f, .65f)
+private val SKELETON_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+
 @Composable private fun LyricsSkeleton() {
     val pulse = rememberInfiniteTransition(label = "lyricsLoading")
-    val alpha by pulse.animateFloat(.07f,.19f,infiniteRepeatable(tween(1050,easing=EaseInOut),RepeatMode.Reverse),label="lyricsLoadingAlpha")
-    Column(Modifier.fillMaxSize().padding(start=20.dp,top=48.dp,end=20.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
-        listOf(.72f,.94f,.58f,.84f,.65f).forEach { width ->
-            Box(Modifier.fillMaxWidth(width).height(23.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(Color.White.copy(alpha=alpha)))
+    val alpha = pulse.animateFloat(.07f, .19f, infiniteRepeatable(tween(1050, easing = EaseInOut), RepeatMode.Reverse), label = "lyricsLoadingAlpha")
+    Column(Modifier.fillMaxSize().padding(start = 20.dp, top = 48.dp, end = 20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        for (width in SKELETON_WIDTHS) {
+            Box(Modifier.fillMaxWidth(width).height(23.dp).graphicsLayer { this.alpha = alpha.value }.clip(SKELETON_SHAPE).background(Color.White))
         }
     }
 }
@@ -218,7 +239,21 @@ private fun rowsOf(lines: List<Line>): List<Row> = buildList {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SungLine(line: Line, dist: Int, order: Int?, rom: String?, showRom: Boolean, clock: LyricsClock, browsing: Boolean, fontScale:Float, onHold: (() -> Unit)?, onTap: () -> Unit) {
+private fun SungLine(
+    line: Line,
+    dist: Int,
+    order: Int?,
+    rom: String?,
+    showRom: Boolean,
+    clock: LyricsClock,
+    browsing: Boolean,
+    lyricStyle: TextStyle,
+    backgroundStyle: TextStyle,
+    romanStyle: TextStyle,
+    measurer: TextMeasurer,
+    onHold: (() -> Unit)?,
+    onTap: () -> Unit,
+) {
     val dur = ((line.end - line.start) * 0.3).toInt().coerceIn(420, 1000)
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -231,12 +266,9 @@ private fun SungLine(line: Line, dist: Int, order: Int?, rom: String?, showRom: 
         dist == 3 -> 0.3f
         else -> 0.24f
     }
-    val alpha by animateFloatAsState(alphaTarget, tween(if (dist == 0) dur / 2 else if (dist < 0) (dur * 1.4f).toInt() else dur, easing = EaseOutQuart), label = "lineAlpha")
-    val scale by animateFloatAsState(if (dist == 0) 1.03f else 1f, tween(if (dist == 0) dur else (dur * 1.2f).toInt(), easing = EaseOutQuart), label = "lineScale")
+    val alpha = animateFloatAsState(alphaTarget, tween(if (dist == 0) dur / 2 else if (dist < 0) (dur * 1.4f).toInt() else dur, easing = EaseOutQuart), label = "lineAlpha")
+    val scale = animateFloatAsState(if (dist == 0) 1.03f else 1f, tween(if (dist == 0) dur else (dur * 1.2f).toInt(), easing = EaseOutQuart), label = "lineScale")
     val blur = if (browsing) 0.dp else when (abs(dist)) { 0, 1 -> 0.dp; 2 -> 1.2.dp; else -> 2.dp }
-    val lyricStyle = LYRIC.copy(fontSize=LYRIC.fontSize*fontScale,lineHeight=LYRIC.lineHeight*fontScale)
-    val backgroundStyle = BG.copy(fontSize=BG.fontSize*fontScale,lineHeight=BG.lineHeight*fontScale)
-    val romanStyle = ROM.copy(fontSize=ROM.fontSize*fontScale,lineHeight=ROM.lineHeight*fontScale)
     // Al abrir la letra las líneas suben en cascada desde la activa ([order]: su turno; null, ya en su sitio).
     val enter = remember { Animatable(if (order == null) 1f else 0f) }
     LaunchedEffect(Unit) {
@@ -257,12 +289,11 @@ private fun SungLine(line: Line, dist: Int, order: Int?, rom: String?, showRom: 
         Modifier
             .fillMaxWidth()
             .hoverable(interaction)
-            .blur(blur)
             .graphicsLayer {
                 val e = enter.value
-                this.alpha = alpha * e
+                this.alpha = alpha.value * e
                 translationY = (1 - e) * 46.dp.toPx()
-                val s = scale * lerp(0.965f, 1f, e)
+                val s = scale.value * lerp(0.965f, 1f, e)
                 scaleX = s; scaleY = s
                 // La capa va de borde a borde, con el margen dentro: mientras su opacidad no es 1 se pinta aparte y
                 // recortada a sus límites, y la primera letra, que crece desde su centro, perdía su lado de fuera
@@ -270,11 +301,12 @@ private fun SungLine(line: Line, dist: Int, order: Int?, rom: String?, showRom: 
                 val edge = if (size.width > 0f) EDGE.toPx() / size.width else 0f
                 transformOrigin = TransformOrigin(if (line.duet) 1f - edge else edge, 0.5f)
             }
+            .let { if (blur > 0.dp) it.blur(blur) else it }
             .combinedClickable(interaction, null, onLongClick = onHold, onClick = onTap)
             .padding(horizontal = EDGE, vertical = 9.dp),
         horizontalAlignment = align,
     ) {
-        if (!bgOnly) Words(line.words, lyricStyle, lit, clock, arrangement, Color.White, letters = line.real, preview = preview)
+        if (!bgOnly) Words(line.words, lyricStyle, lit, clock, arrangement, Color.White, measurer, letters = line.real, preview = preview)
         if (rom != null && !bgOnly) {
             // Se despliega (o se pliega) bajo su línea, en vez de aparecer de golpe.
             AnimatedVisibility(
@@ -283,12 +315,15 @@ private fun SungLine(line: Line, dist: Int, order: Int?, rom: String?, showRom: 
                 exit = shrinkVertically(tween(ROM_MS, easing = EaseOutQuart), shrinkTowards = Alignment.Top) + fadeOut(tween(ROM_MS / 2)),
             ) {
                 val romWords = remember(rom, line) { spread(rom, line.words.first().start, line.words.last().end) }
-                Words(romWords, romanStyle, lit, clock, arrangement, Color.White.copy(alpha = 0.72f), rise = false, preview = preview, modifier = Modifier.padding(top = 2.dp))
+                Words(romWords, romanStyle, lit, clock, arrangement, Color.White.copy(alpha = 0.72f), measurer, rise = false, preview = preview, modifier = Modifier.padding(top = 2.dp))
             }
         }
         if (line.bg.isNotEmpty()) {
-            Words(line.bg, if (bgOnly) lyricStyle.copy(fontSize = lyricStyle.fontSize * 0.8f, lineHeight = lyricStyle.lineHeight * 0.8f) else backgroundStyle, lit, clock, arrangement,
-                Color.White.copy(alpha = if (bgOnly) 0.9f else 0.78f), letters = line.real, preview = preview, modifier = Modifier.padding(top = if (bgOnly) 0.dp else 4.dp))
+            val bgStyle = remember(bgOnly, lyricStyle, backgroundStyle) {
+                if (bgOnly) lyricStyle.copy(fontSize = lyricStyle.fontSize * 0.8f, lineHeight = lyricStyle.lineHeight * 0.8f) else backgroundStyle
+            }
+            Words(line.bg, bgStyle, lit, clock, arrangement,
+                Color.White.copy(alpha = if (bgOnly) 0.9f else 0.78f), measurer, letters = line.real, preview = preview, modifier = Modifier.padding(top = if (bgOnly) 0.dp else 4.dp))
         }
     }
 }
@@ -307,18 +342,21 @@ private fun Words(
     clock: LyricsClock,
     arrangement: Arrangement.Horizontal,
     color: Color,
+    measurer: TextMeasurer,
     rise: Boolean = true,
     letters: Boolean = false,
     preview: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val groups = remember(words) { groupsOf(words) }
+    val groupTexts = remember(groups) { groups.map { g -> g.joinToString("") { it.text } } }
+    val unlitStyle = remember(style, color) { style.copy(color = color) }
     val space = with(LocalDensity.current) { (style.fontSize * 0.27f).toDp() }
     FlowRow(modifier.fillMaxWidth(), horizontalArrangement = arrangement) {
-        groups.forEach { g ->
+        groups.forEachIndexed { idx, g ->
             val gap = if (g.last().space) Modifier.padding(end = space) else Modifier
-            if (!lit) BasicText(g.joinToString("") { it.text }, gap, style = style.copy(color = color))
-            else LitWord(g, style, color, clock, rise, letters, gap, preview)
+            if (!lit) BasicText(groupTexts[idx], gap, style = unlitStyle)
+            else LitWord(g, groupTexts[idx], style, color, clock, measurer, rise, letters, gap, preview)
         }
     }
 }
@@ -358,13 +396,8 @@ private fun groupsOf(words: List<Word>): List<List<Word>> {
  * Un trozo de una palabra encendida: una letra (con [letter]) o una sílaba entera. [from] y [to] son su sitio en el
  * texto de la palabra; [weights], lo que pesa cada carácter al rellenarse (los signos poco).
  */
-private class Piece(val from: Int, val to: Int, val start: Long, val end: Long, val weights: FloatArray, val letter: Boolean)
+private class Piece(val from: Int, val to: Int, val start: Long, val end: Long, val weights: FloatArray, val weightSum: Float, val letter: Boolean)
 
-/**
- * Los trozos de una palabra. Con [letters], cada sílaba se reparte en letras como en el tema de Spotify del PC: los
- * signos pesan poco y, si la sílaba se alarga, la última letra se queda con el resto. El japonés, el chino y el
- * coreano, y lo de un solo carácter, no se parten.
- */
 private fun piecesOf(g: List<Word>, letters: Boolean): List<Piece> {
     val out = ArrayList<Piece>()
     var offset = 0
@@ -375,7 +408,7 @@ private fun piecesOf(g: List<Word>, letters: Boolean): List<Piece> {
         if (d > 800 && ws.isNotEmpty()) ws[ws.lastIndex] *= 1 + min(2.5f, (d - 800) / 600f)
         val marks = graphemes(text)
         if (!letters || marks.size < 3 || CJK_CHAR.containsMatchIn(text)) {
-            if (text.isNotEmpty()) out += Piece(offset, offset + text.length, w.start, w.end, ws, letter = false)
+            if (text.isNotEmpty()) out += Piece(offset, offset + text.length, w.start, w.end, ws, ws.sum(), letter = false)
         } else {
             // Una letra con su tilde aparte (dos caracteres) pesa lo de su base, y el estirón de la última va con ella.
             val pw = FloatArray(marks.size - 1) { k -> (marks[k] until marks[k + 1]).maxOf { ws[it] } }
@@ -384,7 +417,7 @@ private fun piecesOf(g: List<Word>, letters: Boolean): List<Piece> {
             for (k in pw.indices) {
                 val s = w.start + (d * acc / sum).toLong()
                 acc += pw[k]
-                out += Piece(offset + marks[k], offset + marks[k + 1], s, w.start + (d * acc / sum).toLong(), floatArrayOf(1f), letter = true)
+                out += Piece(offset + marks[k], offset + marks[k + 1], s, w.start + (d * acc / sum).toLong(), ONE_WEIGHT, 1f, letter = true)
             }
         }
         offset += text.length
@@ -392,27 +425,43 @@ private fun piecesOf(g: List<Word>, letters: Boolean): List<Piece> {
     return out
 }
 
+private val ONE_WEIGHT = floatArrayOf(1f)
+
 /** Dónde empieza cada letra tal como se ve (una «é» escrita como «e» + tilde es una), y el final. */
 private fun graphemes(text: String): IntArray {
+    // Camino rápido sin BreakIterator para texto BMP simple sin marcas combinatorias ni pares sustitutos.
+    var simple = true
+    for (i in 0 until text.length) {
+        val c = text[i].code
+        if (c > 0x02FF || c in 0x0300..0x036F) { simple = false; break }
+    }
+    if (simple) return IntArray(text.length + 1) { it }
     val bi = BreakIterator.getCharacterInstance().apply { setText(text) }
-    return generateSequence(bi.first()) { bi.next().takeIf { n -> n != BreakIterator.DONE } }.toList().toIntArray()
+    val list = ArrayList<Int>(text.length + 1)
+    var pos = bi.first()
+    while (pos != BreakIterator.DONE) { list.add(pos); pos = bi.next() }
+    return list.toIntArray()
 }
 
-/**
- * Una palabra encendida. Ocupa lo mismo que apagada (el mismo texto, sin pintar) y cada trozo se dibuja en el sitio
- * que tiene dentro de la palabra: separar las letras en textos sueltos perdía el kerning y la línea se movía al
- * encenderse. Cada trozo se rellena a su tiempo, sube con un rebote al empezar a cantarse y se asienta despacio
- * cuando acaba la palabra entera, más alto cuanto más se alarga: con letras, una ola que la recorre. Todo se lee del
- * reloj al dibujar.
- */
+private class PieceBoxes(val left: FloatArray, val top: FloatArray, val width: FloatArray, val height: FloatArray)
+
 @Composable
-private fun LitWord(g: List<Word>, style: TextStyle, color: Color, clock: LyricsClock, rise: Boolean, letters: Boolean, modifier: Modifier, preview: Boolean = false) {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
-    val text = remember(g) { g.joinToString("") { it.text } }
+private fun LitWord(
+    g: List<Word>,
+    text: String,
+    style: TextStyle,
+    color: Color,
+    clock: LyricsClock,
+    measurer: TextMeasurer,
+    rise: Boolean,
+    letters: Boolean,
+    modifier: Modifier,
+    preview: Boolean = false,
+) {
     val pieces = remember(g, letters) { piecesOf(g, letters) }
-    val canVibrate = remember(pieces, text, letters) { pieces.map { p -> letters && p.letter && text.substring(p.from, p.to).any { it.isLetterOrDigit() } } }
+    val canVibrate = remember(pieces, text, letters) { BooleanArray(pieces.size) { k -> val p = pieces[k]; letters && p.letter && (p.from until p.to).any { text[it].isLetterOrDigit() } } }
     val shapes = remember(pieces, style) { pieces.map { measurer.measure(text.substring(it.from, it.to), style, softWrap = false, maxLines = 1) } }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var boxes by remember(pieces) { mutableStateOf<PieceBoxes?>(null) }
     val hold = g.last().end
     // Una palabra que aún no ha empezado o ya ha terminado de asentarse no
     // cambia visualmente. Evita volver a dibujarla en cada fotograma.
@@ -425,51 +474,70 @@ private fun LitWord(g: List<Word>, style: TextStyle, color: Color, clock: Lyrics
     BasicText(
         text,
         modifier.drawWithContent {
-            val l = layout ?: return@drawWithContent
+            val b = boxes ?: return@drawWithContent
             val t = wordTime.value
             val lift = sw * style.fontSize.toPx() * 1.05f
-            pieces.forEachIndexed { k, p ->
-                val box = l.getBoundingBox(p.from)
-                val w = l.getBoundingBox(p.to - 1).right - box.left
-                val r = if (!rise) 0f else {
+            val vibXScale = .35.dp.toPx()
+            val vibYScale = .7.dp.toPx()
+            val minSoft = 6.dp.toPx()
+            for (k in pieces.indices) {
+                val p = pieces[k]
+                val left = b.left[k]
+                val top = b.top[k]
+                val w = b.width[k]
+                val h = b.height[k]
+                val r = if (!rise || t < p.start) 0f else {
                     val ud = (hold - p.start).coerceIn(120, 420)
-                    val up = when {
-                        t < p.start -> 0f
-                        t < p.start + ud -> Overshoot.transform((t - p.start) / ud.toFloat())
-                        else -> 1f
-                    }
+                    val up = if (t < p.start + ud) Overshoot.transform((t - p.start) / ud.toFloat()) else 1f
                     up * if (t > hold) 1f - EaseOutExpo.transform(((t - hold) / 900f).coerceIn(0f, 1f)) else 1f
                 }
                 val f = ((t - p.start).toFloat() / max(1L, p.end - p.start)).coerceIn(0f, 1f)
                 val vibrato = letterVibrato(t, p.start, p.end, canVibrate[k])
-                val vibratoX = vibrato * .35.dp.toPx()
-                val vibratoY = vibrato * .7.dp.toPx()
                 val brush = when {
                     f <= 0f -> if (preview) full else dim
                     f >= 1f -> full
                     else -> {
                         // Como el CSS del PC: el borde del relleno es un degradado del 12 % del trozo.
-                        val soft = if (p.letter) w * 0.12f else max(6.dp.toPx(), w * 0.12f)
-                        val x = fillX(f, p.weights, shapes[k], w)
+                        val soft = if (p.letter) w * 0.12f else max(minSoft, w * 0.12f)
+                        val x = fillX(f, p.weights, p.weightSum, shapes[k], w)
                         Brush.horizontalGradient(
                             0f to color, ((x - soft) / w).coerceIn(0f, 1f) to color, (x / w).coerceIn(0.001f, 1f) to dim.value, 1f to dim.value,
                             startX = 0f, endX = w,
                         )
                     }
                 }
-                withTransform({
-                    if (vibrato != 0f) translate(vibratoX, vibratoY)
-                    if (r != 0f) {
-                        translate(0f, -lift * r)
-                        scale(1f + sw * r, 1f + sw * r, Offset(box.left + w / 2, box.top + box.height * 0.88f))
-                    }
-                    // alpha = 1 explícito: sin él, con un degradado se queda la opacidad del pintado anterior (la de la
-                    // letra apagada) y la que se está rellenando salía más oscura que las demás.
-                }) { drawText(shapes[k], brush, Offset(box.left, box.top), alpha = 1f) }
+                if (vibrato == 0f && r == 0f) {
+                    drawText(shapes[k], brush, Offset(left, top), alpha = 1f)
+                } else {
+                    withTransform({
+                        if (vibrato != 0f) translate(vibrato * vibXScale, vibrato * vibYScale)
+                        if (r != 0f) {
+                            translate(0f, -lift * r)
+                            scale(1f + sw * r, 1f + sw * r, Offset(left + w / 2, top + h * 0.88f))
+                        }
+                        // alpha = 1 explícito: sin él, con un degradado se queda la opacidad del pintado anterior (la de la
+                        // letra apagada) y la que se está rellenando salía más oscura que las demás.
+                    }) { drawText(shapes[k], brush, Offset(left, top), alpha = 1f) }
+                }
             }
         },
         style = style,
-        onTextLayout = { layout = it },
+        onTextLayout = { l ->
+            val n = pieces.size
+            val lefts = FloatArray(n)
+            val tops = FloatArray(n)
+            val widths = FloatArray(n)
+            val heights = FloatArray(n)
+            for (k in 0 until n) {
+                val p = pieces[k]
+                val first = l.getBoundingBox(p.from)
+                lefts[k] = first.left
+                tops[k] = first.top
+                widths[k] = (if (p.to - 1 == p.from) first.right else l.getBoundingBox(p.to - 1).right) - first.left
+                heights[k] = first.height
+            }
+            boxes = PieceBoxes(lefts, tops, widths, heights)
+        },
     )
 }
 
@@ -483,8 +551,8 @@ internal fun letterVibrato(now: Long, start: Long, end: Long, eligible: Boolean)
 }
 
 /** Hasta dónde llega el relleno dentro del trozo, en px: el progreso repartido por letras según su peso. */
-private fun fillX(f: Float, weights: FloatArray, layout: TextLayoutResult, width: Float): Float {
-    val target = f * weights.sum()
+private fun fillX(f: Float, weights: FloatArray, weightSum: Float, layout: TextLayoutResult, width: Float): Float {
+    val target = f * weightSum
     var acc = 0f
     for (i in weights.indices) {
         if (acc + weights[i] >= target) {

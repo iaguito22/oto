@@ -27,7 +27,7 @@ private val LISTS_SORT = stringPreferencesKey("lists_sort")
 class MenuMemory private constructor(private val menuStore: DataStore<Preferences> = OtoDirs.dataStore("oto_menu")) {
 
     /** Lo último buscado o abierto desde la búsqueda, lo más reciente primero. */
-    val recents: Flow<List<Recent>> = menuStore.data.map { decodeRecents(it[RECENTS]) }.distinctUntilChanged()
+    val recents: Flow<List<Recent>> = menuStore.data.map { it[RECENTS] }.distinctUntilChanged().map(::decodeRecents)
 
     /** Lo buscado entra arriba; si ya estaba (el mismo texto o lo mismo abierto), sube. */
     suspend fun remember(r: Recent) {
@@ -42,9 +42,9 @@ class MenuMemory private constructor(private val menuStore: DataStore<Preference
     }
 
     /** Cuándo sonó cada lista ([LocalPlaylist.id]) o carpeta («d:» + nombre, como al fijarla), en ms. */
-    val played: Flow<Map<String, Long>> = menuStore.data.map { p ->
-        p[PLAYED]?.let { s -> runCatching { JSONObject(s).let { o -> o.keys().asSequence().associateWith { o.getLong(it) } } }.getOrNull() }.orEmpty()
-    }.distinctUntilChanged()
+    val played: Flow<Map<String, Long>> = menuStore.data.map { it[PLAYED] }.distinctUntilChanged().map { s ->
+        s?.let { runCatching { JSONObject(it).let { o -> o.keys().asSequence().associateWith { k -> o.getLong(k) } } }.getOrNull() }.orEmpty()
+    }
 
     suspend fun markPlayed(key: String, at: Long) {
         menuStore.edit { p ->
@@ -54,9 +54,9 @@ class MenuMemory private constructor(private val menuStore: DataStore<Preference
     }
 
     /** Cómo se ordena «Todas tus listas». */
-    val listsSort: Flow<ListsSort> = menuStore.data.map { p ->
-        ListsSort.entries.firstOrNull { it.name == p[LISTS_SORT] } ?: ListsSort.Recent
-    }.distinctUntilChanged()
+    val listsSort: Flow<ListsSort> = menuStore.data.map { it[LISTS_SORT] }.distinctUntilChanged().map { raw ->
+        ListsSort.entries.firstOrNull { it.name == raw } ?: ListsSort.Recent
+    }
 
     suspend fun setListsSort(sort: ListsSort) {
         menuStore.edit { it[LISTS_SORT] = sort.name }

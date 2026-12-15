@@ -400,4 +400,20 @@ class DesktopDjPlaybackTest {
         )
         assertTrue("$tooLate", tooLate !is TransitionAction.StartCrossfade)
     }
+
+    /**
+     * «Enlace al final» (Iago, 12/12): el PC arma su puente como el móvil (A entera y B por su principio, sin silencio).
+     * Antes no se armaba: A sonaba hasta su final, con un fundido de respaldo de 3 s y B desde 0:00.
+     */
+    @Test
+    fun theEndLinkArmsItsBridgeLikeTheOtherStyles() {
+        val spec = DjBridgeSpec(
+            style = DjBridgeStyle.OutroTail, preRollStartMs = 174_850L, cueOutStartMs = 178_650L, cueOutEndMs = 180_000L,
+            entryInMs = 0L, dryBResumeMs = 7_000L, transitionDurationMs = 1_900L, outroIncomingOffsetMs = 650L,
+        )
+        val plan = DjTransitionPlan(DjTransitionStyle.SmoothEqualPower, 1_900L, outgoingFadeStartMs = 178_650L, incomingStartMs = 0L, bridgeSpec = spec)
+        assertEquals(spec, DesktopTransitionPlanner.bridgeSpecFor(plan, 180_000L, emptyList(), emptyList()))
+        // Si A dura menos que lo planeado, el puente no cabe y queda el respaldo de siempre.
+        assertEquals(null, DesktopTransitionPlanner.bridgeSpecFor(plan, 179_000L, emptyList(), emptyList()))
+    }
 }

@@ -11,14 +11,17 @@ import org.junit.Test
 
 class PlaylistTransitionVarietyTest {
     private fun audio(id: String, bpm: Double, lift: Boolean = false, voice: Double = 0.05): AudioMetrics {
+        // Con [lift], A baja 3 compases (sin llegar a descanso) y cae en un drop a 160 s. Un solo compás flojo y vuelta al
+        // mismo nivel no es un drop (votos del 11/12, `DropCutPlacementTest`).
+        val build = mapOf(154_000L to (-11.5 to 0.5), 156_000L to (-12.0 to 0.45), 158_000L to (-14.0 to 0.3))
         val bars = (0L until 180_000L step 2_000L).map { t ->
-            val before = lift && t == 158_000L
+            val before = if (lift) build[t] else null
             val peak = lift && t == 160_000L
             BarFeature(
                 startMs = t, endMs = t + 2_000L, localBpm = bpm,
-                lufs = if (before) -14.0 else -10.0,
+                lufs = before?.first ?: -10.0,
                 lowRms = 0.4, midRms = 0.3, highRms = 0.2,
-                kickSteady = 0.85, drumEnergy = if (before) 0.3 else if (peak) 0.8 else 0.65,
+                kickSteady = 0.85, drumEnergy = before?.second ?: if (peak) 0.8 else 0.65,
                 harshness = 0.15, vocalRatio = voice, kickOnBeat = 0.85,
             )
         }
@@ -73,7 +76,7 @@ class PlaylistTransitionVarietyTest {
         val s = plan(audio("a", 120.0), audio("b", 122.0))
         assertEquals(s.reason, DjBridgeStyle.BeatMatchLongMix, s.style)
         assertTrue(s.entryInMs < 4_000L)
-        assertTrue(DjTempoMatch.isStretched(s.tempoMatchRatio))
+        assertTrue(DjTempoMatch.isStretched(s.tempoMatchRatio) || DjTempoMatch.isStretched(s.outgoingTempoRatio))
     }
 
     @Test

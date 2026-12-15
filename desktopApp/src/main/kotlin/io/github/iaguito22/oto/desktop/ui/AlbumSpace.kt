@@ -34,7 +34,6 @@ internal fun AlbumSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerC
     val now by player.state.collectAsState()
     val playback=collectionPlayback(source,now.id,now.playing,item=album)
     var saving by remember(album.id){mutableStateOf(false)}
-    val downloaded by prefs.downloadSongs.collectAsState(initial=emptyList())
     val scope=rememberCoroutineScope()
     fun play(index:Int?) {if(!songs.isNullOrEmpty()){player.playAll(songs,index,album)}}
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
@@ -106,7 +105,8 @@ internal fun AlbumSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerC
                         SaveDestination("Me gusta",null,saved,palette,true) { if(!saved)scope.launch { tracks.forEach { prefs.setLiked(it,true) } } }
                     }
                     items(lists,key={it.id}) { list ->
-                        val saved=tracks.all { h -> list.songs.any { it.id==h.id } }
+                        val listIds = remember(list.songs) { list.songs.mapTo(HashSet()) { it.id } }
+                        val saved = remember(tracks, listIds) { tracks.all { it.id in listIds } }
                         SaveDestination(list.name,list.songs.firstOrNull()?.artwork,saved,palette,false) { if(!saved)scope.launch { prefs.addAllToPlaylist(list.id,tracks) } }
                     }
                 }

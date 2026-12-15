@@ -84,16 +84,20 @@ class DesktopAudioMixTest {
             ).start()
             assertEquals(0, generator.waitFor())
             val decoder = ProcessBuilder(ffmpegPcmCommand(ffmpeg, file, offsetMs = 0)).start()
-            val pcm = decoder.inputStream.use { it.readBytes() }
+            val pcmBytes = decoder.inputStream.use { it.readBytes() }
             assertEquals(0, decoder.waitFor())
-            assertEquals(9600 * 4, pcm.size)
+            assertEquals(9600 * 8, pcmBytes.size)
 
-            val peak = (0 until 9600).maxOf { kotlin.math.abs(sampleLeft(pcm, it)) }
-            assertTrue("Decoded peak $peak must retain the headroom", peak in 19_650..19_670)
-            StereoBandFilter().processPcm16(pcm, pcm.size, MixBands.NEUTRAL, masterGain = .5f,
-                inputScale = 1f / PCM_DECODE_GAIN)
-            val expected = .6 * 32768 / sqrt(2.0)
-            assertEquals(expected, rms(pcm, skipFrames = 2400), expected * .02)
+            val fb = java.nio.ByteBuffer.wrap(pcmBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            val floats = FloatArray(9600 * 2)
+            fb.get(floats)
+            val peak = floats.maxOf { kotlin.math.abs(it) }
+            assertTrue("Decoded f32le peak $peak must retain exact overshoot headroom", peak in 1.18f..1.22f)
+
+            val outPcm16 = ByteArray(9600 * 4)
+            StereoBandFilter().processFloatToPcm16(floats, 9600, outPcm16, MixBands.NEUTRAL, masterGain = .5f)
+            val expected = .6 * 32767 / sqrt(2.0)
+            assertEquals(expected, rms(outPcm16, skipFrames = 2400), expected * .02)
         } finally {
             file.delete()
         }
@@ -230,6 +234,96 @@ class DesktopAudioMixTest {
             offset += len
         }
         assertTrue("Debe haber reenganchado a 1.0x consumiendo el audio completo ($lastConsumed)", lastConsumed == 96_000L)
+    }
+
+    @Test
+    fun stereoBandFilterActiveCrossoverHasFlatResponseAndSmoothNeutralTransition() {
+        val sr = 48_000
+        val frames = 14_400
+        for (freq in listOf(60.0, 200.0, 700.0, 1_000.0, 2_400.0, 6_000.0, 14_000.0)) {
+            val inFloats = FloatArray(frames * 2) { idx ->
+                val f = idx / 2
+                (0.5 * sin(2.0 * PI * freq * f / sr)).toFloat()
+            }
+            val outPcm = ByteArray(frames * 4)
+            // low = 0.999f fuerza la rama del crossover LR2 + all-pass 2.4 kHz (diferencia de ganancia -0.0087 dB).
+            StereoBandFilter().processFloatToPcm16(
+                inFloats, frames, outPcm,
+                MixBands(overall = 1f, low = 0.999f, mid = 1f, high = 1f),
+                masterGain = 1f,
+            )
+            val expectedRms = 0.5 * 32_767.0 / sqrt(2.0)
+            val actualRms = rms(outPcm, skipFrames = 4_800)
+            val errDb = kotlin.math.abs(20.0 * kotlin.math.log10(actualRms / expectedRms))
+            assertTrue("Respuesta plana en crossover activo a $freq Hz (err=$errDb dB)", errDb < 0.05)
+        }
+
+        // Transición suave desde neutro a corte de graves sin salto en el borde del bloque.
+        val filter = StereoBandFilter()
+        val a = FloatArray(2048 * 2) { idx -> (0.5 * sin(2.0 * PI * 110.0 * (idx / 2) / sr)).toFloat() }
+        val b = FloatArray(2048 * 2) { idx -> (0.5 * sin(2.0 * PI * 110.0 * (2048 + idx / 2) / sr)).toFloat() }
+        val outA = ByteArray(2048 * 4)
+        val outB = ByteArray(2048 * 4)
+        filter.processFloatToPcm16(a, 2048, outA, MixBands.NEUTRAL, 1f)
+        filter.processFloatToPcm16(b, 2048, outB, MixBands(low = 0f), 1f)
+        val diff = kotlin.math.abs(sampleLeft(outB, 0) - sampleLeft(outA, 2047))
+        assertTrue("El encendido del crossover debe ser continuo sin clic: diff=$diff", diff < 1_500)
+    }
+
+    @Test
+    fun stereoBandFilterSoftClipsFloatOvershootWithoutHardClipping() {
+        val filter = StereoBandFilter()
+        val dcOne = floatArrayOf(1.00f, 1.00f)
+        val dcHot = floatArrayOf(1.15f, 1.15f)
+        val outOne = ByteArray(4)
+        val outHot = ByteArray(4)
+        filter.processFloatToPcm16(dcOne, 1, outOne, MixBands.NEUTRAL, masterGain = 1f)
+        filter.processFloatToPcm16(dcHot, 1, outHot, MixBands.NEUTRAL, masterGain = 1f)
+        val sOne = sampleLeft(outOne, 0)
+        val sHot = sampleLeft(outHot, 0)
+        assertTrue("1.00 debe quedar suavizado por debajo del tope duro ($sOne)", sOne in 32_300..32_720)
+        assertTrue("1.15 debe superar a 1.00 sin recorte duro plano ($sOne vs $sHot)", sHot > sOne && sHot <= 32_767)
+    }
+
+    @Test
+    fun wsolaFloatPipelinePreservesDurationAndReturnsToUnityCleanly() {
+        val stretcher = WsolaTimeStretch(1.06f)
+        val frames = 48_000
+        val input = FloatArray(frames * 2) { idx ->
+            (0.45 * sin(2.0 * PI * 330.0 * (idx / 2) / 48_000.0)).toFloat()
+        }
+        var outFast = 0
+        val chunkFrames = 1024
+        var off = 0
+        while (off < frames) {
+            val n = minOf(chunkFrames, frames - off)
+            val slice = input.copyOfRange(off * 2, (off + n) * 2)
+            stretcher.processFloats(slice, n) { outBuf, fCount ->
+                outFast += fCount
+                assertTrue(outBuf.size >= fCount * 2)
+            }
+            off += n
+        }
+        stretcher.flushFloats { _, fCount -> outFast += fCount }
+        assertTrue("Tempo 1.06x debe acortar salida float (out=$outFast)", outFast in 43_000..47_000)
+        assertEquals(frames.toLong(), stretcher.sourceFramesConsumed)
+
+        // Retorno a 1.0x debe consumir todo y desenganchar.
+        stretcher.reset(1.05f)
+        val longFrames = 96_000
+        val longIn = FloatArray(longFrames * 2) { idx -> (0.4 * sin(2.0 * PI * 110.0 * (idx / 2) / 48_000.0)).toFloat() }
+        var lastConsumed = 0L
+        off = 0
+        while (off < longFrames) {
+            if (off >= longFrames / 4) stretcher.targetTempo = 1.0f
+            val n = minOf(chunkFrames, longFrames - off)
+            val slice = longIn.copyOfRange(off * 2, (off + n) * 2)
+            stretcher.processFloats(slice, n) { _, _ -> }
+            assertTrue(stretcher.sourceFramesConsumed >= lastConsumed)
+            lastConsumed = stretcher.sourceFramesConsumed
+            off += n
+        }
+        assertEquals(longFrames.toLong(), lastConsumed)
     }
 
     private fun sampleLeft(pcm: ByteArray, frameIndex: Int): Int {

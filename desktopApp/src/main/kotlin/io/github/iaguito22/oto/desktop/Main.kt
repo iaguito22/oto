@@ -12,6 +12,7 @@ import io.github.iaguito22.oto.account.Account
 import io.github.iaguito22.oto.account.Cloud
 import io.github.iaguito22.oto.desktop.playback.DesktopDownloads
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
+import io.github.iaguito22.oto.desktop.playback.LongBridgeWorker
 import io.github.iaguito22.oto.dj.Plays
 import io.github.iaguito22.oto.dj.YouTubeCatalog
 import io.github.iaguito22.oto.importer.Importer
@@ -28,6 +29,8 @@ import java.util.Locale
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
+    // DJ Club largo: si este proceso es el renderizador aparte, hace el puente y sale sin abrir Oto.
+    LongBridgeWorker.runIfAsked()
     DesktopGraphics.apply()
     if (System.getenv("OTO_WELCOME_PREVIEW") == "1") {
         Timber.plant(Timber.DebugTree())
@@ -44,6 +47,8 @@ fun main() {
     ErrorLog.install()
     // Consola y, además, las mezclas y el DJ en `mix.log` (carpeta de datos; el instalado no tiene consola).
     Timber.plant(MixLogTree({ File(OtoDirs.filesDir, "mix.log") }))
+    // Rejilla de pulsos de la IA para el análisis del DJ (modelo empaquetado; se carga al analizar).
+    io.github.iaguito22.oto.desktop.playback.DesktopOnnxBeatModel.install { Timber.tag("oto.mix").i(it) }
     InnerTubeXPlayer.initialize(null)
 
     val systemLocale = Locale.getDefault()
@@ -64,6 +69,7 @@ fun main() {
     val downloads = DesktopDownloads(prefs, appScope)
     downloads.start()
     val player = DesktopPlayerConnection(prefs, plays, djCatalog, lyricsStore, downloads, appScope)
+    Runtime.getRuntime().addShutdownHook(Thread { player.closeStemSeparator() })
     io.github.iaguito22.oto.desktop.playback.VisualsBridge.attach(player)
     val menu = MenuController(appScope)
 

@@ -174,14 +174,14 @@ internal object WallpaperHost {
      * arriba abajo, o null. Mejor que leer el archivo: el archivo del registro y el que se ve no siempre coinciden
      * (24/11: la hora sola dejaba un recuadro con el fondo desplazado y con otro zoom).
      */
-    fun paintDesktop(m: Monitor): ByteArray? {
-        if (!wallpaperSupported || m.w <= 0 || m.h <= 0) return null
+    fun paintDesktop(m: Monitor, cropX: Int = 0, cropY: Int = 0, cropW: Int = m.w, cropH: Int = m.h): ByteArray? {
+        if (!wallpaperSupported || cropW <= 0 || cropH <= 0) return null
         return runCatching {
             val gdi = com.sun.jna.platform.win32.GDI32.INSTANCE
             val screen = User32.INSTANCE.GetDC(null)
             val dc = gdi.CreateCompatibleDC(screen)
             val bmi = com.sun.jna.platform.win32.WinGDI.BITMAPINFO().apply {
-                bmiHeader.biWidth = m.w; bmiHeader.biHeight = -m.h; bmiHeader.biPlanes = 1; bmiHeader.biBitCount = 32
+                bmiHeader.biWidth = cropW; bmiHeader.biHeight = -cropH; bmiHeader.biPlanes = 1; bmiHeader.biBitCount = 32
                 bmiHeader.biCompression = com.sun.jna.platform.win32.WinGDI.BI_RGB
             }
             val bits = com.sun.jna.ptr.PointerByReference()
@@ -189,11 +189,11 @@ internal object WallpaperHost {
             try {
                 check(bmp != null && bits.value != null) { "CreateDIBSection" }
                 val old = gdi.SelectObject(dc, bmp)
-                gdi32x.SetWindowOrgEx(dc, m.x, m.y, null)
+                gdi32x.SetWindowOrgEx(dc, m.x + cropX, m.y + cropY, null)
                 val ok = user32x.PaintDesktop(dc)
                 gdi.SelectObject(dc, old)
                 check(ok) { "PaintDesktop" }
-                bits.value.getByteArray(0, m.w * m.h * 4)
+                bits.value.getByteArray(0, cropW * cropH * 4)
             } finally {
                 bmp?.let { gdi.DeleteObject(it) }; gdi.DeleteDC(dc); User32.INSTANCE.ReleaseDC(null, screen)
             }
@@ -236,13 +236,17 @@ internal object WallpaperHost {
         return runCatching {
             val u = User32.INSTANCE; var covered = false
             val cx = monitor.x + monitor.w / 2; val cy = monitor.y + monitor.h / 2
+            val cloaked = IntByReference()
+            val cls = CharArray(64)
+            val r = WinDef.RECT()
             u.EnumWindows({ h, _ ->
                 if (covered || !u.IsWindowVisible(h) || user32x.IsIconic(h)) return@EnumWindows true
-                val cloaked = IntByReference(); dwm.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, cloaked, 4)
+                cloaked.value = 0
+                dwm.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, cloaked, 4)
                 if (cloaked.value != 0) return@EnumWindows true
-                val cls = CharArray(64); val n = u.GetClassName(h, cls, cls.size)
+                val n = u.GetClassName(h, cls, cls.size)
                 if (String(cls, 0, n) in IGNORED) return@EnumWindows true
-                val r = WinDef.RECT(); if (!u.GetWindowRect(h, r)) return@EnumWindows true
+                if (!u.GetWindowRect(h, r)) return@EnumWindows true
                 if (cx < r.left || cx >= r.right || cy < r.top || cy >= r.bottom) return@EnumWindows true
                 val full = r.left <= monitor.x && r.top <= monitor.y && r.right >= monitor.x + monitor.w && r.bottom >= monitor.y + monitor.h
                 if (user32x.IsZoomed(h) || full) covered = true
@@ -256,21 +260,24 @@ internal object WallpaperHost {
      * [window]. La ventana del fondo está detrás de los iconos y no recibe clics: los controles se pulsan mirando el
      * ratón así. Coordenadas en píxeles de la ventana ([pxW] × [pxH], lo que mide su lienzo).
      */
+    private val primaryMouseVk by lazy { if (user32x.GetSystemMetrics(23 /* SM_SWAPBUTTON */) != 0) 0x02 else 0x01 }
+    private val ptrPoint = ThreadLocal.withInitial { WinDef.POINT() }
+    private val ptrRect = ThreadLocal.withInitial { WinDef.RECT() }
+    private val ptrCls = ThreadLocal.withInitial { CharArray(32) }
+
     fun pointer(window: Window, pxW: Int, pxH: Int): DesktopPointer? {
         if (!wallpaperSupported || pxW <= 0) return null
         return runCatching {
             val u = User32.INSTANCE
-            val pt = WinDef.POINT(); if (!u.GetCursorPos(pt)) return null
+            val pt = ptrPoint.get(); if (!u.GetCursorPos(pt)) return null
             val under = user32x.WindowFromPoint(WinDef.POINT.ByValue(pt.x, pt.y)) ?: return null
             val root = user32x.GetAncestor(under, 2 /* GA_ROOT */) ?: under
-            val cls = CharArray(32); val n = u.GetClassName(root, cls, cls.size); val name = String(cls, 0, n)
+            val cls = ptrCls.get(); val n = u.GetClassName(root, cls, cls.size); val name = String(cls, 0, n)
             if (name != "Progman" && name != "WorkerW") return null
             val hwnd = WinDef.HWND(Native.getWindowPointer(window))
-            val r = WinDef.RECT(); if (!u.GetWindowRect(hwnd, r) || r.right <= r.left) return null
+            val r = ptrRect.get(); if (!u.GetWindowRect(hwnd, r) || r.right <= r.left) return null
             if (pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom) return null
-            // los botones del ratón cambiados (zurdos): el principal es el derecho
-            val vk = if (user32x.GetSystemMetrics(23 /* SM_SWAPBUTTON */) != 0) 0x02 else 0x01
-            val down = user32x.GetAsyncKeyState(vk).toInt() and 0x8000 != 0
+            val down = user32x.GetAsyncKeyState(primaryMouseVk).toInt() and 0x8000 != 0
             DesktopPointer((pt.x - r.left) * pxW.toFloat() / (r.right - r.left), (pt.y - r.top) * pxH.toFloat() / (r.bottom - r.top), down)
         }.getOrNull()
     }

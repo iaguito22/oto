@@ -4214,6 +4214,8 @@ internal fun QueuePane(
     onClose: (() -> Unit)? = null,
     currentIndex: Int? = null,
     loopMode: io.github.iaguito22.oto.LoopMode = if (loop) io.github.iaguito22.oto.LoopMode.All else io.github.iaguito22.oto.LoopMode.Off,
+    wholeTracks: Boolean = false,
+    onWholeTracks: ((Boolean) -> Unit)? = null,
     djActive: Boolean = false,
     djMode: DjMode = DjMode.Normal,
     djTanda: String? = null,
@@ -4223,6 +4225,7 @@ internal fun QueuePane(
     onVetoDjNextUp: ((String) -> Unit)? = null,
     nextMix: io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix? = null,
     onToggleAdhd: (() -> Unit)? = null,
+    onSelectDjMode: ((DjMode) -> Unit)? = null,
     refined: Boolean = false,
     bottomInset: Dp = 0.dp,
     onSkipDjTanda: (() -> Unit)? = null,
@@ -4267,6 +4270,13 @@ internal fun QueuePane(
     }
     val dragging = reorderState.isAnyItemDragging
     val canPlayFull = compactDj && djMode == DjMode.Adhd && onPlayDjFullOnce != null
+    @Composable fun MixControl() {
+        if (!djActive && onWholeTracks != null) {
+            MenuTabPill(if (wholeTracks) "Temas completos" else "Mezclas", wholeTracks, palette.primary) {
+                onWholeTracks(!wholeTracks)
+            }
+        }
+    }
     @Composable fun QueueOptions() {
         if (!refined || (queue.size <= 1 && !canPlayFull)) return
         var options by remember { mutableStateOf(false) }
@@ -4296,7 +4306,8 @@ internal fun QueuePane(
                 Column(if (refined) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (djActive) "Cola del DJ" else if (refined) "A continuación" else "Cola de reproducción",
+                            text = if (djActive) "Cola del DJ" else "A continuación",
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = if (refined) OtoType.rowTitle else OtoType.section,
                             color = Color.White,
                         )
@@ -4332,20 +4343,38 @@ internal fun QueuePane(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (refined) MixControl()
                 QueueOptions()
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically) {
+                if (!refined) MixControl()
                 if (djActive && onSkipDjTanda != null) {
                     MenuTabPill("Otro ambiente", false, palette.primary, onClick = onSkipDjTanda)
                 }
-                if (djActive && onToggleAdhd != null) {
+                if (djActive && (onToggleAdhd != null || onSelectDjMode != null)) {
                     MenuTabPill(
-                        label = "DJ rápido",
+                        label = "DJ ADHD",
                         selected = djMode == DjMode.Adhd,
                         accent = palette.primary,
-                        onClick = onToggleAdhd,
+                        onClick = {
+                            if (onSelectDjMode != null) {
+                                onSelectDjMode(if (djMode == DjMode.Adhd) DjMode.Normal else DjMode.Adhd)
+                            } else {
+                                onToggleAdhd?.invoke()
+                            }
+                        },
                     )
+                    if (onSelectDjMode != null) {
+                        MenuTabPill(
+                            label = "DJ Club",
+                            selected = djMode == DjMode.Club,
+                            accent = palette.primary,
+                            onClick = {
+                                onSelectDjMode(if (djMode == DjMode.Club) DjMode.Normal else DjMode.Club)
+                            },
+                        )
+                    }
                 }
                 if (djActive && !compactDj && djMode == DjMode.Adhd && onPlayDjFullOnce != null) {
                     MenuTabPill(
@@ -4588,8 +4617,8 @@ private fun DjNextUpRowDesktop(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(tint.copy(alpha = (if (highlight) 0.065f else 0.035f) + 0.035f * hover))
-            .border(1.dp, tint.copy(alpha = (if (highlight) 0.17f else 0.08f) + 0.06f * hover), shape)
+            .background(tint.copy(alpha = (if (highlight) 0.07f else 0.012f) + 0.035f * hover))
+            .border(1.dp, tint.copy(alpha = (if (highlight) 0.095f else 0.025f) + 0.06f * hover), shape)
             .trackLink(onClick)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
@@ -4612,7 +4641,7 @@ private fun DjNextUpRowDesktop(
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(track.title, style = OtoType.rowTitle, color = Color.White)
+                Text(track.title, style = OtoType.rowTitle, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (track.artist.isNotBlank()) {
                     Text(
                         text = track.artist,

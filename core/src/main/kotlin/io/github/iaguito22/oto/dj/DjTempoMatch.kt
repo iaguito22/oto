@@ -1,6 +1,8 @@
 package io.github.iaguito22.oto.dj
 
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -19,6 +21,18 @@ object DjTempoMatch {
 
     /** Estiramiento máximo si B entra sin voz durante el cruce (el estiramiento apenas se oye en lo instrumental). */
     const val MAX_STRETCH_INSTRUMENTAL_PCT = 8.0
+
+    /** Estiramiento máximo combinado en modo dual (ambas cantando): ±5 % cada deck sin artefactos vocales. */
+    const val MAX_DUAL_STRETCH_VOCAL_PCT = 10.0
+
+    /** Estiramiento máximo combinado en modo dual cuando al menos el cruce es instrumental. */
+    const val MAX_DUAL_STRETCH_INSTRUMENTAL_PCT = 13.0
+
+    /** Tope individual de un deck con voz activa. */
+    const val MAX_DECK_VOCAL_PCT = 5.2
+
+    /** Tope individual de un deck en tramo instrumental. */
+    const val MAX_DECK_INST_PCT = 7.0
 
     /** Por debajo de esta ocupación vocal en el cruce, B cuenta como instrumental. */
     const val INSTRUMENTAL_VOCALS = 0.15
@@ -46,6 +60,136 @@ object DjTempoMatch {
 
     /** Lo que el renderizador añade tras la vuelta: 200 ms de cola seca y hasta 800 ms de corrección de fase de B. */
     private const val TAIL_AND_SHIFT_MS = 1_000L
+
+    data class DualTempoPlan(
+        val ratioA: Double,
+        val ratioB: Double,
+        val targetBpm: Double,
+        val totalStretchPct: Double,
+        val dualUsed: Boolean,
+    )
+
+    fun maxDualStretchPct(outVocals: Double, inVocals: Double): Double =
+        if (outVocals <= INSTRUMENTAL_VOCALS && inVocals <= INSTRUMENTAL_VOCALS) MAX_DUAL_STRETCH_INSTRUMENTAL_PCT
+        else MAX_DUAL_STRETCH_VOCAL_PCT
+
+    /**
+     * Reparte el estiramiento de tempo entre la pista saliente (A) y la entrante (B) para alcanzar un tempo puente
+     * común sin superar el tope por deck.
+     * - Si [preferMatchB] está activo y A sale en un tramo rítmico/sin voz (`outVocals <= 0.25`) dentro del tope
+     *   individual, ajusta **solo A al BPM de B (`match_b`)** para que B entre intacta a `1.0×` sin planeo posterior.
+     * - Si no, con saltos pequeños (≤ 3,8 %) solo estira B para no tocar A sin necesidad, y en saltos mayores reparte
+     *   el estiramiento entre ambos decks.
+     */
+    fun planDualTempo(
+        bpmA: Double,
+        bpmB: Double,
+        outVocals: Double = 0.5,
+        inVocals: Double = 0.5,
+        preferMatchB: Boolean = false,
+    ): DualTempoPlan? {
+        if (bpmA <= 20.0 || bpmB <= 20.0) return null
+        val rel = DjHarmonic.bpmRelation(bpmA, bpmB)
+        val effB = rel.effectiveBpmB
+        if (effB <= 20.0) return null
+        if (preferMatchB && outVocals <= 0.25) {
+            val ratioAOnly = effB / bpmA
+            val pctAOnly = stretchPct(ratioAOnly)
+            val capAOnly = if (outVocals <= INSTRUMENTAL_VOCALS) MAX_DECK_INST_PCT else MAX_DECK_VOCAL_PCT
+            if (pctAOnly <= capAOnly) {
+                return DualTempoPlan(
+                    ratioA = ratioAOnly,
+                    ratioB = 1.0,
+                    targetBpm = effB,
+                    totalStretchPct = pctAOnly,
+                    dualUsed = isStretched(ratioAOnly),
+                )
+            }
+        }
+        val singleRatio = bpmA / effB
+        val singlePct = stretchPct(singleRatio)
+        val singleCapB = maxStretchPct(inVocals)
+        if (singlePct <= 3.8 && singlePct <= singleCapB) {
+            return DualTempoPlan(
+                ratioA = 1.0,
+                ratioB = singleRatio,
+                targetBpm = bpmA,
+                totalStretchPct = singlePct,
+                dualUsed = false,
+            )
+        }
+        val capA = if (outVocals <= INSTRUMENTAL_VOCALS) MAX_DECK_INST_PCT else MAX_DECK_VOCAL_PCT
+        val capB = if (inVocals <= INSTRUMENTAL_VOCALS) MAX_DECK_INST_PCT else MAX_DECK_VOCAL_PCT
+        val maxTotal = maxDualStretchPct(outVocals, inVocals)
+        val shareB = when {
+            outVocals > INSTRUMENTAL_VOCALS && inVocals <= INSTRUMENTAL_VOCALS -> 0.72
+            outVocals <= INSTRUMENTAL_VOCALS && inVocals > INSTRUMENTAL_VOCALS -> 0.35
+            else -> 0.58
+        }
+        val logRatio = ln(effB / bpmA)
+        val target0 = bpmA * exp((1.0 - shareB) * logRatio)
+        val lo = max(bpmA * (1.0 - capA / 100.0), effB * (1.0 - capB / 100.0))
+        val hi = min(bpmA * (1.0 + capA / 100.0), effB * (1.0 + capB / 100.0))
+        if (lo > hi) return null
+        val targetBpm = target0.coerceIn(lo, hi)
+        val ratioA = targetBpm / bpmA
+        val ratioB = targetBpm / effB
+        val totalPct = stretchPct(ratioA) + stretchPct(ratioB)
+        if (totalPct > maxTotal + 0.05) return null
+        return DualTempoPlan(
+            ratioA = ratioA,
+            ratioB = ratioB,
+            targetBpm = targetBpm,
+            totalStretchPct = totalPct,
+            dualUsed = isStretched(ratioA),
+        )
+    }
+
+    /**
+     * Mashup del DJ Club con tempos lejanos (Iago, 15/12, tras la ronda 50: el relevo «no funciona»; Stronger → Burn It
+     * All Down, con un 10,4 % entre las dos, sacó 4,5). Si [planDualTempo] no llega y solo canta una (la otra suena sin
+     * voz), estira la instrumental hasta [CLUB_MASH_INST_PCT] y la que canta, si hace falta, hasta [CLUB_MASH_VOCAL_PCT].
+     */
+    fun planClubMashTempo(
+        bpmA: Double,
+        bpmB: Double,
+        outVocals: Double,
+        inVocals: Double,
+        preferMatchB: Boolean = false,
+    ): DualTempoPlan? {
+        planDualTempo(bpmA, bpmB, outVocals, inVocals, preferMatchB)?.let { return it }
+        if (bpmA <= 20.0 || bpmB <= 20.0) return null
+        val effB = DjHarmonic.bpmRelation(bpmA, bpmB).effectiveBpmB
+        val aSings = outVocals > CLUB_MASH_QUIET_VOCALS
+        val bSings = inVocals > CLUB_MASH_QUIET_VOCALS
+        if (aSings == bSings) return null
+        // La instrumental llega hasta su tope; lo que falte, la que canta.
+        val (instBpm, vocalBpm) = if (aSings) effB to bpmA else bpmA to effB
+        val up = vocalBpm > instBpm
+        val instReach = instBpm * (1.0 + (if (up) 1 else -1) * CLUB_MASH_INST_PCT / 100.0)
+        val target = if (up) min(vocalBpm, instReach) else max(vocalBpm, instReach)
+        if (stretchPct(target / vocalBpm) > CLUB_MASH_VOCAL_PCT + 1e-9) return null
+        val ratioA = target / bpmA
+        val ratioB = target / effB
+        return DualTempoPlan(
+            ratioA = ratioA,
+            ratioB = ratioB,
+            targetBpm = target,
+            totalStretchPct = stretchPct(ratioA) + stretchPct(ratioB),
+            dualUsed = isStretched(ratioA),
+        )
+    }
+
+    /** Mashup del Club con tempos lejanos ([planClubMashTempo]): tope de la que suena sin voz y de la que canta. */
+    const val CLUB_MASH_INST_PCT = 11.0
+    const val CLUB_MASH_VOCAL_PCT = 6.0
+
+    /** Por debajo de esta ocupación vocal, en [planClubMashTempo], esa canción suena sin voz (el rol del mashup). */
+    private const val CLUB_MASH_QUIET_VOCALS = 0.25
+
+    /** Tope de velocidad del mashup del Club en el render (el de [clampRatio] es el 8 %). */
+    fun clampClubMashRatio(ratio: Double): Double =
+        ratio.coerceIn(1.0 - CLUB_MASH_INST_PCT / 100.0, 1.0 + CLUB_MASH_INST_PCT / 100.0)
 
     /** Cuánto cambia la velocidad de B, en %. */
     fun stretchPct(ratio: Double): Double = abs(ratio - 1.0) * 100.0
@@ -129,20 +273,29 @@ object DjTempoMatch {
     /**
      * Bombo en el pulso medio de los compases que tocan `[fromMs, toMs)`, ponderado por lo que tocan. Lo no medido
      * (-1: compases sintéticos del análisis a medias o sin análisis) cuenta como 0: sin prueba de bombo no se cuadra.
+     * En cachés antiguas (`analysisVersion < AudioMetrics.VERSION`), un 0 exacto con `kickSteady` y `drumEnergy` altos
+     * (bombos 808 / half-time que la v6 ponía a 0) se rescata hasta que la pista se reanalice en segundo plano.
      */
-    fun kickOnBeat(bars: List<BarFeature>, fromMs: Long, toMs: Long): Double {
+    fun kickOnBeat(bars: List<BarFeature>, fromMs: Long, toMs: Long, legacySubKickFallback: Boolean = false): Double {
         if (bars.isEmpty() || toMs <= fromMs) return 0.0
         var sum = 0.0
         var weight = 0.0
         for (b in bars) {
             val overlap = (min(b.endMs, toMs) - max(b.startMs, fromMs)).coerceAtLeast(0L)
             if (overlap <= 0L) continue
-            val v = b.kickOnBeat.coerceAtLeast(0.0)
+            val v = if (legacySubKickFallback && b.kickOnBeat == 0.0 && b.kickSteady >= 0.55 && b.drumEnergy >= 0.58) {
+                (0.55 * b.kickSteady + 0.45 * b.drumEnergy).coerceIn(0.42, 0.90)
+            } else {
+                b.kickOnBeat.coerceAtLeast(0.0)
+            }
             sum += v * overlap
             weight += overlap
         }
         return if (weight > 0.0) sum / weight else 0.0
     }
+
+    fun usesLegacyKickFallback(audio: AudioMetrics?): Boolean =
+        audio != null && audio.analysisVersion in 5 until AudioMetrics.VERSION
 
     // ---- Elegir canciones que se puedan cuadrar (lo usa el DJ al ordenar la cola) ----
 
@@ -356,7 +509,14 @@ object DjTempoMatch {
      * pulso en buena parte de los compases. Lo usa el DJ para cambiar canciones de la cola antes de sus puentes. Un
      * «Fits» con lo analizado a medias es provisional: quien llama vuelve a mirar cuando llega más análisis.
      */
-    fun tempoVerdict(a: TempoProfile?, b: TempoProfile?, maxStretchPct: Double = MAX_STRETCH_PCT): TempoVerdict {
+    fun tempoVerdict(
+        a: TempoProfile?,
+        b: TempoProfile?,
+        maxStretchPct: Double = MAX_STRETCH_PCT,
+        allowDualDeck: Boolean = false,
+        outVocals: Double = 0.5,
+        inVocals: Double = 0.5,
+    ): TempoVerdict {
         if (a == null) return TempoVerdict(TempoFit.Unknown)
         if (!isBeatMatchReady(a)) {
             return TempoVerdict(if (a.wholeSong) TempoFit.NotApplicable else TempoFit.Unknown, bpmA = a.bpm)
@@ -365,6 +525,7 @@ object DjTempoMatch {
         if (a.kickWhole && a.kickKnown && a.kickShare < MIN_KICK_SHARE) return TempoVerdict(TempoFit.NotApplicable, bpmA = a.bpm)
         if (b == null) return TempoVerdict(TempoFit.Unknown, bpmA = a.bpm)
         val stretch = stretchPct(DjHarmonic.bpmRelation(a.bpm, b.bpm).ratioOutOverIn)
+        val effectiveMax = if (allowDualDeck) maxOf(maxStretchPct, maxDualStretchPct(outVocals, inVocals)) else maxStretchPct
         val base = TempoVerdict(TempoFit.Fits, a.bpm, b.bpm, stretch)
         if (!isBeatMatchReady(b)) {
             // Con solo el principio el pulso puede salir dudoso (una intro): se espera a más audio.
@@ -372,7 +533,7 @@ object DjTempoMatch {
         }
         // Con B a medias solo se juzga con lo que ya es fiable: tempo con pulso claro y bombo sobre bastantes compases
         // (una intro sin bombo no basta para descartarla).
-        if (stretch > maxStretchPct) {
+        if (stretch > effectiveMax) {
             return base.copy(fit = if (b.wholeSong || b.confidence >= AudioMetrics.BEAT_MATCH_CONFIDENCE) TempoFit.TempoFar else TempoFit.Unknown)
         }
         if (b.kickKnown && b.kickShare < MIN_KICK_SHARE) {

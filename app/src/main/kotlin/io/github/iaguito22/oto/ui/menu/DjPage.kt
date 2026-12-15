@@ -66,7 +66,11 @@ internal fun DjPage(
     val fullOnce by connection.djFullOnce.collectAsStateWithLifecycle()
     val moodGenre = djGenreLabel(tanda)
     val genres = rememberDjGenres()
-    val modeLabel = if (mode == DjMode.Adhd) "DJ rápido" else "Normal"
+    val modeLabel = when (mode) {
+        DjMode.Adhd -> "DJ ADHD"
+        DjMode.Club -> "DJ Club"
+        DjMode.Normal -> "Normal"
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -114,7 +118,7 @@ internal fun DjPage(
                         text = if (playing) "Empezar de nuevo" else "Empezar",
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            onStart(mode)
+                            onStart(connection.savedDjMode)
                         },
                         icon = R.drawable.ic_play_arrow,
                     )
@@ -174,13 +178,26 @@ internal fun DjPage(
         item(key = "mode:adhd") {
             ModeCard(
                 icon = R.drawable.ic_timer,
-                title = "DJ rápido",
-                badge = "Trozos de ~1:30",
+                title = "DJ ADHD",
+                badge = "Trozos de ~50 s",
                 body = "Lo mejor de cada canción: entra justo antes de la voz y mezcla al acabar el estribillo.",
                 selected = mode == DjMode.Adhd,
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 if (playing) connection.setDjMode(DjMode.Adhd) else onStart(DjMode.Adhd)
+            }
+            Spacer(Modifier.height(Space.sm))
+        }
+        item(key = "mode:club") {
+            ModeCard(
+                icon = R.drawable.ic_graphic_eq,
+                title = "DJ Club",
+                badge = "Sesión club · temas completos",
+                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
+                selected = mode == DjMode.Club,
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                if (playing) connection.setDjMode(DjMode.Club) else onStart(DjMode.Club)
             }
         }
 

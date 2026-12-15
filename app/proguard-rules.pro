@@ -16,3 +16,5 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
+
+-keep class ai.onnxruntime.** { *; }

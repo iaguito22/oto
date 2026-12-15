@@ -284,4 +284,59 @@ class DjDspTest {
         assertTrue("High band must isolate 7.5 kHz from low", interiorRmsL(highBands.low) / interiorRmsL(high) < 0.01)
         assertTrue("High band must isolate 7.5 kHz from mid", interiorRmsL(highBands.mid) / interiorRmsL(high) < 0.03)
     }
+
+    @Test
+    fun resampleStereoRoundtrip48k44kPreservesPhaseAndMagnitude() {
+        val sr = 48_000
+        val frames = 9_600
+        for (freq in listOf(440.0, 2_000.0, 8_000.0, 12_000.0, 16_000.0)) {
+            val src = sineStereo(freq, sr, sec = 0.2, amp = 0.6f)
+            val down = DjDsp.resampleStereo(src, sr, 44_100)
+            val back = DjDsp.resampleStereo(down, 44_100, sr)
+            val margin = 1_000
+            val end = minOf(frames, back.size / 2) - margin
+            var errSq = 0.0
+            var sigSq = 0.0
+            for (i in margin until end) {
+                val s = src[i * 2].toDouble()
+                val e = s - back[i * 2].toDouble()
+                sigSq += s * s
+                errSq += e * e
+            }
+            val residualDb = 10.0 * log10((errSq / sigSq).coerceAtLeast(1e-15))
+            assertTrue("Resample roundtrip at $freq Hz residual too high ($residualDb dB)", residualDb < -45.0)
+        }
+    }
+
+    @Test
+    fun truePeakLimiterCatchesInterSamplePeaksAboveCeiling() {
+        val sr = 48_000
+        val frames = sr / 2
+        val signal = FloatArray(frames * 2)
+        // 12 kHz (fs/4) desfasado 45°: muestras de +/- 0.85f (< -0.8 dBFS = 0.912),
+        // pero pico inter-muestra verdadero = 0.85 * sqrt(2) = 1.202f.
+        for (i in 0 until frames) {
+            val s = (0.85 * sin(2.0 * PI * 12_000.0 * i / sr + PI / 4.0)).toFloat()
+            signal[i * 2] = s
+            signal[i * 2 + 1] = s
+        }
+        val limited = DjDsp.truePeakLimiterStereo(signal, sr, ceilingDb = -0.8)
+        val interiorPeak = (4_000 until frames - 4_000).maxOf { abs(limited[it * 2]) }
+        assertTrue("True peak limiter must attenuate 1.20 dBTP inter-sample peak (samplePeak=$interiorPeak)", interiorPeak < 0.80f)
+    }
+
+    @Test
+    fun tpdfDitherKeepsSilenceZeroAndRemovesTruncationBias() {
+        val dither = TpdfDither(seed = 12345)
+        assertEquals(0, dither.quantize16(0f))
+        assertEquals(0, dither.quantize16Raw(0f))
+        var sum = 0.0
+        val count = 20_000
+        val target = 3.5f
+        for (i in 0 until count) {
+            sum += dither.quantize16(target / 32_767f)
+        }
+        val mean = sum / count
+        assertTrue("TPDF dither should preserve sub-LSB mean around $target (got $mean)", mean in 3.35..3.65)
+    }
 }

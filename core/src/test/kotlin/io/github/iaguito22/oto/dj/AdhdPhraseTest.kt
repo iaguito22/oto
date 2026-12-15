@@ -168,10 +168,13 @@ class AdhdPhraseTest {
         val seg = AdhdSegment(20_000L, 100_000L, 80_000L, 96_000L, 4_000L, dur, phrasePointsMs = listOf(96_000L, 104_000L, 112_000L))
         assertEquals(104_000L, seg.phraseExitAt(100_500L))
         assertEquals(130_000L, seg.phraseExitAt(130_000L)) // nada cerca: no espera
-        // Entrar tarde alarga hasta el primer límite que da el mínimo.
+        // Entrar tarde alarga hasta el primer límite que da el mínimo (con MIN_CLIP_MS = 28 s).
         val late = seg.startingAt(45_000L)
         assertTrue(late.endMs >= 45_000L + AdhdPlanner.MIN_CLIP_MS - late.mixOutDurationMs)
-        assertEquals(112_000L, late.fadeOutStartMs)
+        assertEquals(96_000L, late.fadeOutStartMs)
+        val delayed = seg.startingAt(75_000L)
+        assertTrue(delayed.endMs >= 75_000L + AdhdPlanner.MIN_CLIP_MS - delayed.mixOutDurationMs)
+        assertEquals(104_000L, delayed.fadeOutStartMs)
     }
 
     @Test
@@ -213,16 +216,16 @@ class AdhdPhraseTest {
     @Test
     fun aLongFinalChorusCanEndTheExcerptInAVerifiedBreath() {
         val duration = 180_000L
-        val breaths = listOf(100_000L..101_700L, 110_000L..111_500L)
+        val breaths = listOf(60_000L..61_700L, 70_000L..71_500L)
         val sections = listOf(SongSection(0L, duration, 1.0, breathsMs = breaths))
         val segment = AdhdPlanner.segment(duration, "final-chorus", sections = sections, fixedStartMs = 15_000L)!!
         assertEquals(0L, segment.mixOutDurationMs)
-        assertTrue(segment.endMs < 112_000L)
+        assertTrue(segment.endMs < 72_000L)
         assertTrue(segment.allowsForcedExitAt(segment.endMs, sections, guardMs = 400L, duckBefore = true))
-        assertFalse(segment.allowsForcedExitAt(101_900L, sections, guardMs = 400L, duckBefore = true))
-        assertEquals(100_400L, segment.forcedExitTargetMs(100_200L, sections, guardMs = 400L, duckBefore = true))
-        assertEquals(110_400L, segment.forcedExitTargetMs(105_000L, sections, guardMs = 400L, duckBefore = true))
-        assertEquals(duration, segment.forcedExitTargetMs(112_000L, sections, guardMs = 400L, duckBefore = true))
+        assertFalse(segment.allowsForcedExitAt(61_900L, sections, guardMs = 400L, duckBefore = true))
+        assertEquals(60_400L, segment.forcedExitTargetMs(60_200L, sections, guardMs = 400L, duckBefore = true))
+        assertEquals(70_400L, segment.forcedExitTargetMs(65_000L, sections, guardMs = 400L, duckBefore = true))
+        assertEquals(duration, segment.forcedExitTargetMs(72_000L, sections, guardMs = 400L, duckBefore = true))
     }
 
     @Test

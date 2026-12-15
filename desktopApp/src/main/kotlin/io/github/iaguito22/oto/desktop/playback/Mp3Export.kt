@@ -18,7 +18,7 @@ internal object Mp3Export {
         var process: Process? = null
         try {
             process = ProcessBuilder(DesktopTools.require("ffmpeg"), "-nostdin", "-v", "error", "-y",
-                "-i", source.absolutePath, "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2",
+                "-i", source.absolutePath, "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "0",
                 "-metadata", "title=$title", "-metadata", "artist=$artist", temporary.absolutePath)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             while (process.isAlive) delay(100)

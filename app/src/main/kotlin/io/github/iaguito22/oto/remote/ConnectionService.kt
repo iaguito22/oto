@@ -29,8 +29,12 @@ import org.json.JSONObject
 @UnstableApi
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var player: PcPlayer
-    private lateinit var session: MediaSession
+    // La sesión del ordenador solo existe mientras el móvil lo sigue. Si quedara viva sin nada que controlar, Android
+    // podría mandarle a ella el play de los auriculares tras una pausa (el de Oto ya no suena) y el play se perdía.
+    private var player: PcPlayer? = null
+    private var session: MediaSession? = null
+    private lateinit var bitmaps: io.github.iaguito22.oto.playback.ArtworkBitmapLoader
+    private lateinit var openApp: PendingIntent
     private var art: Pair<String, Bitmap?>? = null
     private var shown: PcNotice? = null
     private var last: JSONObject? = null
@@ -43,22 +47,34 @@ class ConnectionService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Conexión con dispositivos", NotificationManager.IMPORTANCE_LOW))
         startForeground(NOTIFICATION, idle())
         val devices = (application as OtoApp).devices
-        player = PcPlayer { command -> scope.launch { runCatching { devices.link.command(command) }.onFailure { timber.log.Timber.w(it, "No se pudo controlar el ordenador") } } }
-        session = MediaSession.Builder(this, player).setId("oto-ordenador").setBitmapLoader(io.github.iaguito22.oto.playback.ArtworkBitmapLoader(this))
-            .setSessionActivity(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build()
+        bitmaps = io.github.iaguito22.oto.playback.ArtworkBitmapLoader(this)
+        openApp = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         scope.launch {
             combine(devices.following, devices.link.remote) { following, remote -> if (following != null) remote else null }.collect { state ->
-                player.show(state)
+                if (state != null && session == null) {
+                    val p = PcPlayer { command -> scope.launch { runCatching { devices.link.command(command) }.onFailure { timber.log.Timber.w(it, "No se pudo controlar el ordenador") } } }
+                    player = p
+                    session = MediaSession.Builder(this@ConnectionService, p).setId("oto-ordenador").setBitmapLoader(bitmaps)
+                        .setSessionActivity(openApp).build()
+                }
+                player?.show(state)
                 publish(state)
+                if (state == null) releaseSession()
             }
         }
+    }
+
+    private fun releaseSession() {
+        session?.release(); session = null
+        player?.release(); player = null
     }
 
     @SuppressLint("MissingPermission")
     private fun publish(state: JSONObject?) {
         last = state
         val manager = getSystemService(NotificationManager::class.java)
-        if (state == null) {
+        val session = session
+        if (state == null || session == null) {
             if (shown != null) { shown = null; manager.notify(NOTIFICATION, idle()) }
             return
         }
@@ -69,7 +85,7 @@ class ConnectionService : Service() {
             art = artwork to null
             // La carátula llega después; mientras, la notificación sale sin ella.
             val uri = android.net.Uri.parse(artwork.resize(ARTWORK_PX))
-            val future = session.bitmapLoader.loadBitmap(uri)
+            val future = bitmaps.loadBitmap(uri)
             future.addListener({ runCatching { future.get() }.getOrNull()?.let { b -> if (art?.first == artwork) { art = artwork to b; publish(last) } } }, mainExecutor)
         }
         val notice = PcNotice(text("id"), text("title"), text("artist"), artwork, state.optBoolean("playing"), bitmap)
@@ -80,7 +96,7 @@ class ConnectionService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.media3_notification_small_icon)
             .setContentTitle(notice.title).setContentText(notice.artist).setSubText("Sonando en el ordenador")
             .setLargeIcon(bitmap).setOngoing(notice.playing).setSilent(true).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(session.sessionActivity)
+            .setContentIntent(openApp)
             .addAction(action(R.drawable.ic_skip_previous, "Anterior", PREVIOUS))
             .addAction(if (notice.playing) action(R.drawable.ic_pause, "Pausar", TOGGLE) else action(R.drawable.ic_play_arrow, "Reproducir", TOGGLE))
             .addAction(action(R.drawable.ic_skip_next, "Siguiente", NEXT))
@@ -97,16 +113,16 @@ class ConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            TOGGLE -> player.playWhenReady = !player.playWhenReady
-            NEXT -> player.seekToNext()
-            PREVIOUS -> player.seekToPrevious()
+            TOGGLE -> player?.let { it.playWhenReady = !it.playWhenReady }
+            NEXT -> player?.seekToNext()
+            PREVIOUS -> player?.seekToPrevious()
             else -> (application as OtoApp).devices.start()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        scope.cancel(); session.release(); player.release()
+        scope.cancel(); releaseSession()
         super.onDestroy()
     }
 

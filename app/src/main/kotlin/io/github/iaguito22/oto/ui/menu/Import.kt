@@ -4,11 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -42,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -169,15 +169,18 @@ fun Import(onBack: () -> Unit, onLists: () -> Unit) {
         ) { s ->
             when (s) {
                 Step.Source -> Sources(reading, error, onLink = link, onFile = { file.launch(arrayOf("*/*")) })
-                Step.Pick -> Pick(
-                    loaded.orEmpty(), picked, imported = playlists.orEmpty().mapNotNullTo(HashSet()) { it.from },
-                    onToggle = { id -> picked = if (id in picked) picked - id else picked + id },
-                    onAll = { all -> picked = if (all) loaded.orEmpty().mapTo(HashSet()) { it.id } else emptySet() },
-                    onStart = {
-                        importer.start(loaded.orEmpty().filter { it.id in picked })
-                        loaded = null
-                    },
-                )
+                Step.Pick -> {
+                    val imported = remember(playlists) { playlists.orEmpty().mapNotNullTo(HashSet()) { it.from } }
+                    Pick(
+                        loaded.orEmpty(), picked, imported = imported,
+                        onToggle = { id -> picked = if (id in picked) picked - id else picked + id },
+                        onAll = { all -> picked = if (all) loaded.orEmpty().mapTo(HashSet()) { it.id } else emptySet() },
+                        onStart = {
+                            importer.start(loaded.orEmpty().filter { it.id in picked })
+                            loaded = null
+                        },
+                    )
+                }
                 Step.Running -> (state as? ImportState.Running)?.let { Progress(it, onStop = importer::stop) }
                 Step.Done -> (state as? ImportState.Done)?.let {
                     Summary(it, onLists = { importer.dismiss(); onLists() }, onMore = importer::dismiss)
@@ -235,8 +238,16 @@ private fun LinkField(reading: Boolean, onGo: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     val ok = Spotify.parseLink(text) != null
     val go = { if (ok && !reading) { focus.clearFocus(); onGo(text) } }
-    // Mientras Spotify contesta, el botón respira.
-    val breath by rememberInfiniteTransition(label = "reading").animateFloat(0.45f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "breath")
+    // Mientras Spotify contesta, el botón respira (solo mientras reading == true).
+    val breath = remember { Animatable(1f) }
+    LaunchedEffect(reading) {
+        if (reading) {
+            breath.snapTo(0.45f)
+            breath.animateTo(1f, infiniteRepeatable(tween(700), RepeatMode.Reverse))
+        } else {
+            breath.snapTo(1f)
+        }
+    }
     Row(
         Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(c.field).padding(start = 18.dp, end = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -258,7 +269,7 @@ private fun LinkField(reading: Boolean, onGo: (String) -> Unit) {
         Box(
             Modifier
                 .size(40.dp)
-                .graphicsLayer { alpha = if (reading) breath else if (ok) 1f else 0.4f }
+                .graphicsLayer { alpha = if (reading) breath.value else if (ok) 1f else 0.4f }
                 .clip(CircleShape)
                 .background(c.accent)
                 .clickable(remember { MutableInteractionSource() }, ripple(color = c.onAccent)) { go() },
@@ -279,7 +290,7 @@ private fun Pick(
     onStart: () -> Unit,
 ) {
     val c = Oto.colors
-    val chosen = lists.filter { it.id in picked }
+    val chosen = remember(lists, picked) { lists.filter { it.id in picked } }
     // Lo que se va a buscar de verdad: cada canción una vez, aunque esté en varias listas. Las claves de cada lista se
     // sacan una sola vez y todo fuera del hilo de la pantalla: normalizar miles de canciones en cada toque daba tirones
     // de 70-150 ms con muchas listas. Mientras se cuenta, se queda la cifra anterior.
@@ -298,13 +309,15 @@ private fun Pick(
             Modifier
                 .weight(1f)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val fade = 24.dp.toPx()
-                    drawRect(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height),
-                        Offset(0f, size.height - fade), Size(size.width, fade), blendMode = BlendMode.DstOut,
-                    )
+                    val brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height)
+                    val topLeft = Offset(0f, size.height - fade)
+                    val rectSize = Size(size.width, fade)
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(brush, topLeft, rectSize, blendMode = BlendMode.DstOut)
+                    }
                 },
             contentPadding = PaddingValues(bottom = Space.lg),
         ) {
@@ -353,7 +366,7 @@ private fun Pick(
 @Composable
 private fun Progress(s: ImportState.Running, onStop: () -> Unit) {
     val c = Oto.colors
-    val f by animateFloatAsState(if (s.total == 0) 0f else s.done.toFloat() / s.total, spring(dampingRatio = 1f, stiffness = 120f), label = "progress")
+    val f = animateFloatAsState(if (s.total == 0) 0f else s.done.toFloat() / s.total, spring(dampingRatio = 1f, stiffness = 120f), label = "progress")
     Column(Modifier.fillMaxSize().padding(horizontal = Space.md), verticalArrangement = Arrangement.Center) {
         Text("LISTA ${s.index + 1} DE ${s.lists}", style = OtoType.label, color = c.textMuted)
         Spacer(Modifier.height(4.dp))
@@ -361,7 +374,7 @@ private fun Progress(s: ImportState.Running, onStop: () -> Unit) {
         Spacer(Modifier.height(Space.lg))
         Box(
             Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(c.field).drawBehind {
-                drawRoundRect(c.accent, size = Size(size.width * f, size.height), cornerRadius = CornerRadius(size.height))
+                drawRoundRect(c.accent, size = Size(size.width * f.value, size.height), cornerRadius = CornerRadius(size.height))
             },
         )
         Spacer(Modifier.height(Space.sm))

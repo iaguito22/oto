@@ -70,7 +70,11 @@ class DjTempoMatchTest {
     fun noKickOnTheBeatMeansNoBeatMatch() {
         val withKicks = plan(metrics("a", 124.0, 0.80), metrics("b", 120.0, 0.80))
         assertEquals(DjBridgeStyle.BeatMatchLongMix, withKicks.style)
-        assertNotEquals(1.0, withKicks.tempoMatchRatio, 1e-6)
+        // Outro instrumental 4×4 de A → match_b (ajusta A al BPM de B para que B entre intacta a 1×).
+        assertTrue(
+            "Debe cuadrar tempo (rA=${withKicks.outgoingTempoRatio}, rB=${withKicks.tempoMatchRatio})",
+            DjTempoMatch.isStretched(withKicks.tempoMatchRatio) || DjTempoMatch.isStretched(withKicks.outgoingTempoRatio),
+        )
 
         // Mismo pulso fiable y `kickSteady` alto, pero sin bombo en el beat (hi-hats/bajo): no se cuadra ni se estira.
         val noKickB = plan(metrics("a", 124.0, 0.80), metrics("b2", 120.0, 0.10))
@@ -82,23 +86,29 @@ class DjTempoMatchTest {
 
     @Test
     fun stretchLimitIsLowerWhenTheIncomingSings() {
-        // 120 → 112,5 BPM: B se estira un 6,7 %.
+        // 120 → 112,5 BPM (6,7 %): instrumental cuadra; cantando con tempo dual reparte el ajuste sin superar ±5,2 % en voz.
         val instrumental = plan(metrics("a", 120.0, 0.80), metrics("b", 112.5, 0.80, vocalRatio = 0.05))
         assertEquals(DjBridgeStyle.BeatMatchLongMix, instrumental.style)
-        val singing = plan(metrics("a", 120.0, 0.80), metrics("b", 112.5, 0.80, vocalRatio = 0.60))
-        assertNotEquals(DjBridgeStyle.BeatMatchLongMix, singing.style)
-        // 9 %: nunca.
-        val far = plan(metrics("a", 120.0, 0.80), metrics("b", 110.0, 0.80, vocalRatio = 0.05))
+        val dualSinging = plan(metrics("a", 120.0, 0.80, vocalRatio = 0.60), metrics("b", 112.5, 0.80, vocalRatio = 0.60))
+        assertEquals(DjBridgeStyle.BeatMatchLongMix, dualSinging.style)
+        assertTrue(DjTempoMatch.stretchPct(dualSinging.tempoMatchRatio) <= DjTempoMatch.MAX_DECK_VOCAL_PCT + 0.05)
+        assertTrue(DjTempoMatch.stretchPct(dualSinging.outgoingTempoRatio) <= DjTempoMatch.MAX_DECK_VOCAL_PCT + 0.05)
+        // Por encima del tope dual vocal (>10 % con ambas cantando): no cuadra.
+        val overVocal = plan(metrics("a", 120.0, 0.80, vocalRatio = 0.60), metrics("b", 107.0, 0.80, vocalRatio = 0.60))
+        assertNotEquals(DjBridgeStyle.BeatMatchLongMix, overVocal.style)
+        // >14 %: nunca.
+        val far = plan(metrics("a", 120.0, 0.80), metrics("b", 102.0, 0.80, vocalRatio = 0.05))
         assertNotEquals(DjBridgeStyle.BeatMatchLongMix, far.style)
     }
 
     @Test
     fun incomingReturnsToItsTempoSlowlyAfterTheOutgoingIsGone() {
-        val spec = plan(metrics("a", 124.0, 0.80), metrics("b", 118.0, 0.80))
+        // Cuando A tiene voz y B es instrumental, B se estira hacia A y planea despacio de vuelta a 1× ya sola.
+        val spec = plan(metrics("a", 124.0, 0.80, vocalRatio = 0.55), metrics("b", 118.0, 0.80, vocalRatio = 0.05))
         assertEquals(DjBridgeStyle.BeatMatchLongMix, spec.style)
         val ratio = spec.tempoMatchRatio
-        val glide = DjTempoMatch.returnGlideMs(spec.bpmA, ratio)
-        assertTrue("glide=$glide", glide >= 5_000L)
+        val glide = DjTempoMatch.returnGlideMs(spec.bpmA * spec.outgoingTempoRatio, ratio)
+        assertTrue("glide=$glide ratio=$ratio rA=${spec.outgoingTempoRatio}", glide >= 4_000L)
 
         val sr = 48_000
         val originA = (spec.preRollStartMs - 500L).coerceAtLeast(0L)
@@ -224,11 +234,12 @@ class DjTempoMatchTest {
 
     @Test
     fun stretchedMixAlwaysFitsInsideTheIncomingSong() {
-        // B corta: cruce estirado + vuelta + tramo seco tienen que caber; si no, otro estilo.
+        // B corta: cuando B tiene que estirarse (A canta y B es instrumental), cruce + vuelta + tramo seco deben caber.
         for (durB in listOf(20_000L, 30_000L, 40_000L, 60_000L, 180_000L)) {
             val spec = DjBridgePlanner.plan(
                 outgoingDurationMs = 180_000L, incomingDurationMs = durB, configuredFadeMs = 8_000L,
-                outgoingAudio = metrics("a", 124.0, 0.85), incomingAudio = metrics("b$durB", 116.0, 0.85, vocalRatio = 0.05, durMs = durB),
+                outgoingAudio = metrics("a", 124.0, 0.85, vocalRatio = 0.55),
+                incomingAudio = metrics("b$durB", 116.0, 0.85, vocalRatio = 0.05, durMs = durB),
                 isDjSession = true,
             )
             if (durB == 180_000L) assertEquals("B larga: se cuadra", DjBridgeStyle.BeatMatchLongMix, spec.style)
@@ -484,5 +495,69 @@ class DjTempoMatchTest {
         val before = onsets(r.stereoPcm, r.dryBStartOffsetFrames - 2 * sr, r.dryBStartOffsetFrames, 0.02f).last()
         val after = dry.first()
         assertEquals(periodB, after - before, 6.0)
+    }
+
+    @Test
+    fun aBeatMatchStartsOnTheOneOfAAndBringsBInOnItsOne() {
+        // Rejilla de la IA: un pulso cada 500 ms (120 BPM) y el «1» en el tercer pulso de cada compás medido. El render
+        // solo cuadra el pulso (±medio beat): si A sale en su «1» y B entra en otro pulso, los compases van cruzados.
+        fun ai(m: AudioMetrics) = m.copy(
+            beatGrid = (0 until 360).map { 250L + 500L * it },
+            downbeats = (0 until 90).map { 1_250L + 2_000L * it },
+        )
+        val a = ai(metrics("a", 124.0, 0.80))
+        val b = ai(metrics("b", 120.0, 0.80))
+        val spec = plan(a, b)
+        assertEquals(DjBridgeStyle.BeatMatchLongMix, spec.style)
+        assertTrue("A sale en ${spec.cueOutStartMs}, fuera de su «1»", spec.cueOutStartMs in a.downbeats)
+        assertTrue("B entra en ${spec.entryInMs}, fuera de su «1»", spec.entryInMs in b.downbeats)
+        // Con las dos rejillas de la IA el render solo afina unos ms: buscando hasta medio pulso por los graves se
+        // enganchaba a contratiempo (escucha a ciegas del 11/12: −233 ms en DJ Got Us → Bad Romance, 131 ms en
+        // CONTRABANDO → EoO; Iago: «mala sincronización»).
+        val range = spec.kickShiftRangeMs
+        assertTrue("margen de fase $range", range != null && range.first >= -70L && range.last <= 70L)
+    }
+
+    @Test
+    fun theMixUsesTheTempoOfTheMixZoneNotTheGlobalOne() {
+        // CONTRABANDO (escucha a ciegas del 11/12): 108 BPM casi toda la canción y 100 en el final, donde se mezcla.
+        // Con el global, A se estiraba como si fuera a 108 y las dos acababan a 97,6 y 105,4 BPM («Y está fatal»).
+        fun grid(vararg parts: Pair<Long, Double>): List<Long> {
+            val out = ArrayList<Long>()
+            var t = 250.0
+            for ((until, bpm) in parts) while (t < until) { out += t.toLong(); t += 60_000.0 / bpm }
+            return out
+        }
+        val beatsA = grid(90_000L to 108.0, 180_000L to 100.0)
+        val beatsB = grid(180_000L to 102.0)
+        val a = metrics("a", 108.0, 0.80).copy(beatGrid = beatsA, downbeats = beatsA.filterIndexed { i, _ -> i % 4 == 0 })
+        val b = metrics("b", 102.0, 0.80).copy(beatGrid = beatsB, downbeats = beatsB.filterIndexed { i, _ -> i % 4 == 0 })
+        val spec = plan(a, b)
+        assertEquals("tempo de A en la mezcla (${spec.style}, ${spec.tempoNote})", 100.0, spec.bpmA, 1.0)
+        assertEquals("tempo de B en la mezcla", 102.0, spec.bpmB, 1.0)
+    }
+
+    @Test
+    fun clubMashStretchesTheInstrumentalMoreWhenTempoIsFar() {
+        // 100 → 114 BPM (14 %): el cuadre normal no llega; en el mashup del Club la instrumental (B) llega al 11 % y la
+        // voz de A pone el resto (≤ 6 %).
+        assertEquals(null, DjTempoMatch.planDualTempo(100.0, 114.0, 0.6, 0.05))
+        val plan = DjTempoMatch.planClubMashTempo(100.0, 114.0, outVocals = 0.6, inVocals = 0.05)!!
+        assertEquals(plan.targetBpm, 100.0 * plan.ratioA, 1e-9)
+        assertEquals(plan.targetBpm, 114.0 * plan.ratioB, 1e-9)
+        assertEquals(11.0, DjTempoMatch.stretchPct(plan.ratioB), 1e-6)
+        assertTrue("voz de A estirada ${DjTempoMatch.stretchPct(plan.ratioA)} %", DjTempoMatch.stretchPct(plan.ratioA) <= 6.0)
+        // Al revés (B canta sobre la instrumental de A), igual.
+        val rev = DjTempoMatch.planClubMashTempo(114.0, 100.0, outVocals = 0.05, inVocals = 0.6)!!
+        assertEquals(11.0, DjTempoMatch.stretchPct(rev.ratioA), 1e-6)
+        assertTrue(DjTempoMatch.stretchPct(rev.ratioB) <= 6.0)
+        // Si cantan las dos, o la distancia no cabe ni así (20 %), nada.
+        assertEquals(null, DjTempoMatch.planClubMashTempo(100.0, 114.0, outVocals = 0.6, inVocals = 0.6))
+        assertEquals(null, DjTempoMatch.planClubMashTempo(100.0, 120.0, outVocals = 0.6, inVocals = 0.05))
+        // Lo que ya cuadraba no cambia.
+        assertEquals(DjTempoMatch.planDualTempo(100.0, 104.0, 0.6, 0.05), DjTempoMatch.planClubMashTempo(100.0, 104.0, 0.6, 0.05))
+        // El render del mashup deja pasar ese 11 %; el resto sigue en el 8 %.
+        assertEquals(1.11, DjTempoMatch.clampClubMashRatio(1.11), 1e-9)
+        assertEquals(1.08, DjTempoMatch.clampRatio(1.11), 1e-9)
     }
 }

@@ -86,16 +86,20 @@ internal fun DownloadsPane(
         }
     }
 
-    val lists = listIds.mapNotNull { id -> if (id == LIKED_ID) liked else playlists.firstOrNull { it.id == id } }
-    val done = entries.values.count { it.state == DesktopDownloads.State.Done }
-    val pending = entries.values.count { it.state != DesktopDownloads.State.Done }
-    val size by produceState(0L, done, entries.size) {
-        value = withContext(Dispatchers.IO) { downloads.bytes() }
+    val lists = remember(listIds, playlists, liked) {
+        val byId = playlists.associateBy { it.id }
+        listIds.mapNotNull { id -> if (id == LIKED_ID) liked else byId[id] }
     }
-    val all = remember(lists, songs, entries) {
+    val doneIds = remember(entries) {
+        entries.entries.mapNotNullTo(HashSet()) { (id, e) -> if (e.state == DesktopDownloads.State.Done) id else null }
+    }
+    val done = doneIds.size
+    val pending = entries.size - done
+    val size = remember(entries) { entries.values.sumOf { it.bytes } }
+    val all = remember(lists, songs, doneIds) {
         (lists.flatMap { it.songs } + songs)
             .distinctBy { it.id }
-            .filter { downloads.has(it.id) }
+            .filter { it.id in doneIds }
     }
 
     LazyColumn(
@@ -160,7 +164,7 @@ internal fun DownloadsPane(
         if (lists.isNotEmpty()) {
             item(key = "listsTitle") { SectionLabel("Listas") }
             items(lists, key = { "l:" + it.id }) { list ->
-                val got = list.songs.count { downloads.has(it.id) }
+                val got = remember(list.songs, doneIds) { list.songs.count { it.id in doneIds } }
                 val status = when {
                     list.songs.isEmpty() -> "Vacía"
                     got == list.songs.size -> "Descargada · $got canciones"

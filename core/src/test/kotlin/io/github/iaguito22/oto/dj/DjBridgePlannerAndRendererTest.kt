@@ -482,8 +482,11 @@ class DjBridgePlannerAndRendererTest {
         assertEquals(DjBridgeStyle.SmartFade, calmSpec.style)
 
         // 3. Temas con distinto BPM pero entrada fuerte en drop -> EnergyDropCut.
-        // A sube hacia un estribillo en 150 s: el corte va justo antes, no dentro.
+        // A sube hacia un estribillo en 150 s: el corte va justo antes, no dentro. Tres compases de subida (un solo compás
+        // flojo y vuelta casi al mismo nivel ya no cuenta como drop: votos del 11/12, `DropCutPlacementTest`).
         val liftOverrides = mapOf(
+            144_000L to BarFeature(144_000L, 146_000L, 66.0, -12.5, 0.32, 0.25, 0.16, 0.5, 0.45, 0.15, 0.1),
+            146_000L to BarFeature(146_000L, 148_000L, 66.0, -13.0, 0.31, 0.25, 0.15, 0.45, 0.42, 0.15, 0.1),
             148_000L to BarFeature(148_000L, 150_000L, 66.0, -14.0, 0.30, 0.25, 0.15, 0.4, 0.40, 0.15, 0.1),
             150_000L to BarFeature(150_000L, 152_000L, 66.0, -10.0, 0.45, 0.30, 0.24, 0.85, 0.70, 0.20, 0.05),
         )
@@ -531,7 +534,9 @@ class DjBridgePlannerAndRendererTest {
             autoLength = true,
             recentStyles = listOf(DjBridgeStyle.BeatMatchLongMix),
         )
-        assertEquals(DjBridgeStyle.EnergyDropCut, rotatedSpec.style)
+        // Antes la variedad rotaba al corte en drop. Desde el 11/12 una mezcla limpia va por delante de cortes y
+        // fundidos aunque se repita (Iago: mezclas antes que cortes); la variedad solo elige entre mezclas.
+        assertEquals(DjBridgeStyle.BeatMatchLongMix, rotatedSpec.style)
     }
 
     @Test
@@ -774,7 +779,8 @@ class DjBridgePlannerAndRendererTest {
         )
         assertNotNull(spec)
         assertEquals(DjBridgeStyle.EnergyDropCut, spec!!.style)
-        assertTrue("silenceMs=${spec.silenceMs} should be in 1200..2700", spec.silenceMs in 1_200L..2_700L)
+        // 11/12: hueco de 2 pulsos (550–1400 ms), no 3–4: el corte de antes dejaba ~1 s de aire muerto («feo y brusco»).
+        assertTrue("silenceMs=${spec.silenceMs} should be in 550..1400", spec.silenceMs in 550L..1_400L)
 
         val originA = (spec.preRollStartMs - 1_000L).coerceAtLeast(0L)
         val sliceFramesA = (((spec.cueOutEndMs - originA + 1_500L) * sr) / 1_000L).toInt()
@@ -1506,7 +1512,9 @@ class DjBridgePlannerAndRendererTest {
             incomingAdhd = adhdIn,
             djMode = DjMode.Adhd,
         )
-        assertEquals("Subida de preestribillo antes del drop debe permitir EnergyDropCut", DjBridgeStyle.EnergyDropCut, preChorusPlan.style)
+        // El corte, o desde el 11/12 el vinilo que lo sustituye si cabe antes de la primera palabra del estribillo.
+        assertTrue("Subida de preestribillo antes del drop debe permitir el corte: ${preChorusPlan.reason}",
+            preChorusPlan.style == DjBridgeStyle.EnergyDropCut || preChorusPlan.style == DjBridgeStyle.BrakeCut)
         assertTrue("El corte debe caer en la costura del preestribillo (${preChorusPlan.cueOutStartMs})", preChorusPlan.cueOutStartMs in 148_000L..150_250L)
     }
 
@@ -1645,10 +1653,12 @@ class DjBridgePlannerAndRendererTest {
 
     @Test
     fun chorusThroughTheEndUsesAnOutroTailBridge() {
+        // Estribillo hasta el último segundo con tempos incompatibles (sin cuadre ni mashup posible):
+        // «Enlace al final» queda como ultimísimo recurso.
         val spec = DjBridgePlanner.plan(
             outgoingDurationMs = 180_000L, incomingDurationMs = 180_000L,
             configuredFadeMs = 10_000L,
-            outgoingAudio = metricsWithBars("a", 120.0), incomingAudio = metricsWithBars("b", 120.0),
+            outgoingAudio = metricsWithBars("a", 120.0), incomingAudio = metricsWithBars("b", 84.0),
             outgoingVocals = listOf(SongSection(90_000L, 180_000L, 1.0)),
         )
         assertEquals(DjBridgeStyle.OutroTail, spec.style)

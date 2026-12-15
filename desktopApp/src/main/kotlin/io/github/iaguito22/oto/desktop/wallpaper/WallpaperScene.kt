@@ -297,6 +297,7 @@ internal class WallpaperScene {
         U.lvl = if (U.energy > .62f) 2 else if (U.energy > .3f) 1 else 0
         vtime += dt * (if (playing) 1f else .15f) * (1 - .8f * U.slow) * (1 + U.energy * .4f)
         coverT += dt
+        if (coverT > 2f && prevCover != null) prevCover = null
         if (p.forma == "vinilo" && playing) vinyl += dt * 1.75f * (1 - .7f * U.slow)
         updateColors(dt)
         // latido: muelle en pasos de 1/240 s (con cuadros lentos un paso grande lo desbocaba)
@@ -328,11 +329,18 @@ internal class WallpaperScene {
         (h / 6f) to ((mx - mn) / mx)
     }.getOrDefault(0f to 0f)
 
+    private var cachedC1Hex = ""; private var cachedC1H = 0f; private var cachedC1S = 0f
+    private var cachedC2Hex = ""; private var cachedC2H = 0f
+
     private fun updateColors(dt: Float) {
         var t1 = h1; var t2 = h2; var s = p.saturacion
         val cc = coverCols
         when {
-            p.colores == "fijo" -> { val (a, sa) = hexHue(p.color1); t1 = a; t2 = hexHue(p.color2).first; s *= max(.15f, sa) }
+            p.colores == "fijo" -> {
+                if (p.color1 != cachedC1Hex) { val (a, sa) = hexHue(p.color1); cachedC1Hex = p.color1; cachedC1H = a; cachedC1S = sa }
+                if (p.color2 != cachedC2Hex) { cachedC2Hex = p.color2; cachedC2H = hexHue(p.color2).first }
+                t1 = cachedC1H; t2 = cachedC2H; s *= max(.15f, cachedC1S)
+            }
             // sin color en la carátula: grises (el tono se queda quieto; antes derivaba con la música a todo color)
             greyCover -> s = 0f
             (p.colores == "caratula" || p.colores == "mezcla") && cc != null && !cc.grey -> {
@@ -413,7 +421,11 @@ internal class WallpaperScene {
         val lb = clamp((rb - .12f) / .65f, 0f, 1.25f) * p.bass * (if (playing) 1f else 0f)
         val sm = smoothInto(bTmp, bRaw, 3)
         val spin = t * .05f; val scale = 1 + amp * (.085f * lb + .1f * hit)
-        if (p.estela > 0f) { ghosts.addFirst(bOut.copyOf()); while (ghosts.size > 3) ghosts.removeLast() } else ghosts.clear()
+        if (p.estela > 0f) {
+            val buf = if (ghosts.size >= 3) ghosts.removeLast() else FloatArray(MB)
+            bOut.copyInto(buf)
+            ghosts.addFirst(buf)
+        } else ghosts.clear()
         for (i in 0 until MB) {
             val q = i.toFloat() / MB; val ang = q * 2 * PI.toFloat(); val u = .5f - .5f * cos(ang + spin)
             val v = if (playing) min(1.25f, specAt(sm, u)) else 0f
@@ -423,19 +435,21 @@ internal class WallpaperScene {
         }
     }
 
+    private val waveS = FloatArray(81)
+
     /** Onda: la forma de onda de lo que suena dando la vuelta al círculo, en capas que se persiguen. */
     private fun waveFrame(g: Geometry) {
         val R = g.R * 1.3f; val L = g.R * .5f * p.largo; val n = 160; val half = n / 2
-        val s = FloatArray(half + 1)
+        val s = waveS
         for (i in 0..half) { var v = 0f; val j = (i.toFloat() / half * 1000).toInt(); for (k in 0 until 8) v += td.getOrElse(j + k) { 0f }; s[i] = v / 8 }
         repeat(2) { for (i in 1 until half) s[i] = (s[i - 1] + 2 * s[i] + s[i + 1]) / 4 }
-        val pts = FloatArray(n * 2)
+        val pts = if (waveHist.size >= 9) waveHist.removeLast() else FloatArray(n * 2)
         for (i in 0 until n) {
             val q = i.toFloat() / n; val idx = if (i <= half) i else n - i; val a = PI.toFloat() / 2 + q * 2 * PI.toFloat()
             val r = R + clamp(s[idx] * 3 * p.sens * (.6f + .4f * p.voice + .3f * U.voice), -1f, 1f) * L * (sin(q * PI.toFloat()) * .7f + .3f)
             pts[i * 2] = cos(a) * r; pts[i * 2 + 1] = sin(a) * r
         }
-        waveHist.addFirst(pts); while (waveHist.size > 9) waveHist.removeLast()
+        waveHist.addFirst(pts)
     }
 
     /** Cuánto pesa cada instrumento en cada zona del espectro (graves → bajo; medios → voz; agudos → caja y platos). */

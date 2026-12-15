@@ -70,6 +70,7 @@ class SheetState(private val scope: CoroutineScope) {
     var kind by mutableStateOf<SheetKind?>(null)
         private set
     val morph = Animatable(0f)
+    internal var reordering by mutableStateOf(false)
     internal var drag by mutableFloatStateOf(0f)
     private var settle: Job? = null
 
@@ -153,8 +154,6 @@ fun SheetHost(
     if (kind == null && warm == null) return
     val c = Oto.colors
     val density = LocalDensity.current
-    val dropBody = lerp(Color(0xFF151515), c.accent, 0.26f)
-    val bright = lerp(Color.White, c.accent, 0.82f)
 
     PredictiveBackHandler(enabled = kind != null) { progress ->
         state.toDrop()
@@ -171,7 +170,9 @@ fun SheetHost(
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
         val top = WindowInsets.statusBars.getTop(density)
-        val bottom = maxOf(WindowInsets.navigationBars.getBottom(density), WindowInsets.ime.getBottom(density))
+        // Solo leer IME cuando la hoja está abierta: evita re-medir MenuSheet en cada fotograma del teclado en SaveTo.
+        val imeBottom = if (kind != null) WindowInsets.ime.getBottom(density) else 0
+        val bottom = maxOf(WindowInsets.navigationBars.getBottom(density), imeBottom)
         val margin = with(density) { 10.dp.toPx() }
         val target = Rect(
             left = margin,
@@ -205,7 +206,7 @@ fun SheetHost(
                 }
 
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    if (!state.reordering && available.y > 0f && source == NestedScrollSource.UserInput) {
                         state.dragBy(available.y)
                         return Offset(0f, available.y)
                     }
@@ -234,14 +235,18 @@ fun SheetHost(
                 }
                 .drawBehind {
                     if (state.kind == null) return@drawBehind
+                    val accent = c.accent
+                    val dropBody = lerp(c.base, accent, 0.26f)
+                    val bright = lerp(Color.White, accent, 0.82f)
                     val m = state.morph.value
                     val r = shape.localRect(m)
-                    val from = if (state.origin == null) dropBody else Color(0xFF161616).copy(alpha = 0.78f)
-                    val glass = lerp(from, Color(0xFF161616).copy(alpha = 0.78f), (m / 0.4f).coerceIn(0f, 1f))
+                    val surface = lerp(c.base, c.glass.copy(alpha = 1f), 0.22f).copy(alpha = if (c.dark) 0.84f else 0.8f)
+                    val from = if (state.origin == null) dropBody else surface
+                    val glass = lerp(from, surface, (m / 0.4f).coerceIn(0f, 1f))
                     drawRect(glass)
                     // El resplandor del acento abajo, como en el tema de Spotify.
                     drawRect(
-                        Brush.verticalGradient(listOf(Color.Transparent, c.accent.copy(alpha = 0.1f)), startY = r.bottom - 90.dp.toPx(), endY = r.bottom),
+                        Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.1f)), startY = r.bottom - 90.dp.toPx(), endY = r.bottom),
                         Offset(r.left, r.bottom - 90.dp.toPx()), Size(r.width, 90.dp.toPx()),
                     )
                     // Mientras aún es gota, el núcleo de luz se apaga en vez de desaparecer de golpe.
@@ -254,7 +259,7 @@ fun SheetHost(
                         )
                     }
                     drawRoundRect(
-                        Color.White.copy(alpha = 0.1f * (m / 0.5f).coerceIn(0f, 1f)),
+                        Brush.verticalGradient(listOf(c.text.copy(alpha = 0.15f * m.coerceIn(0f, 1f)), c.line.copy(alpha = 0.04f))),
                         r.topLeft, r.size, CornerRadius(shape.cornerFor(m)), style = Stroke(1.dp.toPx()),
                     )
                 }
@@ -262,6 +267,7 @@ fun SheetHost(
                 .draggable(
                     rememberDraggableState { state.dragBy(it) },
                     Orientation.Vertical,
+                    enabled = !state.reordering,
                     onDragStopped = { v -> state.release(v, closeAt, flingAt) },
                 ),
         ) {
@@ -305,10 +311,13 @@ private class MorphShape(
 
     fun cornerFor(m: Float) = lerp(if (state.origin == null) dropRadius else dropRadius * 0.5f, radius, m.coerceIn(0f, 1f))
 
-    /** graphicsLayer solo vuelve a pedir el contorno si cambia la forma: un objeto nuevo por fotograma. */
+    private val settledShape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+
+    /** graphicsLayer solo vuelve a pedir el contorno si cambia la forma; asentada abierta, devuelve la forma fija. */
     fun copyForFrame(): Shape {
-        frame++
         val m = state.morph.value
+        if (m >= 0.999f && state.drag == 0f) return settledShape
+        frame++
         val r = localRect(m)
         val corner = cornerFor(m)
         return object : Shape {

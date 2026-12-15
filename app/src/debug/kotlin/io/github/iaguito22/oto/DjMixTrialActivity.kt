@@ -22,7 +22,7 @@ class DjMixTrialActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val heading = TextView(this).apply {
-            text = "DJ rápido · Prueba de mezcla"
+            text = "DJ ADHD · Prueba de mezcla"
             textSize = 24f
             gravity = Gravity.CENTER
         }

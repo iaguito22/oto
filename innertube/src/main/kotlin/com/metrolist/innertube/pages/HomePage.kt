@@ -58,10 +58,12 @@ data class HomePage(
                     return null
                 }
 
-                val twoRowCount = renderer.contents.count { it.musicTwoRowItemRenderer != null }
-                val multiRowCount = renderer.contents.count { it.musicMultiRowListItemRenderer != null }
-                val responsiveCount = renderer.contents.count { it.musicResponsiveListItemRenderer != null }
-                Timber.d("HomePage section '$title': twoRow=$twoRowCount, multiRow=$multiRowCount, responsive=$responsiveCount")
+                if (Timber.isPlanted) {
+                    val twoRowCount = renderer.contents.count { it.musicTwoRowItemRenderer != null }
+                    val multiRowCount = renderer.contents.count { it.musicMultiRowListItemRenderer != null }
+                    val responsiveCount = renderer.contents.count { it.musicResponsiveListItemRenderer != null }
+                    Timber.d("HomePage section '$title': twoRow=$twoRowCount, multiRow=$multiRowCount, responsive=$responsiveCount")
+                }
 
                 val items = mutableListOf<YTItem>()
 
@@ -80,10 +82,12 @@ data class HomePage(
                     .mapNotNull { fromMusicResponsiveListItemRenderer(it) }
                     .let { items.addAll(it) }
 
-                val podcastCount = items.count { it is PodcastItem }
-                val episodeCount = items.count { it is EpisodeItem }
-                val songCount = items.count { it is SongItem }
-                Timber.d("HomePage section '$title': parsed ${items.size} items (podcasts=$podcastCount, episodes=$episodeCount, songs=$songCount)")
+                if (Timber.isPlanted) {
+                    val podcastCount = items.count { it is PodcastItem }
+                    val episodeCount = items.count { it is EpisodeItem }
+                    val songCount = items.count { it is SongItem }
+                    Timber.d("HomePage section '$title': parsed ${items.size} items (podcasts=$podcastCount, episodes=$episodeCount, songs=$songCount)")
+                }
 
                 if (items.isEmpty()) {
                     Timber.d("HomePage section '$title' skipped: no items")

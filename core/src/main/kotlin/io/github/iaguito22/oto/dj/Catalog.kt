@@ -34,7 +34,11 @@ interface Catalog {
  * sesión pide solo lo nuevo.
  */
 class YouTubeCatalog(private val dir: File?) : Catalog {
-    private val memory = ConcurrentHashMap<String, JSONObject>()
+    private val memory = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, JSONObject>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?): Boolean = size > MAX_MEM_ENTRIES
+        }
+    )
 
     override suspend fun artist(id: String): ArtistInfo? = cached("a-$id", WEEK) {
         val page = YouTube.artist(id).getOrThrow()
@@ -76,7 +80,7 @@ class YouTubeCatalog(private val dir: File?) : Catalog {
     /** De memoria, del disco si no ha caducado o de la red; null si la red falla. */
     private suspend fun cached(name: String, ttl: Long, fetch: suspend () -> JSONObject): JSONObject? = withContext(Dispatchers.IO) {
         memory[name]?.let { return@withContext it }
-        val file = dir?.let { File(it, name.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
+        val file = dir?.let { File(it, name.replace(SAFE_FILE_NAME, "_") + ".json") }
         val now = System.currentTimeMillis()
         file?.takeIf { it.exists() && now - it.lastModified() < ttl }?.let { f ->
             runCatching { JSONObject(f.readText()) }.getOrNull()?.let { memory[name] = it; return@withContext it }
@@ -108,5 +112,7 @@ class YouTubeCatalog(private val dir: File?) : Catalog {
 
     private companion object {
         const val WEEK = 7 * DAY
+        const val MAX_MEM_ENTRIES = 128
+        val SAFE_FILE_NAME = Regex("[^A-Za-z0-9_-]")
     }
 }

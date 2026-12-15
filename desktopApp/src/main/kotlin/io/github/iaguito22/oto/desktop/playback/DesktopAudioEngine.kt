@@ -1,8 +1,12 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjDsp
+import io.github.iaguito22.oto.dj.RenderedDjBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -22,18 +26,21 @@ import javax.sound.sampled.FloatControl
 import javax.sound.sampled.LineUnavailableException
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 internal val PCM_FORMAT = AudioFormat(48000f, 16, 2, true, false)
 
-// El Opus/AAC decodificado puede superar 0 dBFS. Conserva margen antes de cuantizar
-// y restaura la escala en Float al aplicar el volumen, antes de la salida final.
-internal const val PCM_DECODE_GAIN = 0.5f
+// Remuestreo polifásico SoX/SWR de alta precisión antes de entregar muestras IEEE Float32 al motor.
+internal const val FFMPEG_RESAMPLE_FILTER = "aresample=48000:filter_size=64:phase_shift=12:cutoff=0.97"
 
 internal fun ffmpegPcmCommand(executable: String, input: File, offsetMs: Long): List<String> = listOf(
     executable, "-nostdin", "-v", "error",
     "-ss", String.format(java.util.Locale.US, "%.3f", offsetMs / 1000.0),
-    "-i", input.absolutePath, "-vn", "-ac", "2", "-ar", "48000",
-    "-af", "volume=$PCM_DECODE_GAIN:precision=float", "-f", "s16le", "pipe:1",
+    "-i", input.absolutePath, "-vn", "-ac", "2",
+    "-af", FFMPEG_RESAMPLE_FILTER, "-f", "f32le", "pipe:1",
 )
 
 internal fun canUseFfmpegPcm(
@@ -67,6 +74,22 @@ class DesktopAudioEngine(
         val bufferedFraction: Float = 0f,
     )
 
+    internal data class ArmedBridge(
+        val outgoingTrackId: String,
+        val incomingTrackId: String,
+        val nextFile: File,
+        val nextDurationMs: Long,
+        val bridge: RenderedDjBridge,
+        val preRoll12k: FloatArray,
+        val syncRefB12k: FloatArray,
+        val syncRefBOriginMs: Long,
+        val volumeScale: () -> Float,
+        val nextGainLinear: () -> Float,
+        val onAudibleSwitch: () -> Unit,
+        val onBridgeComplete: () -> Unit,
+        val onBridgeFailed: () -> Unit,
+    )
+
     internal interface PcmAnalysisConsumer {
         fun onSamples(samples: FloatArray, count: Int)
         fun onFinish(bassPulses: FloatArray, durationMs: Long)
@@ -74,8 +97,38 @@ class DesktopAudioEngine(
 
     internal var createAnalysisConsumer: ((trackId: String, file: File) -> PcmAnalysisConsumer?)? = null
 
+    @Volatile private var armedBridge: ArmedBridge? = null
+    @Volatile var isPlayingBridge: Boolean = false
+        private set
+    @Volatile private var lineTrackOriginFrames: Long = 0L
+
+    internal fun armBridge(bridge: ArmedBridge) {
+        armedBridge = bridge
+    }
+
+    internal fun clearArmedBridge() {
+        armedBridge = null
+    }
+
+    internal fun hasArmedBridgeFor(outId: String, inId: String): Boolean =
+        armedBridge?.let { it.outgoingTrackId == outId && it.incomingTrackId == inId } == true
+
     private val _state = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    @Volatile private var livePositionMs: Long = 0L
+    @Volatile private var lastBeatReadNanos: Long = 0L
+    private val liveBeatRing = FloatArray(4)
+    @Volatile private var liveBeatIdx: Int = 0
+    @Volatile private var liveBeatActive: Boolean = false
+
+    /** Posición precisa sin emitir StateFlow en cada trozo PCM (94 Hz -> ~5,5 Hz en UI). */
+    fun currentPositionMs(): Long {
+        val es = _state.value
+        if (!es.playing || es.buffering) return es.positionMs
+        val pos = livePositionMs
+        return if (pos > 0L) pos else es.positionMs
+    }
 
     @Volatile private var beats = FloatArray(0)
     @Volatile private var beatFile: String? = null
@@ -87,11 +140,21 @@ class DesktopAudioEngine(
      * 10,7 ms: con un solo trozo muchos caían entre dos lecturas. Se da el más fuerte de los últimos ~32 ms.
      */
     fun beat(positionMs: Long): Float {
-        if (!_state.value.playing || _state.value.buffering || activeFile?.absolutePath != beatFile) return 0f
-        val position = if (useFfmpegPcm) {
-            currentLine?.let { startOffsetMs + lineFrames(it) * 1000 / 48000 } ?: positionMs
-        } else positionMs
-        return DesktopBeat.peak(beats, position, BEAT_WINDOW)
+        if (!_state.value.playing || _state.value.buffering) return 0f
+        lastBeatReadNanos = System.nanoTime()
+        if (activeFile?.absolutePath == beatFile && beats.isNotEmpty()) {
+            val position = if (useFfmpegPcm) {
+                currentLine?.let { startOffsetMs + lineFrames(it) * 1000 / 48000 } ?: positionMs
+            } else positionMs
+            return DesktopBeat.peak(beats, position, BEAT_WINDOW)
+        }
+        if (!liveBeatActive) return 0f
+        var peak = 0f
+        for (i in liveBeatRing.indices) {
+            val v = liveBeatRing[i]
+            if (v > peak) peak = v
+        }
+        return peak
     }
 
     @Volatile private var clockFrames = -1L
@@ -99,7 +162,7 @@ class DesktopAudioEngine(
 
     /** La posición de la línea avanza a saltos de 10 ms (medido): entre salto y salto se sigue con el reloj. */
     private fun lineFrames(line: SourceDataLine): Long {
-        val frames = line.longFramePosition
+        val frames = (line.longFramePosition - lineTrackOriginFrames).coerceAtLeast(0L)
         val now = System.nanoTime()
         if (frames != clockFrames) {
             clockFrames = frames
@@ -116,17 +179,19 @@ class DesktopAudioEngine(
         beatFile = file.absolutePath
         beatLength = file.length()
         beatJob = scope.launch(Dispatchers.IO) {
-            val consumer = trackId?.let { id -> createAnalysisConsumer?.invoke(id, file) }
+            // Si la pista ya está en AudioAnalysisCache (consumer == null), el pulso en vivo de writePcmBytes
+            // cubre la carátula sin lanzar un segundo proceso FFmpeg completo por canción.
+            val consumer = trackId?.let { id -> createAnalysisConsumer?.invoke(id, file) } ?: return@launch
             val result = runCatching {
                 DesktopBeat.analyze(
                     file = file,
                     cancelled = { !isActive },
-                    onChunk = consumer?.let { c -> { samples, count -> c.onSamples(samples, count) } },
+                    onChunk = { samples, count -> consumer.onSamples(samples, count) },
                 )
             }.getOrNull()
             if (isActive && result != null) {
                 beats = result
-                consumer?.onFinish(result, activeDurationMs)
+                consumer.onFinish(result, activeDurationMs)
             }
         }
     }
@@ -216,13 +281,12 @@ class DesktopAudioEngine(
      * Procesa un bloque con los cambios programados: lo parte donde cae cada uno (en ms de la fuente: [startSourceMs] es
      * el primer frame del bloque). Sin cambios programados, como siempre.
      */
-    private fun processWithCues(pcm: ByteArray, len: Int, startSourceMs: Double) {
+    private fun processWithCuesFloat(floats: FloatArray, frames: Int, outPcm16: ByteArray, startSourceMs: Double) {
         val list = cues
         if (list.isEmpty()) {
-            bandFilter.processPcm16(pcm, len, mixBands, gainLinear, inputScale = 1f / PCM_DECODE_GAIN)
+            bandFilter.processFloatToPcm16(floats, frames, outPcm16, mixBands, gainLinear)
             return
         }
-        val frames = len / 4
         var done = 0
         while (done < frames) {
             val ms = startSourceMs + done * 1000.0 / 48_000.0
@@ -230,7 +294,10 @@ class DesktopAudioEngine(
             val bands = hit?.first ?: mixBands
             val nextMs = hit?.second ?: list.firstOrNull { it.atSourceMs > ms }?.atSourceMs
             val until = nextMs?.let { ((it - startSourceMs) * 48.0).toInt().coerceIn(done + 1, frames) } ?: frames
-            bandFilter.processPcm16(pcm, until * 4, bands, gainLinear, inputScale = 1f / PCM_DECODE_GAIN, startByte = done * 4)
+            bandFilter.processFloatToPcm16(
+                floats, until, outPcm16, bands, gainLinear,
+                startFrame = done, outByteOffset = done * 4,
+            )
             done = until
         }
     }
@@ -513,8 +580,7 @@ class DesktopAudioEngine(
 
     /**
      * FFmpeg decodifica a PCM s16le y Java Sound entrega las muestras al dispositivo.
-     * Prefija los primeros trozos antes de arrancar la línea para evitar underruns iniciales y aplica un
-     * micro-fade de 4 ms al arrancar/buscar para evitar chasquidos.
+     * Soporta relevo por puente pre-renderizado exacto (`ArmedBridge`) sobre la misma línea de audio.
      */
     private suspend fun playWithFfmpeg(file: File, offsetMs: Long) {
         val line = try {
@@ -533,84 +599,458 @@ class DesktopAudioEngine(
             }
             throw err
         }
+        lineTrackOriginFrames = 0L
         var process: Process? = null
+        var curFile = file
+        var curOffsetMs = offsetMs
+        var lineStarted = false
+        var preFloats: FloatArray? = null
+        var preFloatFrames = 0
+        var preProcess: Process? = null
+        var preSpawnOffsetMs = 0L
+        val bridgeDither = io.github.iaguito22.oto.dj.TpdfDither()
+        var pcmOutScratch = ByteArray(CHUNK_BYTES)
+        val prevPriority = Thread.currentThread().priority
+
         try {
+            runCatching { Thread.currentThread().priority = minOf(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 2) }
             currentLine = line
             AudioTap.attach(line) { line.longFramePosition }
-            val proc = ProcessBuilder(ffmpegPcmCommand(DesktopTools.require("ffmpeg"), file, offsetMs))
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
-            process = proc
-            currentProcess = proc
-            currentCoroutineContext().ensureActive()
 
-            var lineStarted = false
-            var prefillBytes = 0
-            var emittedFrames = 0L
-            var microFadeRemaining = if (gainLinear > 0.05f) MICRO_FADE_IN_FRAMES else 0
-            var decoded = false
+            trackLoop@ while (currentCoroutineContext().isActive && currentLine === line) {
+                val proc = preProcess ?: ProcessBuilder(ffmpegPcmCommand(DesktopTools.require("ffmpeg"), curFile, curOffsetMs))
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                preProcess = null
+                process = proc
+                currentProcess = proc
+                currentCoroutineContext().ensureActive()
 
-            fun writeChunk(pcm: ByteArray, len: Int) {
-                if (len <= 0 || currentProcess !== proc || currentLine !== line) return
-                if (microFadeRemaining > 0) {
-                    applyMicroFadeIn(pcm, len, microFadeRemaining)
-                    microFadeRemaining = (microFadeRemaining - len / 4).coerceAtLeast(0)
+                val isContinuation = lineStarted && preFloats != null
+                var emittedFrames = 0L
+                var microFadeRemaining = if (!isContinuation && gainLinear > 0.05f) MICRO_FADE_IN_FRAMES else 0
+                var decoded = isContinuation
+                var prefillBytes = if (lineStarted) PREFILL_BYTES else 0
+
+                val ring12k = FloatArray(SYNC_RING_12K_LEN)
+                var ringPos = 0
+                var ringFill = 0
+                var decSum = 0f
+                var decCount = 0
+                val tailBuf = ByteArray(SPLICE_FADE_BYTES)
+                var tailPos = 0
+                var tailFill = 0
+                var liveEndSourceMs = curOffsetMs.toDouble()
+                var handedOffToBridge = false
+                var lastStateEmitNanos = 0L
+                livePositionMs = curOffsetMs
+                liveBeatActive = false
+                liveBeatRing.fill(0f)
+                val liveBeatDetector = DesktopBeat.Detector { pulse ->
+                    val next = (liveBeatIdx + 1) and 3
+                    liveBeatRing[next] = pulse
+                    liveBeatIdx = next
+                    liveBeatActive = true
                 }
-                // Primer frame del bloque en la fuente: a 1× (sin estirar) es exacto; estirando, aproximado.
-                val startSourceMs = offsetMs + (timeStretch.sourceFramesConsumed - len / 4) * 1000.0 / 48_000.0
-                processWithCues(pcm, len, startSourceMs)
-                AudioTap.write(line, pcm, len)   // fondo vivo: no hace nada si está apagado
-                line.write(pcm, 0, len)
-                emittedFrames += len / 4
-                decoded = true
-                if (!lineStarted) {
-                    prefillBytes += len
-                    if (prefillBytes >= PREFILL_BYTES) {
-                        line.start()
-                        lineStarted = true
-                        _state.value = _state.value.copy(buffering = false, positionMs = offsetMs)
+
+                fun appendSyncRing12k(floats: FloatArray, frames: Int) {
+                    for (f in 0 until frames) {
+                        val fi = f * 2
+                        decSum += (floats[fi] + floats[fi + 1]) * 0.5f
+                        decCount++
+                        if (decCount == 4) {
+                            ring12k[ringPos] = decSum * 0.25f
+                            ringPos = (ringPos + 1) % ring12k.size
+                            if (ringFill < ring12k.size) ringFill++
+                            decSum = 0f
+                            decCount = 0
+                        }
                     }
-                } else {
-                    val hwFrames = line.longFramePosition
-                    val queuedFrames = (emittedFrames - hwFrames).coerceAtLeast(0L)
-                    val playedSourceFrames = (timeStretch.sourceFramesConsumed - queuedFrames).coerceAtLeast(0L)
-                    val position = offsetMs + playedSourceFrames * 1000L / 48_000L
-                    _state.value = _state.value.copy(
-                        buffering = false,
-                        positionMs = if (activeDurationMs > 0L) position.coerceAtMost(activeDurationMs) else position,
+                }
+
+                fun writeFloats(floats: FloatArray, frames: Int, sourceStartMs: Double) {
+                    if (frames <= 0 || currentProcess !== proc || currentLine !== line) return
+                    val needSync = armedBridge != null
+                    if (beats.isEmpty() && System.nanoTime() - lastBeatReadNanos <= 1_000_000_000L) {
+                        for (f in 0 until frames) {
+                            val fi = f * 2
+                            liveBeatDetector.sample((floats[fi] + floats[fi + 1]) * 0.5f)
+                        }
+                    }
+                    if (needSync) appendSyncRing12k(floats, frames)
+                    if (microFadeRemaining > 0) {
+                        applyMicroFadeInFloats(floats, frames, microFadeRemaining)
+                        microFadeRemaining = (microFadeRemaining - frames).coerceAtLeast(0)
+                    }
+                    val outBytesLen = frames * 4
+                    if (pcmOutScratch.size < outBytesLen) pcmOutScratch = ByteArray(outBytesLen)
+                    val outPcm = pcmOutScratch
+                    processWithCuesFloat(floats, frames, outPcm, sourceStartMs)
+                    if (needSync) {
+                        val copy = min(outBytesLen, tailBuf.size)
+                        val srcStart = outBytesLen - copy
+                        for (i in 0 until copy) {
+                            tailBuf[tailPos] = outPcm[srcStart + i]
+                            tailPos = (tailPos + 1) % tailBuf.size
+                        }
+                        tailFill = (tailFill + copy).coerceAtMost(tailBuf.size)
+                    }
+                    AudioTap.write(line, outPcm, outBytesLen)
+                    line.write(outPcm, 0, outBytesLen)
+                    emittedFrames += frames
+                    liveEndSourceMs = sourceStartMs + frames * 1000.0 / 48_000.0
+                    decoded = true
+                    if (!lineStarted) {
+                        prefillBytes += outBytesLen
+                        if (prefillBytes >= PREFILL_BYTES) {
+                            line.start()
+                            lineStarted = true
+                            livePositionMs = curOffsetMs
+                            lastStateEmitNanos = System.nanoTime()
+                            _state.value = _state.value.copy(buffering = false, positionMs = curOffsetMs)
+                        }
+                    } else {
+                        val hwFrames = (line.longFramePosition - lineTrackOriginFrames).coerceAtLeast(0L)
+                        val queuedFrames = (emittedFrames - hwFrames).coerceAtLeast(0L)
+                        val playedSourceFrames = (timeStretch.sourceFramesConsumed - queuedFrames).coerceAtLeast(0L)
+                        val position = curOffsetMs + playedSourceFrames * 1000L / 48_000L
+                        val clamped = if (activeDurationMs > 0L) position.coerceAtMost(activeDurationMs) else position
+                        livePositionMs = clamped
+                        val nowNs = System.nanoTime()
+                        if (_state.value.buffering || nowNs - lastStateEmitNanos >= STATE_EMIT_INTERVAL_NS) {
+                            lastStateEmitNanos = nowNs
+                            _state.value = _state.value.copy(buffering = false, positionMs = clamped)
+                        }
+                    }
+                }
+
+                fun writeChunkFloats(floats: FloatArray, frames: Int) {
+                    if (frames <= 0 || currentProcess !== proc || currentLine !== line) return
+                    val startSourceMs = curOffsetMs + (timeStretch.sourceFramesConsumed - frames) * 1000.0 / 48_000.0
+                    writeFloats(floats, frames, sourceStartMs = startSourceMs)
+                }
+
+                // Reproducir remanente Float32 del pre-buffering si venimos de empalme B <- puente.
+                val startRemainder = preFloats
+                val startRemFrames = preFloatFrames
+                preFloats = null
+                preFloatFrames = 0
+                if (startRemainder != null && startRemFrames > 0) {
+                    timeStretch.processFloats(startRemainder, startRemFrames) { outFloats, outFrames ->
+                        writeChunkFloats(outFloats, outFrames)
+                    }
+                }
+
+                suspend fun runArmedBridge(armed: ArmedBridge): Boolean {
+                    val bridge = armed.bridge
+                    val preSpec = bridge.spec
+                    val live12k = orderedRing(ring12k, ringPos, ringFill)
+                    val liveLenMs = (live12k.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
+                    val liveOriginMs = (liveEndSourceMs - liveLenMs).roundToLong()
+                    val anchorMs = (liveEndSourceMs.roundToLong() - 420L).coerceAtLeast(liveOriginMs + 40L)
+                    val corr = DjDsp.correlateShiftMs(
+                        liveMono12k = live12k,
+                        liveOriginMs = liveOriginMs,
+                        refMono12k = armed.preRoll12k,
+                        refOriginMs = preSpec.preRollStartMs,
+                        anchorMs = anchorMs,
+                        windowMs = 360L,
+                        maxShiftMs = 350,
                     )
-                }
-            }
+                    val shiftMs = if (corr != null && corr.second >= 0.25) corr.first else 0.0
+                    val bridgeStartFrame = (((liveEndSourceMs + shiftMs - preSpec.preRollStartMs) * bridge.sampleRate) / 1000.0)
+                        .roundToInt().coerceIn(0, (bridge.totalFrames - SPLICE_FADE_FRAMES - 1).coerceAtLeast(0))
 
-            proc.inputStream.buffered().use { input ->
-                val buffer = ByteArray(CHUNK_BYTES)
-                while (currentCoroutineContext().isActive && currentProcess === proc && currentLine === line) {
-                    val count = input.readNBytes(buffer, 0, buffer.size)
-                    if (count == 0) break
-                    currentCoroutineContext().ensureActive()
-                    if (currentProcess !== proc || currentLine !== line) return
-                    val aligned = count - (count % PCM_FORMAT.frameSize)
-                    if (aligned <= 0) continue
-                    timeStretch.process(buffer, aligned) { outBytes, outLen ->
-                        writeChunk(outBytes, outLen)
+                    // Parar decodificación viva de A y pasar a emitir el puente pre-renderizado.
+                    isPlayingBridge = true
+                    runCatching { proc.destroyForcibly() }
+                    currentProcess = null
+                    val crossFrames = min(SPLICE_FADE_FRAMES, min(tailFill / 4, bridge.totalFrames - bridgeStartFrame))
+                    val bridgeStartOut = bridge.stereoPcm
+                    var bFrame = bridgeStartFrame
+                    if (crossFrames > 0) {
+                        val tailOrdered = orderedTail(tailBuf, tailPos, tailFill)
+                        val tailOffsetFrames = (tailOrdered.size / 4) - crossFrames
+                        val scaleNow = armed.volumeScale()
+                        val splicePcm = ByteArray(crossFrames * 4)
+                        for (f in 0 until crossFrames) {
+                            val bi = (tailOffsetFrames + f) * 4
+                            val tL = ((tailOrdered[bi + 1].toInt() shl 8) or (tailOrdered[bi].toInt() and 0xFF)).toShort().toFloat() / 32767f
+                            val tR = ((tailOrdered[bi + 3].toInt() shl 8) or (tailOrdered[bi + 2].toInt() and 0xFF)).toShort().toFloat() / 32767f
+                            val brIdx = (bFrame + f) * 2
+                            val bL = bridgeStartOut[brIdx] * scaleNow
+                            val bR = bridgeStartOut[brIdx + 1] * scaleNow
+                            val q = (f + 1).toFloat() / crossFrames.toFloat()
+                            writeSamplePair(splicePcm, f * 4, tL * (1f - q) + bL * q, tR * (1f - q) + bR * q, bridgeDither)
+                        }
+                        AudioTap.write(line, splicePcm, splicePcm.size)
+                        line.write(splicePcm, 0, splicePcm.size)
+                        emittedFrames += crossFrames
+                        bFrame += crossFrames
+                    }
+
+                    var switchFired = false
+                    val switchFrame = ((bridge.audibleSwitchMs * bridge.sampleRate) / 1000.0).roundToInt()
+                    data class PrefetchedHandoff(
+                        val proc: Process,
+                        val floats: FloatArray,
+                        val frames: Int,
+                        val bShiftMs: Double,
+                    )
+                    var prefetchJob: kotlinx.coroutines.Deferred<PrefetchedHandoff?>? = null
+                    val handoffCrossFrames = SPLICE_FADE_FRAMES
+                    val stopBridgeAt = (bridge.totalFrames - handoffCrossFrames).coerceAtLeast(bFrame)
+                    // Lanza el prefetch de B (spawn FFmpeg + 1 s PCM + correlación 12 kHz) en paralelo ~1,8 s antes
+                    // del relevo para no bloquear jamás el bucle vivo de `SourceDataLine` (128 ms de búfer).
+                    val handoffSpawnAtFrame = (stopBridgeAt - (bridge.sampleRate * 1.8).roundToInt()).coerceAtLeast(bFrame)
+                    val outChunk = ByteArray(CHUNK_BYTES)
+
+                    try {
+                        while (currentCoroutineContext().isActive && currentLine === line && bFrame < stopBridgeAt) {
+                            if (!switchFired && bFrame >= switchFrame) {
+                                switchFired = true
+                                armed.onAudibleSwitch()
+                            }
+                            if (prefetchJob == null && bFrame >= handoffSpawnAtFrame && armed.nextFile.isFile) {
+                                val bSeekMs = (bridge.handoffBTrackMs - 300L).coerceAtLeast(0L)
+                                preSpawnOffsetMs = bSeekMs
+                                prefetchJob = scope.async(Dispatchers.IO) {
+                                    val startedProc = runCatching {
+                                        ProcessBuilder(ffmpegPcmCommand(DesktopTools.require("ffmpeg"), armed.nextFile, bSeekMs))
+                                            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                                    }.getOrNull() ?: return@async null
+                                    try {
+                                        val bFloats = preReadFloats(startedProc.inputStream, targetFrames = 48_000)
+                                        val framesRead = bFloats.size / 2
+                                        var bShift = 0.0
+                                        if (framesRead > handoffCrossFrames + 480) {
+                                            val mono12 = FloatArray(framesRead / 4)
+                                            for (k in mono12.indices) {
+                                                var sum = 0f
+                                                val baseF = k * 4
+                                                for (j in 0 until 4) {
+                                                    val fi = (baseF + j) * 2
+                                                    sum += (bFloats[fi] + bFloats[fi + 1]) * 0.5f
+                                                }
+                                                mono12[k] = sum * 0.25f
+                                            }
+                                            val corrAnchorMs = (bridge.endBTrackMs - 450L)
+                                                .coerceAtLeast(max(bSeekMs + 40L, armed.syncRefBOriginMs + 40L))
+                                            val bCorr = DjDsp.correlateShiftMs(
+                                                liveMono12k = mono12,
+                                                liveOriginMs = bSeekMs,
+                                                refMono12k = armed.syncRefB12k,
+                                                refOriginMs = armed.syncRefBOriginMs,
+                                                anchorMs = corrAnchorMs,
+                                                windowMs = 340L,
+                                                maxShiftMs = 260,
+                                            )
+                                            if (bCorr != null && bCorr.second >= 0.25) bShift = bCorr.first
+                                        }
+                                        PrefetchedHandoff(startedProc, bFloats, framesRead, bShift)
+                                    } catch (t: Throwable) {
+                                        runCatching { startedProc.destroyForcibly() }
+                                        if (t is CancellationException) throw t
+                                        null
+                                    }
+                                }
+                            }
+
+                            val chunkFrames = min(CHUNK_BYTES / 4, stopBridgeAt - bFrame)
+                            val scaleNow = armed.volumeScale()
+                            for (f in 0 until chunkFrames) {
+                                val brIdx = (bFrame + f) * 2
+                                writeSamplePair(
+                                    outChunk,
+                                    f * 4,
+                                    bridgeStartOut[brIdx] * scaleNow,
+                                    bridgeStartOut[brIdx + 1] * scaleNow,
+                                    bridgeDither,
+                                )
+                            }
+                            val outBytesLen = chunkFrames * 4
+                            AudioTap.write(line, outChunk, outBytesLen)
+                            line.write(outChunk, 0, outBytesLen)
+                            emittedFrames += chunkFrames
+                            bFrame += chunkFrames
+                            if (!lineStarted) {
+                                line.start(); lineStarted = true
+                            }
+                            val bridgePosMs = if (bFrame < switchFrame) {
+                                val approxA = preSpec.preRollStartMs + (bFrame * 1000L / bridge.sampleRate)
+                                approxA.coerceAtMost(activeDurationMs)
+                            } else {
+                                val tailFramesLeft = (bridge.totalFrames - bFrame).coerceAtLeast(0)
+                                (bridge.endBTrackMs - (tailFramesLeft * 1000L / bridge.sampleRate)).coerceAtLeast(0L)
+                            }
+                            livePositionMs = bridgePosMs
+                            val nowBridgeNs = System.nanoTime()
+                            if (_state.value.buffering || nowBridgeNs - lastStateEmitNanos >= STATE_EMIT_INTERVAL_NS) {
+                                lastStateEmitNanos = nowBridgeNs
+                                _state.value = _state.value.copy(buffering = false, positionMs = bridgePosMs)
+                            }
+                        }
+                    } catch (c: CancellationException) {
+                        prefetchJob?.cancel()
+                        runCatching { if (prefetchJob?.isCompleted == true) prefetchJob?.getCompleted()?.proc?.destroyForcibly() }
+                        throw c
+                    }
+
+                    if (!switchFired) armed.onAudibleSwitch()
+                    val prefetched = runCatching { prefetchJob?.await() }.getOrNull()
+                    val bFloats = prefetched?.floats
+                    val bProc = prefetched?.proc
+                    val nextPrefetchFrames = prefetched?.frames ?: 0
+                    if (bProc != null && bFloats != null && nextPrefetchFrames > handoffCrossFrames + 480 && currentLine === line) {
+                        val bGainNow = armed.nextGainLinear()
+                        val bShiftMs = prefetched.bShiftMs
+                        val targetBFrame = (((bridge.endBTrackMs - handoffCrossFrames * 1000.0 / bridge.sampleRate - bShiftMs - preSpawnOffsetMs) * 48_000.0) / 1000.0)
+                            .roundToInt().coerceIn(0, (nextPrefetchFrames - handoffCrossFrames - 1).coerceAtLeast(0))
+
+                        val spliceEnd = ByteArray(handoffCrossFrames * 4)
+                        val volScale = armed.volumeScale()
+                        for (f in 0 until handoffCrossFrames) {
+                            val brIdx = min(bridge.totalFrames - 1, bFrame + f) * 2
+                            val brL = bridgeStartOut[brIdx] * volScale
+                            val brR = bridgeStartOut[brIdx + 1] * volScale
+                            val fi = (targetBFrame + f) * 2
+                            val rawL = bFloats[fi] * bGainNow
+                            val rawR = bFloats[fi + 1] * bGainNow
+                            val q = (f + 1).toFloat() / handoffCrossFrames.toFloat()
+                            writeSamplePair(spliceEnd, f * 4, brL * (1f - q) + rawL * q, brR * (1f - q) + rawR * q, bridgeDither)
+                        }
+                        AudioTap.write(line, spliceEnd, spliceEnd.size)
+                        line.write(spliceEnd, 0, spliceEnd.size)
+                        emittedFrames += handoffCrossFrames
+
+                        // Guarda el remanente Float32 sin cuantizar para continuar el bucle WSOLA/EQ en doble precisión.
+                        val remFrameStart = targetBFrame + handoffCrossFrames
+                        val remFrames = nextPrefetchFrames - remFrameStart
+                        val remFloats = bFloats.copyOfRange(remFrameStart * 2, nextPrefetchFrames * 2)
+
+                        lineTrackOriginFrames += emittedFrames
+                        clockFrames = -1L
+                        clockNanos = 0L
+                        activeFile = armed.nextFile
+                        activeTrackId = armed.incomingTrackId
+                        activeDurationMs = armed.nextDurationMs
+                        gainLinear = bGainNow
+                        curFile = armed.nextFile
+                        val resumedAtMs = preSpawnOffsetMs + (remFrameStart * 1000L / 48_000L)
+                        curOffsetMs = resumedAtMs
+                        startOffsetMs = resumedAtMs
+                        bandFilter.reset()
+                        cues = emptyList()
+                        mixBands = MixBands.NEUTRAL
+                        timeStretch.reset(targetTempo)
+                        preProcess = bProc
+                        preFloats = remFloats
+                        preFloatFrames = remFrames
+                        armedBridge = null
+                        isPlayingBridge = false
+                        analyzeBeat(armed.nextFile, armed.incomingTrackId)
+                        armed.onBridgeComplete()
+                        return true
+                    } else {
+                        // Sin bytes suficientes de B: emitimos las muestras finales restantes del puente y avisamos fin.
+                        val restFrames = (bridge.totalFrames - bFrame).coerceAtLeast(0)
+                        if (restFrames > 0) {
+                            val restOut = ByteArray(restFrames * 4)
+                            val volScale = armed.volumeScale()
+                            for (f in 0 until restFrames) {
+                                val brIdx = (bFrame + f) * 2
+                                writeSamplePair(restOut, f * 4, bridgeStartOut[brIdx] * volScale, bridgeStartOut[brIdx + 1] * volScale, bridgeDither)
+                            }
+                            AudioTap.write(line, restOut, restOut.size)
+                            line.write(restOut, 0, restOut.size)
+                        }
+                        runCatching { bProc?.destroyForcibly() }
+                        armedBridge = null
+                        isPlayingBridge = false
+                        armed.onBridgeComplete()
+                        return false
                     }
                 }
-            }
 
-            currentCoroutineContext().ensureActive()
-            if (currentProcess !== proc || currentLine !== line) return
-            timeStretch.flush { outBytes, outLen -> writeChunk(outBytes, outLen) }
-            if (!lineStarted && decoded) {
-                line.start()
-                lineStarted = true
-                _state.value = _state.value.copy(buffering = false)
+                proc.inputStream.buffered().use { input ->
+                    val f32Bytes = ByteArray(CHUNK_F32_BYTES)
+                    val f32Floats = FloatArray(CHUNK_FRAMES * 2)
+                    var carry = 0
+                    while (currentCoroutineContext().isActive && currentProcess === proc && currentLine === line) {
+                        val armed = armedBridge
+                        if (armed != null && armed.outgoingTrackId == activeTrackId &&
+                            liveEndSourceMs >= armed.bridge.spec.preRollStartMs + BRIDGE_SPLICE_MARGIN_MS
+                        ) {
+                            val ok = runCatching { runArmedBridge(armed) }.getOrElse { err ->
+                                Timber.w(err, "Fallo ejecutando puente pre-renderizado; sigue reproducción normal")
+                                isPlayingBridge = false
+                                armedBridge = null
+                                armed.onBridgeFailed()
+                                false
+                            }
+                            if (ok) {
+                                handedOffToBridge = true
+                                break
+                            }
+                            if (!currentCoroutineContext().isActive || currentLine !== line) return
+                            if (armedBridge == null && armed.onBridgeComplete != armed.onBridgeFailed) {
+                                // Si terminó puente sin stream continuado, salimos limpio.
+                                break
+                            }
+                        }
+
+                        val n = input.read(f32Bytes, carry, f32Bytes.size - carry)
+                        if (n < 0) break
+                        val avail = carry + n
+                        if (avail == 0) continue
+                        currentCoroutineContext().ensureActive()
+                        if (currentProcess !== proc || currentLine !== line) return
+                        val frames = avail / 8
+                        val usedBytes = frames * 8
+                        if (frames > 0) {
+                            var bi = 0
+                            var fi = 0
+                            repeat(frames * 2) {
+                                val bits = (f32Bytes[bi].toInt() and 0xFF) or
+                                    ((f32Bytes[bi + 1].toInt() and 0xFF) shl 8) or
+                                    ((f32Bytes[bi + 2].toInt() and 0xFF) shl 16) or
+                                    ((f32Bytes[bi + 3].toInt() and 0xFF) shl 24)
+                                val sample = Float.fromBits(bits)
+                                f32Floats[fi++] = if (sample.isFinite()) sample else 0f
+                                bi += 4
+                            }
+                            timeStretch.processFloats(f32Floats, frames) { outFloats, outFrames ->
+                                writeChunkFloats(outFloats, outFrames)
+                            }
+                        }
+                        val rem = avail - usedBytes
+                        if (rem > 0) System.arraycopy(f32Bytes, usedBytes, f32Bytes, 0, rem)
+                        carry = rem
+                    }
+                }
+
+                if (handedOffToBridge) continue@trackLoop
+                if (isPlayingBridge) break@trackLoop
+                currentCoroutineContext().ensureActive()
+                if (currentProcess !== proc || currentLine !== line) return
+                timeStretch.flushFloats { outFloats, outFrames -> writeChunkFloats(outFloats, outFrames) }
+                if (!lineStarted && decoded) {
+                    line.start()
+                    lineStarted = true
+                    _state.value = _state.value.copy(buffering = false)
+                }
+                if (lineStarted) line.drain()
+                check(proc.waitFor() == 0 && decoded) { "No se pudo decodificar el audio con FFmpeg" }
+                currentCoroutineContext().ensureActive()
+                if (currentProcess !== proc || currentLine !== line) return
+                _state.value = _state.value.copy(playing = false, buffering = false, positionMs = activeDurationMs)
+                onEnded()
+                break@trackLoop
             }
-            if (lineStarted) line.drain()
-            check(proc.waitFor() == 0 && decoded) { "No se pudo decodificar el audio con FFmpeg" }
-            currentCoroutineContext().ensureActive()
-            if (currentProcess !== proc || currentLine !== line) return
-            _state.value = _state.value.copy(playing = false, buffering = false, positionMs = activeDurationMs)
-            onEnded()
         } finally {
+            runCatching { Thread.currentThread().priority = prevPriority }
+            isPlayingBridge = false
+            armedBridge = null
+            runCatching { preProcess?.destroyForcibly() }
             if (currentProcess === process) currentProcess = null
             if (currentLine === line) currentLine = null
             AudioTap.detach(line)
@@ -619,24 +1059,65 @@ class DesktopAudioEngine(
         }
     }
 
-    private fun applyMicroFadeIn(buffer: ByteArray, byteCount: Int, remainingFrames: Int) {
+    private fun orderedRing(ring: FloatArray, pos: Int, fill: Int): FloatArray {
+        val out = FloatArray(fill)
+        if (fill == 0) return out
+        val start = if (fill < ring.size) 0 else pos
+        for (i in 0 until fill) out[i] = ring[(start + i) % ring.size]
+        return out
+    }
+
+    private fun orderedTail(tail: ByteArray, pos: Int, fill: Int): ByteArray {
+        val out = ByteArray(fill)
+        if (fill == 0) return out
+        val start = if (fill < tail.size) 0 else pos
+        for (i in 0 until fill) out[i] = tail[(start + i) % tail.size]
+        return out
+    }
+
+    private fun preReadFloats(input: java.io.InputStream, targetFrames: Int): FloatArray {
+        val alignedTargetBytes = targetFrames.coerceAtLeast(0) * 8
+        val outBytes = ByteArray(alignedTargetBytes)
+        var read = 0
+        while (read < alignedTargetBytes) {
+            val n = input.read(outBytes, read, alignedTargetBytes - read)
+            if (n <= 0) break
+            read += n
+        }
+        val frames = read / 8
+        val floats = FloatArray(frames * 2)
+        var bi = 0
+        for (i in floats.indices) {
+            val bits = (outBytes[bi].toInt() and 0xFF) or
+                ((outBytes[bi + 1].toInt() and 0xFF) shl 8) or
+                ((outBytes[bi + 2].toInt() and 0xFF) shl 16) or
+                ((outBytes[bi + 3].toInt() and 0xFF) shl 24)
+            val s = Float.fromBits(bits)
+            floats[i] = if (s.isFinite()) s else 0f
+            bi += 4
+        }
+        return floats
+    }
+
+    private fun writeSamplePair(buf: ByteArray, bi: Int, left: Float, right: Float, dither: io.github.iaguito22.oto.dj.TpdfDither) {
+        val sL = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(left, 0.98f, 0.9995f))
+        val sR = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(right, 0.98f, 0.9995f))
+        buf[bi] = sL.toByte()
+        buf[bi + 1] = (sL shr 8).toByte()
+        buf[bi + 2] = sR.toByte()
+        buf[bi + 3] = (sR shr 8).toByte()
+    }
+
+    private fun applyMicroFadeInFloats(floats: FloatArray, frameCount: Int, remainingFrames: Int) {
         val total = MICRO_FADE_IN_FRAMES
         val doneStart = total - remainingFrames
-        val frames = byteCount / 4
-        var i = 0
-        for (f in 0 until frames) {
+        for (f in 0 until frameCount) {
             val step = doneStart + f
             if (step >= total) break
             val scale = step.toFloat() / total.toFloat()
-            val l = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort().toFloat() * scale
-            val r = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort().toFloat() * scale
-            val sL = l.toInt().coerceIn(-32768, 32767)
-            val sR = r.toInt().coerceIn(-32768, 32767)
-            buffer[i] = sL.toByte()
-            buffer[i + 1] = (sL shr 8).toByte()
-            buffer[i + 2] = sR.toByte()
-            buffer[i + 3] = (sR shr 8).toByte()
-            i += 4
+            val fi = f * 2
+            floats[fi] *= scale
+            floats[fi + 1] *= scale
         }
     }
 
@@ -697,9 +1178,11 @@ class DesktopAudioEngine(
     }
 
     fun pause() {
+        clearArmedBridge()
         if (!_state.value.playing) return
-        pausedPositionMs = _state.value.positionMs
-        _state.value = _state.value.copy(playing = false)
+        pausedPositionMs = currentPositionMs()
+        livePositionMs = pausedPositionMs
+        _state.value = _state.value.copy(playing = false, positionMs = pausedPositionMs)
         killDecodeProcess()
     }
 
@@ -714,8 +1197,10 @@ class DesktopAudioEngine(
     }
 
     fun seekTo(ms: Long) {
+        clearArmedBridge()
         val clamped = if (activeDurationMs > 0L) ms.coerceIn(0L, activeDurationMs) else ms.coerceAtLeast(0L)
         pausedPositionMs = clamped
+        livePositionMs = clamped
         _state.value = _state.value.copy(positionMs = clamped)
         val f = activeFile ?: return
         if (_state.value.playing && f.exists() && f.length() > 0L) {
@@ -732,6 +1217,10 @@ class DesktopAudioEngine(
     }
 
     private fun stopInternal() {
+        clearArmedBridge()
+        isPlayingBridge = false
+        livePositionMs = 0L
+        liveBeatActive = false
         cues = emptyList()
         mixBands = MixBands.NEUTRAL
         bandFilter.reset()
@@ -762,9 +1251,17 @@ class DesktopAudioEngine(
         private const val MIN_PLAYABLE_BYTES = 64 * 1024L
         private const val LINE_BUFFER_BYTES = 24576 // 128 ms a 48 kHz estéreo 16-bit
         private const val CHUNK_BYTES = 2048 // 10,67 ms (512 frames) por bloque
+        private const val CHUNK_FRAMES = CHUNK_BYTES / 4
+        private const val CHUNK_F32_BYTES = CHUNK_FRAMES * 8
         private const val PREFILL_BYTES = 12288 // ~64 ms precargados antes de arrancar la línea (evita underruns al abrir mezcla)
         private const val MICRO_FADE_IN_FRAMES = 192 // 4 ms de entrada suave al arrancar/buscar
+        private const val SYNC_RING_12K_LEN = 36_000 // ~3 s a 12 kHz para alinear el empalme de puente
+        private const val SPLICE_FADE_FRAMES = 480 // 10 ms de micro-fundido en el empalme con el puente
+        private const val SPLICE_FADE_BYTES = SPLICE_FADE_FRAMES * 4
+        private const val BRIDGE_SPLICE_MARGIN_MS = 600.0
         /** Trozos de 10,7 ms que mira [beat]: ~32 ms, algo más que lo que tarda la carátula entre lecturas. */
         private const val BEAT_WINDOW = 3
+        /** Intervalo mínimo entre emisiones de `positionMs` al StateFlow de UI (~5,5 Hz en lugar de 94 Hz). */
+        private const val STATE_EMIT_INTERVAL_NS = 180_000_000L
     }
 }

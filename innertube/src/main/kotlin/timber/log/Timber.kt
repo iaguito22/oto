@@ -48,8 +48,24 @@ object Timber {
         }
     }
 
+    private val NO_OP: Tree = object : Tree() {
+        override fun d(message: String, vararg args: Any?) {}
+        override fun d(t: Throwable?, message: String, vararg args: Any?) {}
+        override fun i(message: String, vararg args: Any?) {}
+        override fun i(t: Throwable?, message: String, vararg args: Any?) {}
+        override fun w(message: String, vararg args: Any?) {}
+        override fun w(t: Throwable?, message: String, vararg args: Any?) {}
+        override fun w(t: Throwable?) {}
+        override fun e(message: String, vararg args: Any?) {}
+        override fun e(t: Throwable?, message: String, vararg args: Any?) {}
+        override fun e(t: Throwable?) {}
+    }
+
     @Volatile
-    var delegate: Tree = object : Tree() {}
+    var delegate: Tree = NO_OP
+
+    val isPlanted: Boolean
+        get() = delegate !== NO_OP
 
     private val pendingTag = ThreadLocal<String?>()
 
@@ -60,8 +76,9 @@ object Timber {
     }
 
     fun tag(tag: String): Tree {
-        pendingTag.set(tag)
-        return delegate
+        val current = delegate
+        if (current !== NO_OP) pendingTag.set(tag)
+        return current
     }
 
     fun d(message: String, vararg args: Any?) = delegate.d(message, *args)

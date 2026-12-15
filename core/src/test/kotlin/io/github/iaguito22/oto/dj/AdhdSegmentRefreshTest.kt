@@ -22,13 +22,13 @@ class AdhdSegmentRefreshTest {
         assertTrue(queued.fromAudio)
         assertFalse(queued.fromLyrics)
         assertEquals(60_000L, queued.audioCoverageMs)
-        assertEquals(3_500L, queued.startMs)
+        assertEquals(3_000L, queued.startMs)
         assertFalse(queued.hasBetterAudio(partial))
         assertTrue(queued.hasBetterAudio(whole))
 
         val refreshed = AdhdPlanner.segment(duration, audio = whole)!!
         assertEquals(duration, refreshed.audioCoverageMs)
-        assertEquals(79_500L, refreshed.startMs)
+        assertEquals(79_000L, refreshed.startMs)
         assertFalse(refreshed.hasBetterAudio(partial))
         assertFalse(refreshed.hasBetterAudio(whole))
     }

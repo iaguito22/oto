@@ -106,6 +106,12 @@ internal fun RemoteActions(link: LocalLink, queueInitiallyExpanded: Boolean = fa
         val upcoming = remember(queue, current, remote.optBoolean("loop")) { remoteUpcoming(total, current, remote.optBoolean("loop")) }
         val count = upcoming.size
         RemoteDisclosure("Cola", if(count==1) "1 canción" else "$count canciones", expanded, { expanded = !expanded })
+        if (expanded && hasSong && remote.has("wholeTracks") && remote.optString("sourceKind") !in listOf("", "DJ", "Radio")) {
+            val whole = remote.optBoolean("wholeTracks")
+            TextButton(enabled = !pending, onClick = { send("wholeTracks") { it.put("value", !whole) } }) {
+                Text(if (whole) "Temas completos" else "Mezclas", color = accent)
+            }
+        }
         AnimatedVisibility(expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (count == 0) Text("La próxima canción aparecerá aquí.", style = MaterialTheme.typography.bodySmall)
@@ -168,33 +174,55 @@ private fun RemotePlay(playing: Boolean, enabled: Boolean, onClick: () -> Unit) 
 internal fun RemoteDisclosure(title: String, subtitle: String, expanded: Boolean, onClick: () -> Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if(hovered)1.06f else 1f,tween(150),label="disclosureHover")
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(vertical = 10.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall.copy(fontSize=MaterialTheme.typography.titleSmall.fontSize*scale))
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .4f))
-        Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.padding(start = 10.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .4f))
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(180), label = "desplegar")
+    val ink = MaterialTheme.colorScheme.onSurface
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = if (hovered) .055f else 0f)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).heightIn(min = 48.dp).padding(vertical = 8.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(subtitle, Modifier.weight(1.5f), textAlign = androidx.compose.ui.text.style.TextAlign.End, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f))
+        Icon(Icons.Rounded.ExpandMore, null,
+            Modifier.padding(start = 10.dp).size(18.dp).graphicsLayer { rotationZ = angle }, tint = ink.copy(alpha = .68f))
     }
 }
 
 @Composable
-internal fun DeviceIdentity(name: String, subtitle: String, connected: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .1f), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Devices, null, Modifier.size(27.dp), tint = MaterialTheme.colorScheme.primary) }
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (connected) MaterialTheme.colorScheme.primary.copy(alpha = .8f) else MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+internal fun DeviceIdentity(name: String, subtitle: String, connected: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(Brush.linearGradient(listOf(colors.primary.copy(alpha = .16f), colors.primary.copy(alpha = .035f))))
+            .border(1.dp, colors.primary.copy(alpha = .14f), shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(46.dp).background(colors.primary.copy(alpha = .14f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp), tint = colors.primary)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = io.github.iaguito22.oto.desktop.ui.OtoType.section)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val ink = if (connected) colors.primary else colors.onSurface.copy(alpha = .68f)
+                    Box(Modifier.size(7.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ink)
+                }
+            }
         }
+        content()
     }
 }
 
 @Composable
-internal fun ContinueListening(song: String?, where: String, action: String, sending: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun ContinueListening(song: String?, artwork: String?, where: String, action: String, sending: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Continuar escuchando", style = MaterialTheme.typography.titleSmall)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .08f)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(song ?: "No suena nada", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(where, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (song != null) RemoteArtwork(artwork, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(song ?: "No suena nada", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(where, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f))
+                }
             }
             Button(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Icon(if (sending) Icons.Rounded.NorthEast else Icons.Rounded.SouthWest, null, Modifier.size(18.dp))

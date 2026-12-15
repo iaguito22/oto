@@ -26,28 +26,42 @@ class DropCutTest {
     @Test
     fun theOutgoingSongGoesSilentExactlyAtTheCutAndLeavesItsTail() {
         val s = DesktopTransitionPlanner.dropCutScript(spec())
-        val before = BandsCue.at(s.outgoing, 59_999L)!!.first
+        // 11/12 («feo y brusco»): A baja en su último pulso (375 ms a 120 bpm), no se corta en seco.
+        val before = BandsCue.at(s.outgoing, 59_500L)!!.first
         val after = BandsCue.at(s.outgoing, 60_000L)!!.first
         assertEquals(1f, before.overall, 0f)
+        assertTrue("a mitad de la bajada: ${BandsCue.at(s.outgoing, 59_812L)!!.first.overall}", BandsCue.at(s.outgoing, 59_812L)!!.first.overall in 0.3f..0.7f)
         assertEquals("el drop no suena", 0f, after.overall, 0f)
         assertTrue("queda el eco", after.echoWet >= 0.5f)
         assertTrue("y la reverb", after.reverbWet > 0.1f)
         // Antes del corte ya se llenan el eco y la reverb (sin oírse) para que repitan lo último de la subida.
         assertTrue(before.echoWet > 0f && before.echoWet < 0.01f)
-        // Al acabar el silencio la cola ya casi no suena (respiro antes de B) y luego nada.
+        // La cola no se ahoga a −36 dB: al entrar B sigue sonando bajita y se apaga en 250 ms (antes, respiro y silencio).
         val end = BandsCue.at(s.outgoing, 62_000L)!!.first
-        assertTrue("cola al entrar B: ${end.echoWet}", end.echoWet < 0.05f && end.reverbWet < 0.05f)
-        assertEquals(0f, BandsCue.at(s.outgoing, 62_400L)!!.first.echoWet, 0f)
+        assertTrue("cola al entrar B: ${end.echoWet}", end.echoWet in 0.2f..0.3f && end.reverbWet < 0.1f)
+        assertEquals(0f, BandsCue.at(s.outgoing, 62_300L)!!.first.echoWet, 0f)
+    }
+
+    @Test
+    fun theOutgoingSongKeepsItsLastWordWhenThePlanShortensTheFade() {
+        // Votos del 11/12 («cortan el romance»): si la última palabra de A acaba tarde, el plan acorta la bajada
+        // (`exitFadeMs`) y el PC la respeta: A sigue entera hasta 180 ms antes del corte.
+        val s = DesktopTransitionPlanner.dropCutScript(spec().copy(exitFadeMs = 180L))
+        assertEquals("aún suena entera", 1f, BandsCue.at(s.outgoing, 59_810L)!!.first.overall, 0f)
+        assertTrue("a mitad de la bajada: ${BandsCue.at(s.outgoing, 59_910L)!!.first.overall}", BandsCue.at(s.outgoing, 59_910L)!!.first.overall in 0.3f..0.7f)
+        assertEquals("el drop no suena", 0f, BandsCue.at(s.outgoing, 60_000L)!!.first.overall, 0f)
     }
 
     @Test
     fun theIncomingSongIsSilentUntilItsRiserAndEntersWholeAtItsEntry() {
         val s = DesktopTransitionPlanner.dropCutScript(spec())
         assertEquals(0f, BandsCue.at(s.incoming, s.bStartMs)!!.first.overall, 0f)
-        assertEquals(0f, BandsCue.at(s.incoming, 29_000L)!!.first.overall, 0f)
+        assertEquals(0f, BandsCue.at(s.incoming, 28_700L)!!.first.overall, 0f)
         val riser = BandsCue.at(s.incoming, 29_800L)!!.first
-        assertTrue("riser bajo y sin agudos: $riser", riser.overall in 0.05f..0.6f && riser.high < 1f)
-        assertEquals(MixBands.NEUTRAL, BandsCue.at(s.incoming, 30_000L)!!.first)
+        assertTrue("riser bajo y sin agudos: $riser", riser.overall in 0.05f..0.75f && riser.high < 1f)
+        // En su «1» entra a ~−2 dB y acaba de subir en 350 ms.
+        assertEquals(0.8f, BandsCue.at(s.incoming, 30_000L)!!.first.overall, 0f)
+        assertEquals(MixBands.NEUTRAL, BandsCue.at(s.incoming, 30_350L)!!.first)
         // B arranca antes de su riser, y a tiempo: si tarda 200 ms en sonar, llega a su entrada al acabar el silencio.
         assertTrue(s.bStartMs < 30_000L - 300L)
         val resumeAt = s.resumeBAtMs(200L)
@@ -58,7 +72,8 @@ class DropCutTest {
     fun anEntryAtTheVeryStartOfTheSongHasNoRiser() {
         val s = DesktopTransitionPlanner.dropCutScript(spec(entry = 100L))
         assertEquals(0L, s.bStartMs)
-        assertEquals(MixBands.NEUTRAL, BandsCue.at(s.incoming, 100L)!!.first)
+        assertEquals(0.55f, BandsCue.at(s.incoming, 100L)!!.first.overall, 0f)
+        assertEquals(MixBands.NEUTRAL, BandsCue.at(s.incoming, 450L)!!.first)
     }
 
     @Test
@@ -105,9 +120,9 @@ class DropCutTest {
         filter.processPcm16(b, cutByte, fill, 1f)
         filter.processPcm16(b, b.size, tail, 1f, startByte = cutByte)
         assertTrue("antes del corte suena", peak(b, 0, cutByte) > 8_000)
-        // Pasado el suavizado (5 ms) solo queda la cola: suena (eco a 300 ms) pero menos que el seco.
+        // Pasado el suavizado (5 ms) solo queda la cola: suena (eco a 300 ms) pero menos que el seco (12 000).
         val echoZone = peak(b, cutByte + sr / 1000 * 4 * 300, cutByte + sr / 1000 * 4 * 400)
-        assertTrue("eco tras el corte: $echoZone", echoZone in 1_000..11_000)
+        assertTrue("eco tras el corte: $echoZone", echoZone in 1_000..11_800)
         // Y se apaga: dos segundos después, mucho menos.
         val later = tone(2_000).also { filter.processPcm16(it, it.size, tail, 1f) }
         assertTrue("la cola se apaga: ${peak(later, later.size - sr / 5 * 4, later.size)} < $echoZone",

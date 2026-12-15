@@ -40,13 +40,13 @@ internal fun Modifier.cascadeIn(): Modifier {
             else (cascade.next++.coerceAtMost(MAX_STEPS) * STEP_MS - elapsed).coerceAtLeast(0L)
         }
     }
-    val progress = remember { Animatable(if (delayMs < 0) 1f else 0f) }
+    if (delayMs < 0L) return this
+    val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        if (progress.value < 1f) {
-            if (delayMs > 0) delay(delayMs)
-            progress.animateTo(1f, Motion.slide())
-        }
+        if (delayMs > 0) delay(delayMs)
+        progress.animateTo(1f, Motion.slide())
     }
+    if (progress.value >= 1f && !progress.isRunning) return this
     return graphicsLayer {
         val p = progress.value
         alpha = p.coerceIn(0f, 1f)

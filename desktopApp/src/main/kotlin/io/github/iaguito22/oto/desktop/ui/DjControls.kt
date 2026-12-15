@@ -92,8 +92,8 @@ internal fun DjTandaPill(
 }
 
 /**
- * Botón compacto para iniciar o alternar el modo DJ rápido (ADHD).
- * Con el modo rápido activo, clic derecho o pulsación larga abre opciones para oír la canción actual entera
+ * Botón compacto para iniciar o alternar el modo DJ ADHD.
+ * Con el modo activo, clic derecho o pulsación larga abre opciones para oír la canción actual entera
  * sin añadir más botones en la pantalla del reproductor.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
@@ -103,7 +103,7 @@ internal fun DjAdhdTogglePill(
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    label: String = "DJ rápido",
+    label: String = "DJ ADHD",
     fullOnce: Boolean = false,
     onPlayFullOnce: (() -> Unit)? = null,
 ) {

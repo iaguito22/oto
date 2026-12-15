@@ -44,14 +44,16 @@ const val SKIP_MS = 30_000L
  */
 class Plays(private val file: File) {
     private var cache: MutableList<Play>? = null
+    @Volatile private var snapshot: List<Play>? = null
 
     @Synchronized
-    fun all(): List<Play> = load().toList()
+    fun all(): List<Play> = snapshot ?: load().toList().also { snapshot = it }
 
     @Synchronized
     fun add(p: Play) {
         val list = load()
         list += p
+        snapshot = null
         if (list.size > MAX + MAX / 4) {
             list.subList(0, list.size - MAX).clear()
             file.writeText(list.joinToString("") { encode(it) + "\n" })

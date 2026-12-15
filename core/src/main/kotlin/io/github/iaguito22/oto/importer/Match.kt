@@ -122,7 +122,7 @@ object Matcher {
     }
 
     private val NORMS = ConcurrentHashMap<String, String>()
-    private const val CACHE_MAX = 40_000
+    private const val CACHE_MAX = 10_000
 
     private fun words(s: String): Set<String> = norm(s).split(' ').filter { it.isNotEmpty() && !(it.length == 4 && it.all(Char::isDigit)) }.toSet()
 
@@ -131,13 +131,47 @@ object Matcher {
 
     /** Para lo que no se parte en palabras (japonés, coreano) o se escribe junto/separado distinto. */
     private fun bigrams(x: String, y: String): Float {
-        fun g(s: String) = s.replace(" ", "").windowed(2).toList()
-        val a = g(x)
-        val b = g(y).toMutableList()
+        // Cuenta bigramas empaquetados en Int (sin espacios, sin windowed(2) ni listas mutables O(N²)).
+        fun pack(s: String): IntArray {
+            var count = 0
+            var prev = -1
+            for (i in 0 until s.length) {
+                val c = s[i]
+                if (c == ' ') continue
+                if (prev >= 0) count++
+                prev = c.code
+            }
+            if (count == 0) return IntArray(0)
+            val out = IntArray(count)
+            var idx = 0
+            prev = -1
+            for (i in 0 until s.length) {
+                val c = s[i]
+                if (c == ' ') continue
+                val code = c.code
+                if (prev >= 0) out[idx++] = (prev shl 16) or code
+                prev = code
+            }
+            return out
+        }
+        val a = pack(x)
+        val b = pack(y)
         if (a.isEmpty() || b.isEmpty()) return if (x.isNotEmpty() && x == y) 1f else 0f
+        a.sort()
+        b.sort()
+        var i = 0
+        var j = 0
         var hit = 0
-        for (p in a) if (b.remove(p)) hit++
-        return 2f * hit / (a.size + g(y).size)
+        while (i < a.size && j < b.size) {
+            val av = a[i]
+            val bv = b[j]
+            when {
+                av == bv -> { hit++; i++; j++ }
+                av < bv -> i++
+                else -> j++
+            }
+        }
+        return 2f * hit / (a.size + b.size)
     }
 
     // Compiladas una vez: norm() corre por cada canción de tus listas, y en Android cada Regex nueva reserva memoria

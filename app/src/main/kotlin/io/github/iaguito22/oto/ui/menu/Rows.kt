@@ -29,6 +29,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -69,6 +72,11 @@ fun SongItem.subtitle() = buildString {
     duration?.let { append(" · %d:%02d".format(it / 60, it % 60)) }
 }
 
+private val RowShapeSm = RoundedCornerShape(Radius.sm)
+private val RowShapeMd = RoundedCornerShape(Radius.md)
+private val RowShapeLg = RoundedCornerShape(Radius.lg)
+private val PillTextStyle = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.08f)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
@@ -89,7 +97,7 @@ fun SongRow(
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.lg))
+            .clip(RowShapeLg)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = c.text),
@@ -133,14 +141,20 @@ val LocalPlaying = compositionLocalOf { false }
 @Composable
 fun NowBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
     val bars = remember { List(3) { Animatable(0.3f) } }
-    LaunchedEffect(playing) {
-        bars.forEachIndexed { i, bar ->
-            launch {
-                if (!playing) { bar.animateTo(0.3f, tween(260, easing = Motion.Standard)); return@launch }
-                delay(i * 70L)
-                while (true) {
-                    // Entre un 25 % y el alto entero, cada vez distinto, como un vúmetro.
-                    bar.animateTo(0.25f + Random.nextFloat() * 0.75f, tween(170 + Random.nextInt(170), easing = Motion.Standard))
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(playing, lifecycleOwner) {
+        if (!playing) {
+            bars.forEach { bar -> launch { bar.animateTo(0.3f, tween(260, easing = Motion.Standard)) } }
+            return@LaunchedEffect
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            bars.forEachIndexed { i, bar ->
+                launch {
+                    delay(i * 70L)
+                    while (true) {
+                        // Entre un 25 % y el alto entero, cada vez distinto, como un vúmetro.
+                        bar.animateTo(0.25f + Random.nextFloat() * 0.75f, tween(170 + Random.nextInt(170), easing = Motion.Standard))
+                    }
                 }
             }
         }
@@ -161,11 +175,18 @@ fun NowBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
 @Composable
 fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
     val c = Oto.colors
+    val frame = modifier.size(size).clip(if (radius >= size / 2) CircleShape else RoundedCornerShape(radius)).background(c.field)
+    if (url.isNullOrBlank()) {
+        Box(frame, contentAlignment = Alignment.Center) {
+            Icon(painterResource(io.github.iaguito22.oto.R.drawable.ic_queue_music), null, Modifier.size(size * .44f), tint = c.textFaint)
+        }
+        return
+    }
     RetryingImage(
-        model = url?.resize((size.value * 3).toInt()),
+        model = url.resize((size.value * 3).toInt()),
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = modifier.size(size).clip(if (radius >= size / 2) CircleShape else RoundedCornerShape(radius)).background(c.field),
+        modifier = frame,
     )
 }
 
@@ -174,11 +195,11 @@ fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
 fun Skeleton(rows: Int = 6, modifier: Modifier = Modifier) {
     val c = Oto.colors
     val t = rememberInfiniteTransition(label = "skeleton")
-    val a by t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
-    Column(modifier.graphicsLayer { alpha = a }, verticalArrangement = Arrangement.spacedBy(Space.md)) {
+    val a = t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
+    Column(modifier.graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(Space.md)) {
         repeat(rows) { i ->
             Row(Modifier.padding(horizontal = Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(Radius.sm)).background(c.field))
+                Box(Modifier.size(44.dp).clip(RowShapeSm).background(c.field))
                 Spacer(Modifier.width(Space.md))
                 Column {
                     Box(Modifier.height(12.dp).fillMaxWidth(0.55f + 0.08f * (i % 3)).clip(CircleShape).background(c.field))
@@ -198,8 +219,8 @@ fun Skeleton(rows: Int = 6, modifier: Modifier = Modifier) {
 fun ShelfSkeleton(shelves: Int, modifier: Modifier = Modifier) {
     val c = Oto.colors
     val t = rememberInfiniteTransition(label = "shelfSkeleton")
-    val a by t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
-    Column(modifier.graphicsLayer { alpha = a }) {
+    val a = t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
+    Column(modifier.graphicsLayer { alpha = a.value }) {
         repeat(shelves) {
             // Como SectionTitle: 16 arriba, 8 abajo y una línea de 23.
             Box(Modifier.padding(start = Space.lg, top = Space.lg + 4.dp, bottom = Space.sm + 4.dp).height(15.dp).fillMaxWidth(0.42f).clip(CircleShape).background(c.field))
@@ -207,7 +228,7 @@ fun ShelfSkeleton(shelves: Int, modifier: Modifier = Modifier) {
             Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 repeat(3) {
                     Column(Modifier.width(140.dp + Space.md).padding(Space.xs + 2.dp)) {
-                        Box(Modifier.size(140.dp).clip(RoundedCornerShape(Radius.md)).background(c.field))
+                        Box(Modifier.size(140.dp).clip(RowShapeMd).background(c.field))
                         Spacer(Modifier.height(Space.sm + 2.dp))
                         Box(Modifier.height(12.dp).fillMaxWidth(0.8f).clip(CircleShape).background(c.field))
                         Spacer(Modifier.height(6.dp))
@@ -226,7 +247,7 @@ fun ShelfSkeleton(shelves: Int, modifier: Modifier = Modifier) {
 @Composable
 fun DownloadMark(done: Int, total: Int, modifier: Modifier = Modifier, size: Dp = 24.dp) {
     val c = Oto.colors
-    val p by animateFloatAsState(if (total == 0) 1f else (done.toFloat() / total).coerceIn(0f, 1f), tween(Motion.SPATIAL, easing = Motion.Standard), label = "downloadMark")
+    val p = animateFloatAsState(if (total == 0) 1f else (done.toFloat() / total).coerceIn(0f, 1f), tween(Motion.SPATIAL, easing = Motion.Standard), label = "downloadMark")
     Box(modifier.size(size).clip(CircleShape).background(c.base.copy(alpha = 0.78f)), contentAlignment = Alignment.Center) {
         if (done >= total) Icon(painterResource(io.github.iaguito22.oto.R.drawable.ic_download_for_offline), "Descargada", Modifier.size(size - 4.dp), tint = c.accent)
         else Canvas(Modifier.size(size * 0.62f)) {
@@ -234,7 +255,7 @@ fun DownloadMark(done: Int, total: Int, modifier: Modifier = Modifier, size: Dp 
             val inset = Offset(w / 2, w / 2)
             val arc = Size(this.size.width - w, this.size.height - w)
             drawArc(c.text.copy(alpha = 0.18f), 0f, 360f, false, inset, arc, style = Stroke(w))
-            drawArc(c.accent, -90f, 360f * p, false, inset, arc, style = Stroke(w, cap = StrokeCap.Round))
+            drawArc(c.accent, -90f, 360f * p.value, false, inset, arc, style = Stroke(w, cap = StrokeCap.Round))
         }
     }
 }
@@ -274,6 +295,6 @@ fun Pill(text: String, onClick: () -> Unit, filled: Boolean = true, icon: Int? =
             Icon(painterResource(icon), null, Modifier.size(20.dp), tint = if (filled) c.onAccent else c.text)
             Spacer(Modifier.width(6.dp))
         }
-        Text(text, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.08f), color = if (filled) c.onAccent else c.text)
+        Text(text, style = PillTextStyle, color = if (filled) c.onAccent else c.text)
     }
 }

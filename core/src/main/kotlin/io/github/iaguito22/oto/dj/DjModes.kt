@@ -12,10 +12,11 @@ enum class DjMood(val label: String) {
     Descubrir("Descubrir"),
 }
 
-/** Modo de sesión del DJ: reproducción normal de canciones enteras o segmentos cortos (ADHD). */
+/** Modo de sesión del DJ: normal (temas enteros), ADHD (segmentos cortos al grano) o Club (sesión continua con mashups). */
 enum class DjMode(val label: String) {
     Normal("Normal"),
-    Adhd("DJ rápido"),
+    Adhd("DJ ADHD"),
+    Club("DJ Club"),
 }
 
 /** Reacciones en vivo del usuario mientras suena el DJ. */
@@ -187,34 +188,33 @@ data class AdhdSegment(
 }
 
 /**
- * Elige el trozo de cada canción en el DJ rápido (ADHD): entre ~70 y ~110 s, que suene a una canción corta con su
- * principio y su final.
+ * Elige el trozo de cada canción en DJ ADHD: partes icónicas, cantables y con alta energía vocal (~28–68 s, objetivo ~42 s),
+ * evitando intros/rellenos lentos y dejando margen flexible para aterrizar buenas transiciones sin cortar estribillos.
  *
- * - Entra en un límite de frase ([PhraseMap]) unos compases antes de una sección, con al menos la duración de la mezcla
- *   de margen: la canción ya está arriba cuando llega la voz. Mejor si esa sección lleva a un estribillo.
- * - Incluye un estribillo entero si la canción lo tiene a su alcance.
- * - Sale en el límite de frase justo después de acabar un bloque cantado (mejor tras un estribillo), y el fundido de
- *   salida no puede comerse la voz del bloque siguiente.
+ * - Entra en un límite de frase ([PhraseMap]) justo antes del estribillo icónico o de un pre-estribillo corto que
+ *   desemboca en él, con al menos la duración de la mezcla de margen para llegar arriba con la voz.
+ * - Prioriza densidad vocal cantable, presencia de estribillo, pegada de batería y volumen relativo (nunca valles aburridos).
+ * - Sale en el límite de frase justo después de cerrar el estribillo/bloque cantado, sin comerse la voz ni el siguiente estribillo.
  *
- * Sin letra, por el análisis (subida/drop y valles de energía) llevado a límites de frase; sin nada, a ojo.
+ * Sin letra usable, busca la ventana de mayor gancho vocal/energía/drop del análisis de audio; sin nada, a ojo.
  * [fixedStartMs]: la canción ya está sonando desde ahí (solo se elige el final). [minFadeStartMs]: el fundido de
  * salida no puede empezar antes (la que suena solo puede alargarse hacia delante).
  */
 object AdhdPlanner {
-    const val MIN_CLIP_MS = 70_000L
-    const val MAX_CLIP_MS = 110_000L
-    const val TARGET_CLIP_MS = 85_000L
-    const val DEFAULT_MIX_MS = 4_000L
+    const val MIN_CLIP_MS = 28_000L
+    const val MAX_CLIP_MS = 68_000L
+    const val TARGET_CLIP_MS = 42_000L
+    const val DEFAULT_MIX_MS = 6_000L
     /** La canción que suena solo puede mover su salida hasta aquí por delante de donde va (preparar la mezcla). */
     const val LIVE_EXIT_LEAD_MS = 20_000L
     /** Margen tras la última palabra antes de empezar a bajar, y antes de la primera al entrar. */
     private const val TAIL_GAP_MS = 250L
     /** Las canciones así de cortas suenan enteras. */
-    internal const val WHOLE_SONG_MS = 100_000L
+    internal const val WHOLE_SONG_MS = 68_000L
     internal const val FALLBACK_EXIT_WAIT_MS = 12_000L
     internal const val FALLBACK_END_MARGIN_MS = 2_000L
     internal const val FALLBACK_EXIT_TOLERANCE_MS = 150L
-    internal const val FALLBACK_MIN_CLIP_MS = 55_000L
+    internal const val FALLBACK_MIN_CLIP_MS = 24_000L
     /** Reserva antes del comienzo de una línea para acabar la bajada sobre la frase saliente. */
     internal const val PHRASE_CUT_LEAD_MS = 400L
     private const val FALLBACK_DUCK_MS = 400L
@@ -315,6 +315,10 @@ object AdhdPlanner {
         val measuredEnd = PhraseMap.measuredUntil(durationMs, audio)
         val firstSound = audio?.firstSoundMs?.coerceIn(0L, 8_000L) ?: 0L
         val hasChorus = sections.any { it.isChorus }
+        val structure = if (audio != null) SongStructure.analyze(audio, sections) else SongStructureMap.EMPTY
+        val measuredBars = audio?.bars?.filter { it.endMs <= measuredEnd && it.endMs > it.startMs }.orEmpty()
+        val trackAvgLufs = measuredBars.map { it.lufs }.average().takeIf { !it.isNaN() } ?: (audio?.integratedLufs ?: -14.0)
+        val trackAvgDrum = measuredBars.map { it.drumEnergy }.average().takeIf { !it.isNaN() } ?: 0.40
 
         val starts = ArrayList<StartOption>()
         if (fixedStart != null) {
@@ -365,45 +369,99 @@ object AdhdPlanner {
                 if (end - fadeStart < minOf(mix, 1_500L)) continue
                 val clip = end - start
                 if (clip < MIN_CLIP_MS) continue
-                if (clip > MAX_CLIP_MS) break
+                val effectiveMaxClip = if (fixedStart != null && minFadeStart > start) {
+                    maxOf(MAX_CLIP_MS, minFadeStart + mix - start + 56_000L)
+                } else MAX_CLIP_MS
+                if (clip > effectiveMaxClip) break
                 // El fundido no puede comerse un estribillo y casi nada de la voz del bloque siguiente.
                 val spill = ((end - nextStart).coerceAtLeast(0L)).toDouble() / (end - fadeStart).coerceAtLeast(1L)
                 if (SongSections.overlapsChorus(fadeStart, end, sections)) continue
                 if (spill > 0.5) continue
                 val window = sections.subList(opt.sectionIndex, j + 1)
+                val bodySpanMs = (fadeStart - start).coerceAtLeast(1L).toDouble()
+                val chorusSections = window.filter { it.isChorus }
+                val chorusSungMs = chorusSections.sumOf { (minOf(it.endMs, fadeStart) - maxOf(it.startMs, start)).coerceAtLeast(0L) }
+                val chorusShare = (chorusSungMs / bodySpanMs).coerceIn(0.0, 1.0)
+                val maxRepeat = chorusSections.maxOfOrNull { it.repeat } ?: 0.0
+                val totalSungMs = window.sumOf { (minOf(it.endMs, fadeStart) - maxOf(it.startMs, start)).coerceAtLeast(0L) }
+                val sungShare = (totalSungMs / bodySpanMs).coerceIn(0.0, 1.0)
+
+                // Mayor hueco sin canto dentro del cuerpo del clip (evitar partes lentas o instrumentales largas).
+                var maxDeadGapMs = (window.first().startMs - (start + mix)).coerceAtLeast(0L)
+                for (k in 0 until window.lastIndex) {
+                    val gap = (window[k + 1].startMs - window[k].endMs).coerceAtLeast(0L)
+                    if (gap > maxDeadGapMs) maxDeadGapMs = gap
+                }
+
                 var score = 0.0
                 when {
-                    window.any { it.isChorus } -> score += 3.0
-                    reachableChorus && fixedStart == null -> score -= 3.0 // podía tener estribillo y no lo tiene
-                    hasChorus -> score -= 0.8
+                    chorusSections.isNotEmpty() -> {
+                        score += 3.4 + 2.4 * chorusShare.coerceAtMost(0.85) + 0.8 * maxRepeat
+                    }
+                    reachableChorus && fixedStart == null -> score -= 3.5 // había estribillo alcanzable y lo dejó fuera
+                    hasChorus -> score -= 1.2
                 }
-                if (last.isChorus) score += 1.5 // sale justo después de un estribillo: el mejor momento
+                if (last.isChorus) score += 1.6 // sale justo al rematar el estribillo
                 val firstSec = sections[opt.sectionIndex]
                 val nextSec = sections.getOrNull(opt.sectionIndex + 1)
-                if (!firstSec.isChorus && nextSec?.isChorus == true) score += 1.0 // entra en lo que lleva al estribillo
-                val firstChorus = window.firstOrNull { it.isChorus }
-                if (firstChorus != null && firstChorus.startMs - start <= 40_000L) score += 0.6
-                if (firstSec.isChorus && opt.sectionIndex > 0 && !sections[opt.sectionIndex - 1].isChorus) score -= 0.3
-                if (opt.onPhrase) score += 0.7
-                if (exit != null) score += 0.7
+                val firstSecDur = (firstSec.endMs - firstSec.startMs).coerceAtLeast(0L)
+                val firstChorus = chorusSections.firstOrNull()
+                when {
+                    // Directo al estribillo icónico (con sus compases de entrada al pulso)
+                    firstSec.isChorus -> score += 1.35
+                    // Pre-estribillo / gancho corto que empuja directo al estribillo
+                    nextSec?.isChorus == true && firstSecDur <= 18_000L -> score += 1.45
+                    nextSec?.isChorus == true && firstSecDur <= 26_000L -> score += 0.65
+                }
+                if (firstChorus != null) {
+                    val waitForChorus = firstChorus.startMs - start
+                    if (waitForChorus <= 16_000L) score += 1.0
+                    else if (waitForChorus > 24_000L && fixedStart == null) score -= 1.4 // demasiada estrofa antes del estribillo
+                }
+                if (firstSec.startMs < 16_000L && !firstSec.isChorus && opt.sectionIndex == 0 && sections.size >= 4 && fixedStart == null) {
+                    score -= 1.1 // salta intros/estrofas iniciales tranquilas si hay bloque fuerte más adelante
+                }
+
+                // Densidad cantable y cero rellenos largos sin voz.
+                score += 2.0 * sungShare.coerceAtMost(0.90)
+                if (maxDeadGapMs > 9_000L) {
+                    score -= 0.24 * ((maxDeadGapMs - 9_000L) / 1000.0).coerceAtMost(12.0)
+                }
+
+                if (structure.sections.any { it.kind == StructuralKind.Buildup && start in (it.startMs - 2_000L)..(it.endMs - 2_000L) }) {
+                    score += 0.9
+                }
+                if (structure.buildupDrops.any { bd -> bd.dropStartMs in (start + 3_000L)..(start + 22_000L) && bd.dropStartMs + 8_000L <= fadeStart }) {
+                    score += 1.1
+                }
+                if (structure.sections.any { it.kind == StructuralKind.DropChorus && kotlin.math.abs(fadeStart - it.endMs) <= 4_500L }) {
+                    score += 0.7
+                }
+                if (opt.onPhrase) score += 2.0 else if (phrases.points.isNotEmpty() && fixedStart == null) score -= 4.5
+                if (exit != null) score += 1.2
                 score -= opt.penalty
                 score -= 3.0 * spill
-                // Antes mejor que tarde (sin porcentajes fijos): suele ser la primera vuelta de estrofa y estribillo.
-                score -= 1.2 * (start / durationMs.toDouble())
-                score -= kotlin.math.abs(clip - TARGET_CLIP_MS) / TARGET_CLIP_MS.toDouble()
-                // Un hueco de voz amplio al entrar y al salir: transiciones más limpias.
+                // Desempate ligero hacia la primera vuelta si dos estribillos son iguales, sin impedir que gane el más potente.
+                score -= 0.28 * (start / durationMs.toDouble())
+                // Duración flexible alrededor del objetivo para aterrizar buenas transiciones sin rellenos.
+                score -= 0.75 * kotlin.math.abs(clip - TARGET_CLIP_MS) / TARGET_CLIP_MS.toDouble()
+                // Un hueco de voz limpio al entrar y salir facilita transiciones sin pisotones.
                 val prevEnd = sections.getOrNull(opt.sectionIndex - 1)?.endMs ?: 0L
-                if (fixedStart == null) score += 0.15 * ((firstSec.startMs - prevEnd) / 1000.0).coerceAtMost(4.0)
-                score += 0.15 * ((nextStart - last.endMs) / 1000.0).coerceAtMost(4.0)
-                // Con energía real: entrar y salir por valles relajados, nunca sobre picos.
-                if (audio != null && audio.energyCurve.isNotEmpty()) {
-                    if (fixedStart == null && start + mix <= measuredEnd) audio.windowEnergyStats(start, start + mix)?.let { (avgIn, maxIn) ->
-                        score += ((52.0 - avgIn) / 22.0).coerceIn(-2.0, 2.0) * 0.6
-                        if (maxIn >= 78 && avgIn >= 60.0) score -= 1.2
-                    }
-                    if (end <= measuredEnd) audio.windowEnergyStats(fadeStart, end)?.let { (avgOut, maxOut) ->
-                        score += ((52.0 - avgOut) / 18.0).coerceIn(-2.6, 2.6) * 0.6
-                        if (maxOut >= 78 && avgOut >= 60.0) score -= 1.8
+                if (fixedStart == null) score += 0.14 * ((firstSec.startMs - prevEnd) / 1000.0).coerceAtMost(4.0)
+                score += 0.14 * ((nextStart - last.endMs) / 1000.0).coerceAtMost(4.0)
+                // Energía real, pegada de batería y presencia vocal dentro del clip: priorizar la parte más icónica y vibrante.
+                if (measuredBars.isNotEmpty()) {
+                    val bodyFrom = start + mix / 2L
+                    val clipBars = measuredBars.filter { it.endMs > bodyFrom && it.startMs < fadeStart }
+                    if (clipBars.isNotEmpty()) {
+                        val clipAvgLufs = clipBars.map { it.lufs }.average()
+                        val clipAvgDrum = clipBars.map { it.drumEnergy }.average()
+                        val clipAvgVocal = clipBars.map { maxOf(it.vocalRatio, it.vocalPresence) }.average()
+                        val sleepyShare = clipBars.count { it.lufs < trackAvgLufs - 3.5 && it.drumEnergy < 0.28 }.toDouble() / clipBars.size
+                        score += 0.60 * (clipAvgLufs - trackAvgLufs).coerceIn(-4.0, 4.0)
+                        score += 2.2 * (clipAvgDrum - trackAvgDrum).coerceIn(-0.35, 0.35)
+                        score += 1.4 * clipAvgVocal
+                        score -= 2.6 * sleepyShare
                     }
                 }
                 if (score > bestScore) {
@@ -437,17 +495,116 @@ object AdhdPlanner {
         minFadeStart: Long,
     ): AdhdSegment {
         val targetClip = when (mood) {
-            DjMood.Energia -> 78_000L
-            DjMood.Chill, DjMood.Foco -> 94_000L
+            DjMood.Energia -> 38_000L
+            DjMood.Chill, DjMood.Foco -> 48_000L
             else -> TARGET_CLIP_MS
         }.coerceIn(MIN_CLIP_MS, MAX_CLIP_MS)
         val mixBase = effectiveMixMs(crossfadeMs, targetClip)
+        val structure = SongStructure.analyze(audio)
         val outro = audio.outroStartMs.takeIf { audio.coversWholeSong && it > WHOLE_SONG_MS } ?: durationMs
         val effectiveEnd = minOf(durationMs, maxOf(outro, (fixedStart ?: 0L) + MIN_CLIP_MS, minFadeStart + mixBase))
         val measuredEnd = PhraseMap.measuredUntil(durationMs, audio)
         val latestStart = (effectiveEnd - MIN_CLIP_MS).coerceAtLeast(0L)
         val intro = audio.introEndMs.takeIf { it < measuredEnd } ?: audio.firstSoundMs
         val minStart = intro.coerceIn(0L, latestStart)
+        val measuredBars = audio.bars.filter { it.endMs <= measuredEnd && it.endMs > it.startMs }
+        val trackAvgLufs = measuredBars.map { it.lufs }.average().takeIf { !it.isNaN() } ?: audio.integratedLufs
+        val trackAvgDrum = measuredBars.map { it.drumEnergy }.average().takeIf { !it.isNaN() } ?: 0.40
+
+        // Búsqueda orientada a partes icónicas / alta energía vocal + drop cuando tenemos compases medidos y entrada libre.
+        if (fixedStart == null && measuredBars.size >= 16) {
+            val hookLatestStart = minOf(latestStart, (durationMs * 0.72).toLong().coerceAtLeast(minStart))
+            val candidateStarts = LinkedHashSet<Long>()
+            for (bd in structure.buildupDrops) {
+                val lead = maxOf(minStart, minOf(bd.buildupStartMs, bd.dropStartMs - maxOf(mixBase + 2_000L, 8_000L)))
+                if (lead in minStart..hookLatestStart) candidateStarts += lead
+            }
+            for (p in phrases.points) {
+                if (p.ms in minStart..hookLatestStart) candidateStarts += p.ms
+            }
+            for (sec in structure.sections) {
+                if (sec.kind == StructuralKind.DropChorus || sec.kind == StructuralKind.Buildup) {
+                    val s = (sec.startMs - mixBase).coerceIn(minStart, hookLatestStart)
+                    candidateStarts += s
+                }
+            }
+            if (candidateStarts.size < 8) {
+                var t = minStart
+                while (t <= hookLatestStart) {
+                    candidateStarts += audio.snapMeasuredBeat(t, minStart, minOf(t + 2_000L, hookLatestStart), measuredEnd, preferDownbeat = true)
+                    t += 8_000L
+                }
+            }
+            var bestAudioSeg: AdhdSegment? = null
+            var bestAudioScore = Double.NEGATIVE_INFINITY
+            for (rawS in candidateStarts) {
+                val snappedPhrase = phrases.lastIn(maxOf(minStart, rawS - 4_000L), minOf(latestStart, rawS + 1_200L))
+                val s = snappedPhrase?.ms ?: audio.snapMeasuredBeat(rawS, minStart, minOf(rawS + 1_200L, latestStart), measuredEnd, preferDownbeat = true)
+                val minEndCand = minOf(effectiveEnd, maxOf(s + MIN_CLIP_MS, minFadeStart + mixBase))
+                val maxEndCand = minOf(effectiveEnd, maxOf(s + MAX_CLIP_MS, minEndCand))
+                val fadeCandidates = ArrayList<Pair<Long, Boolean>>()
+                for (p in phrases.points) {
+                    if (p.ms >= maxOf(minEndCand - mixBase, minFadeStart) && p.ms + mixBase <= maxEndCand) {
+                        fadeCandidates += p.ms to true
+                    }
+                }
+                if (fadeCandidates.isEmpty()) {
+                    val fallbackFade = (minOf(effectiveEnd, maxOf(s + targetClip, minEndCand)) - mixBase).coerceAtLeast(maxOf(s, minFadeStart))
+                    fadeCandidates += fallbackFade to false
+                }
+                for ((fade, onPhraseExit) in fadeCandidates) {
+                    val end = minOf(effectiveEnd, fade + mixBase)
+                    val clip = (end - s).coerceAtLeast(1L)
+                    if (clip < MIN_CLIP_MS) continue
+                    val bodyBars = measuredBars.filter { it.endMs > s + mixBase / 2L && it.startMs < fade }
+                    if (bodyBars.isEmpty()) continue
+                    val avgLufs = bodyBars.map { it.lufs }.average()
+                    val avgDrum = bodyBars.map { it.drumEnergy }.average()
+                    val avgVocal = bodyBars.map { maxOf(it.vocalRatio, it.vocalPresence) }.average()
+                    val sleepyShare = bodyBars.count { it.lufs < trackAvgLufs - 3.5 && it.drumEnergy < 0.28 }.toDouble() / bodyBars.size
+                    val inClimax = structure.climaxRanges.any { r ->
+                        (fade > r.first + 1_500L && fade < r.last - 1_500L) ||
+                            (fade < r.last && fade + mixBase > r.first + 2_000L && fade >= r.first - mixBase)
+                    }
+                    val hasBuildupDrop = structure.buildupDrops.any { bd ->
+                        bd.dropStartMs in (s + 3_000L)..(s + 22_000L) && bd.dropStartMs + 8_000L <= fade
+                    }
+                    val postDropExit = structure.sections.any {
+                        (it.kind == StructuralKind.DropChorus && fade in (it.endMs - 1_000L)..(it.endMs + 4_500L)) ||
+                            ((it.kind == StructuralKind.Breakdown || it.kind == StructuralKind.Outro) && fade in it.startMs..(it.startMs + 3_500L))
+                    }
+                    var sc = 0.70 * (avgLufs - trackAvgLufs).coerceIn(-4.0, 4.5) +
+                        2.4 * (avgDrum - trackAvgDrum).coerceIn(-0.35, 0.40) +
+                        2.2 * avgVocal -
+                        3.0 * sleepyShare -
+                        0.75 * kotlin.math.abs(clip - targetClip) / targetClip.toDouble() -
+                        0.25 * (s / durationMs.toDouble())
+                    if (hasBuildupDrop) sc += 1.4
+                    if (postDropExit) sc += 1.2
+                    if (inClimax) sc -= 3.2
+                    if (snappedPhrase != null) sc += 0.65
+                    if (onPhraseExit) sc += 0.65
+                    if (sc > bestAudioScore) {
+                        bestAudioScore = sc
+                        val entrySec = structure.buildupDrops.firstOrNull { it.dropStartMs in (s + 2_000L)..(s + 16_000L) }?.dropStartMs ?: s
+                        bestAudioSeg = AdhdSegment(
+                            startMs = s,
+                            endMs = end,
+                            clipDurationMs = clip,
+                            fadeOutStartMs = fade,
+                            mixOutDurationMs = end - fade,
+                            fullDurationMs = durationMs,
+                            fromLyrics = false,
+                            fromAudio = true,
+                            entrySectionMs = entrySec,
+                            startOnPhrase = snappedPhrase != null,
+                            exitOnPhrase = onPhraseExit,
+                        )
+                    }
+                }
+            }
+            if (bestAudioSeg != null) return bestAudioSeg
+        }
         var startOnPhrase = false
         var entrySection: Long
         val start: Long
@@ -456,27 +613,38 @@ object AdhdPlanner {
             entrySection = fixedStart
             startOnPhrase = fixedStart in phrases.times
         } else {
+            val strongBuildup = structure.buildupDrops
+                .filter { bd ->
+                    bd.strength >= 0.45 &&
+                        bd.dropStartMs in (minStart + 4_000L)..minOf(measuredEnd - 12_000L, effectiveEnd - MIN_CLIP_MS + 18_000L)
+                }
+                .maxByOrNull { it.strength }
+            val buildupEntry = strongBuildup?.let { bd ->
+                val ideal = maxOf(minStart, minOf(bd.buildupStartMs, bd.dropStartMs - maxOf(mixBase + 2_000L, 8_000L)))
+                ideal.takeIf { it <= latestStart }
+            }
             // Entrar en la respiración suave previa al drop/estribillo para que suba de forma natural y no encima del pico.
-            val preDropBreath = if (audio.energyCurve.isNotEmpty()) {
+            val preDropBreath = if (buildupEntry == null && audio.energyCurve.isNotEmpty()) {
                 audio.findPreDropBreathMs(
                     minMs = minStart,
-                    maxDropMs = minOf(latestStart, measuredEnd - mixBase - 8_000L, maxOf(audio.dropMs, (durationMs * 0.42).toLong())),
+                    maxDropMs = minOf(latestStart + 18_000L, measuredEnd - mixBase - 8_000L, maxOf(audio.dropMs, (durationMs * 0.46).toLong())),
                     leadMinMs = maxOf(4_000L, mixBase),
                     leadMaxMs = 10_000L,
                     mixWindowMs = mixBase,
                 )
             } else null
             val rawStart = when {
+                buildupEntry != null -> buildupEntry
                 preDropBreath != null -> preDropBreath
                 audio.dropMs in (minStart + 5_001L) until measuredEnd ->
-                    (audio.dropMs - maxOf(mixBase + 1_500L, 5_500L)).coerceAtLeast(minStart)
+                    (audio.dropMs - (mixBase.coerceAtMost(5_000L) + 1_000L)).coerceAtLeast(minStart)
                 else -> {
                     val fallbackMin = maxOf(minStart, (durationMs * 0.14).toLong()).coerceAtMost(latestStart)
-                    val fallbackMax = minOf(latestStart, measuredEnd - mixBase, (durationMs * 0.36).toLong())
+                    val fallbackMax = minOf(latestStart, measuredEnd - mixBase, (durationMs * 0.42).toLong())
                     val soft = if (fallbackMin <= fallbackMax) {
                         audio.findSoftTransitionStartMs(fallbackMin, fallbackMax, mixBase, preferDownbeat = true)
                     } else null
-                    soft ?: maxOf(minStart, (durationMs * 0.18).toLong())
+                    soft ?: maxOf(minStart, (durationMs * 0.20).toLong())
                 }
             }.coerceIn(minStart, latestStart)
             // La subida que se busca (drop o cambio de energía) es la «sección»: se entra en frase, con margen para la
@@ -494,12 +662,15 @@ object AdhdPlanner {
                 rawStart, minStart, minOf(rawStart + 1_200L, latestStart), measuredEnd, preferDownbeat = true,
             )
             startOnPhrase = phraseStart != null
-            entrySection = rise?.ms?.takeIf { phraseStart != null } ?: start
+            entrySection = rise?.ms?.takeIf { phraseStart != null } ?: strongBuildup?.dropStartMs ?: start
         }
 
-        // Salida: un límite de frase en un valle/puente de baja energía dentro de [70s, 110s]; si no, el valle a secas.
+        // Salida: límite de frase en valle o justo al terminar el drop/estribillo dentro de [38s, 68s]; nunca en pleno clímax.
         val minEnd = minOf(effectiveEnd, maxOf(start + MIN_CLIP_MS, minFadeStart + mixBase))
-        val maxEnd = minOf(effectiveEnd, maxOf(start + MAX_CLIP_MS, minEnd))
+        val effectiveMaxEnd = if (fixedStart != null && minFadeStart > start) {
+            maxOf(start + MAX_CLIP_MS, minFadeStart + mixBase + 12_000L)
+        } else start + MAX_CLIP_MS
+        val maxEnd = minOf(effectiveEnd, maxOf(effectiveMaxEnd, minEnd))
         val phraseFade = phrases.points
             .filter { it.ms >= maxOf(minEnd - mixBase, minFadeStart) && it.ms + mixBase <= maxEnd }
             .minByOrNull { p ->
@@ -507,7 +678,17 @@ object AdhdPlanner {
                     audio.windowEnergyStats(p.ms, p.ms + mixBase)?.let { it.first + 0.5 * it.second } ?: 50.0
                 } else 50.0
                 val wantLower = if (p.kind == PhraseKind.Grid) 4.0 else 0.0
-                energy + wantLower + kotlin.math.abs(p.ms + mixBase - (start + targetClip)) / 1_500.0
+                val inClimax = structure.climaxRanges.any { r ->
+                    (p.ms > r.first + 1_500L && p.ms < r.last - 1_500L) ||
+                        (p.ms < r.last && p.ms + mixBase > r.first + 2_000L && p.ms >= r.first - mixBase)
+                }
+                val climaxPenalty = if (inClimax) 35.0 else 0.0
+                val postDropBonus = if (structure.sections.any {
+                        (it.kind == StructuralKind.DropChorus && p.ms in it.endMs..(it.endMs + 4_000L)) ||
+                            ((it.kind == StructuralKind.Breakdown || it.kind == StructuralKind.Outro) && p.ms in it.startMs..(it.startMs + 3_500L))
+                    }
+                ) -8.0 else 0.0
+                energy + wantLower + climaxPenalty + postDropBonus + kotlin.math.abs(p.ms + mixBase - (start + targetClip)) / 1_500.0
             }
         val fadeSearchMin = maxOf(minEnd - mixBase, start, minFadeStart)
         val fadeSearchMax = minOf(maxEnd, measuredEnd) - mixBase
@@ -657,12 +838,11 @@ object AdhdPlanner {
 
     private fun guess(durationMs: Long, trackId: String, crossfadeMs: Long, fixedStart: Long?, minFadeStart: Long): AdhdSegment {
         val jitter = deterministicUnit(trackId)
-        val clip = (TARGET_CLIP_MS - 10_000L + (jitter * 20_000.0).toLong()).coerceIn(MIN_CLIP_MS, MAX_CLIP_MS)
-        // Un poco antes de un tercio: suele caer al principio de la segunda estrofa o del primer estribillo. Es lo único
-        // que se adivina; en cuanto llega la letra o el análisis, la canción que suena alarga su salida a una frase.
-        var start = fixedStart ?: (durationMs * (0.22 + 0.06 * jitter)).toLong()
+        val clip = (TARGET_CLIP_MS - 8_000L + (jitter * 16_000.0).toLong()).coerceIn(MIN_CLIP_MS, MAX_CLIP_MS)
+        // Alrededor de un quinto–tercio de la canción: suele coincidir con pre-estribillo/primer estribillo.
+        var start = fixedStart ?: (durationMs * (0.20 + 0.10 * jitter)).toLong()
         if (fixedStart == null) {
-            if (durationMs > 300_000L) start = minOf(start, 100_000L)
+            if (durationMs > 240_000L) start = minOf(start, 90_000L)
             if (start + clip > durationMs) start = (durationMs - clip).coerceAtLeast((durationMs * 0.1).toLong())
         }
         val mix0 = effectiveMixMs(crossfadeMs, clip)

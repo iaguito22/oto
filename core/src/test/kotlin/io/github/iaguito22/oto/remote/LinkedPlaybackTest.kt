@@ -20,12 +20,26 @@ class LinkedPlaybackTest {
         override fun next(){}
         override fun previous(){}
         override fun shuffle(on:Boolean){}
+        val temporary = mutableListOf<String>()
+        override fun queueShuffle(on: Boolean) { temporary += "shuffle=$on" }
+        override fun queueLoop(on: Boolean) { temporary += "loop=$on" }
+        override fun wholeTracks(on: Boolean) { temporary += "whole=$on" }
         override fun skip(index:Int){}
         override fun move(from:Int,to:Int){}
         override fun remove(index:Int){}
         override fun addToQueue(song:JSONObject,next:Boolean){added=song;nextAdded=next}
         override fun volume(value:Float){}
     }
+    @Test fun queueActionsDoNotChangeSavedLoop() = runBlocking {
+        val player = Player()
+        val link = LinkedPlayback(player)
+        for (command in listOf("queueLoop", "queueShuffle", "wholeTracks")) {
+            link.execute(JSONObject().put("action", command).put("value", true))
+        }
+        assertFalse(player.repeat)
+        assertEquals(listOf("loop=true", "shuffle=true", "whole=true"), player.temporary)
+    }
+
     @Test fun remoteNowReadsSnapshotAndIgnoresEmptySongs() {
         assertNull(RemoteNow.of(null))
         assertNull(RemoteNow.of(JSONObject().put("id", JSONObject.NULL)))

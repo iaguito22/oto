@@ -3,8 +3,13 @@ package io.github.iaguito22.oto.playback.potoken
 import android.content.Context
 import android.webkit.CookieManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -19,9 +24,20 @@ class PoTokenGenerator(context: Context) {
     private var webViewBadImpl = false // whether the system has a bad WebView implementation
 
     private val webPoTokenGenLock = Mutex()
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var idleCloseJob: Job? = null
     private var webPoTokenSessionId: String? = null
     private var webPoTokenStreamingPot: String? = null
     private var webPoTokenGenerator: PoTokenWebView? = null
+
+    private fun touchIdleClose() {
+        idleCloseJob?.cancel()
+        idleCloseJob = idleScope.launch {
+            delay(IDLE_CLOSE_MS)
+            Timber.tag(TAG).d("Closing idle PoTokenWebView to free RAM")
+            clearGenerator()
+        }
+    }
 
     suspend fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? {
         Timber.tag(TAG).d("WebView state: supported=$webViewSupported, badImpl=$webViewBadImpl")
@@ -59,6 +75,8 @@ class PoTokenGenerator(context: Context) {
     }
 
     private suspend fun clearGenerator() {
+        idleCloseJob?.cancel()
+        idleCloseJob = null
         webPoTokenGenLock.withLock {
             try {
                 withContext(Dispatchers.Main) {
@@ -78,6 +96,7 @@ class PoTokenGenerator(context: Context) {
         // 8s leaves slack for a slow device without making the user wait too long before the
         // fallback chain (ANDROID_VR, etc.) takes over when the WebView hangs.
         const val POTOKEN_TIMEOUT_MS = 8_000L
+        const val IDLE_CLOSE_MS = 90_000L
     }
 
     /**
@@ -128,6 +147,7 @@ class PoTokenGenerator(context: Context) {
                     Timber.tag(TAG).d("Streaming PO token generated")
                 }
 
+                touchIdleClose()
                 Triple(webPoTokenGenerator!!, webPoTokenStreamingPot!!, shouldRecreate)
             }
 

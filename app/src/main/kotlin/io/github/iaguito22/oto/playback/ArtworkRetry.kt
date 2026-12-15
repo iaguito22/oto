@@ -82,7 +82,7 @@ class ArtworkBitmapLoader(private val context: Context) : BitmapLoader {
         scope.launch {
             val bitmap = ArtworkRetry.retrying {
                 val result = SingletonImageLoader.get(context)
-                    .execute(ImageRequest.Builder(context).data(key).allowHardware(false).build())
+                    .execute(ImageRequest.Builder(context).data(key).size(512).allowHardware(false).build())
                 (result as? SuccessResult)?.image?.toBitmap()
             }
             if (bitmap != null) future.set(bitmap)

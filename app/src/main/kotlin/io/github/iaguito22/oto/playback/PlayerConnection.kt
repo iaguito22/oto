@@ -18,8 +18,10 @@ import com.metrolist.innertube.models.YTItem
 import io.github.iaguito22.oto.DEFAULT_SMART_MIX
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.LoopMode
+import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.PlaylistMode
 import io.github.iaguito22.oto.Prefs
+import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.dj.DjMood
@@ -27,6 +29,7 @@ import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.DjReaction
 import io.github.iaguito22.oto.dj.Plays
 import io.github.iaguito22.oto.dj.Smart
+import io.github.iaguito22.oto.dj.stems.StemModelState
 import io.github.iaguito22.oto.toSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,10 +115,37 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     val modes: StateFlow<Map<String, PlaylistMode>> = _modes.asStateFlow()
     private val _djMood = MutableStateFlow(DjMood.Auto)
     val djMood: StateFlow<DjMood> = _djMood.asStateFlow()
+    @Volatile var savedDjMode = DjMode.Normal
+        private set
+    @Volatile private var savedGenre: String? = null
     private val _djMode = MutableStateFlow(DjMode.Normal)
     val djMode: StateFlow<DjMode> = _djMode.asStateFlow()
+    // La sesión de Media3 y el menú comparten esta excepción, nunca se escribe en DataStore.
+    private val _wholeTracks = MutableStateFlow(false)
+    internal val localWholeTracks = _wholeTracks.asStateFlow()
+    internal val listMixAvailable = kotlinx.coroutines.flow.combine(prefs.smartMixMode, prefs.crossfade) { mode, fade ->
+        mode.enabled(null) || fade > 0
+    }.stateIn(scope, SharingStarted.Eagerly, true)
+    private val _remoteWholeTracks = MutableStateFlow<Boolean?>(null)
+    val remoteWholeTracks = _remoteWholeTracks.asStateFlow()
+
+    fun setWholeTracks(on: Boolean) {
+        mirror?.let { return it.send("wholeTracks") { json -> json.put("value", on) } }
+        _wholeTracks.value = on
+    }
+
+    internal fun resetQueueOptions(inDj: Boolean) {
+        _wholeTracks.value = false
+        _djGenre.value = savedGenre
+        if (!inDj) _djMode.value = savedDjMode
+    }
+
     private val _smartMix = MutableStateFlow(DEFAULT_SMART_MIX)
     val smartMix: StateFlow<Boolean> = _smartMix.asStateFlow()
+    private val app get() = context.applicationContext as OtoApp
+    val stemModelState: StateFlow<StemModelState> get() = app.stemModelManager.state
+    private val _stemMixMode = MutableStateFlow(StemMixMode.DjOnly)
+    val stemMixMode: StateFlow<StemMixMode> = _stemMixMode.asStateFlow()
     /** El género al que se ciñe el DJ (null: todo lo tuyo). */
     private val _djGenre = MutableStateFlow<String?>(null)
     val djGenre: StateFlow<String?> = _djGenre.asStateFlow()
@@ -174,12 +204,14 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         scope.launch { prefs.djMood.collect { _djMood.value = it } }
         scope.launch {
             prefs.djMode.collect { mode ->
+                savedDjMode = mode
                 _djMode.value = mode
                 if (_source.value?.kind == "DJ") _source.value = djSource(mode)
             }
         }
         scope.launch { prefs.smartMix.collect { _smartMix.value = it } }
-        scope.launch { prefs.djGenre.collect { _djGenre.value = it } }
+        scope.launch { prefs.stemMixMode.collect { _stemMixMode.value = it } }
+        scope.launch { prefs.djGenre.collect { savedGenre = it; _djGenre.value = it } }
         scope.launch { prefs.likedIds.collect { liked = it } }
         // El historial cambia con cada canción: es cuando el diario de escuchas tiene algo nuevo.
         scope.launch {
@@ -314,8 +346,11 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             artwork = state.text("artwork").ifBlank { null }?.resize(ARTWORK_PX), playing = state.optBoolean("playing"), buffering = state.optBoolean("buffering"),
             durationMs = state.optLong("duration").coerceAtLeast(0), upNext = (all.size - index - 1).coerceAtLeast(0), index = index,
         )
-        _queue.value = all.drop(index + 1) + (if (loop) all.take(index) else emptyList())
-        _previous.value = all.getOrNull(index - 1)
+        val nextQueue = all.drop(index + 1) + (if (loop) all.take(index) else emptyList())
+        if (_queue.value != nextQueue) _queue.value = nextQueue
+        val nextPrev = all.getOrNull(index - 1)
+        if (_previous.value != nextPrev) _previous.value = nextPrev
+        _remoteWholeTracks.value = if (state.has("wholeTracks")) state.optBoolean("wholeTracks") else null
         _shownShuffle.value = state.optBoolean("shuffle")
         _shownLoop.value = if (loop) LoopMode.All else LoopMode.Off
         _shownSource.value = state.text("sourceTitle").takeIf { it.isNotBlank() }?.let { Source(state.text("sourceKind").ifBlank { "Lista" }, it) }
@@ -326,6 +361,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     fun hideRemote() {
         if (mirror == null) return
         mirror = null; pendingId = null
+        _remoteWholeTracks.value = null
         _state.value = _localState.value
         _queue.value = localQueue; _previous.value = localPrevious
         _shownSource.value = _source.value; _shownShuffle.value = _shuffle.value; _shownLoop.value = _loopMode.value
@@ -447,11 +483,12 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
      */
     override fun setShuffle(on: Boolean) = setShuffle(on, null)
 
-    fun setShuffle(on: Boolean, listId: String?) {
-        if (listId == null) mirror?.let { m -> _shownShuffle.value = on; return m.send("shuffle") { it.put("value", on) } }
+    fun setShuffle(on: Boolean, listId: String?, temporary: Boolean = false) {
+        if (listId == null) mirror?.let { m -> _shownShuffle.value = on; return m.send(if (temporary) "queueShuffle" else "shuffle") { it.put("value", on) } }
         val id = listId ?: currentListId
-        if (id != null) {
-            val loop = if (id == currentListId) _loopMode.value else _modes.value[id]?.loop ?: defaultLoopMode()
+        if (!temporary && id != null) {
+            // No guardar indirectamente una repetición que solo se eligió en la cola.
+            val loop = _modes.value[id]?.loop ?: defaultLoopMode()
             saveMode(id, PlaylistMode(on, loop))
         }
         if (listId != null && listId != currentListId) return
@@ -495,27 +532,27 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     /** Pasa al siguiente estado del bucle: apagado -> lista entera -> una canción -> apagado. */
-    fun cycleLoop() {
+    fun cycleLoop(temporary: Boolean = false) {
         // El ordenador solo tiene bucle de lista: se enciende o se apaga.
-        if (mirror != null) return setLoop(if (_shownLoop.value == LoopMode.Off) LoopMode.All else LoopMode.Off)
+        if (mirror != null) return setLoop(if (_shownLoop.value == LoopMode.Off) LoopMode.All else LoopMode.Off, temporary)
         // La radio no tiene lista que repetir: solo la canción que suena.
-        if (isRadio()) return setLoop(if (_loopMode.value == LoopMode.Off) LoopMode.One else LoopMode.Off)
+        if (isRadio()) return setLoop(if (_loopMode.value == LoopMode.Off) LoopMode.One else LoopMode.Off, temporary)
         val next = when (_loopMode.value) {
             LoopMode.Off -> LoopMode.All
             LoopMode.All -> LoopMode.One
             LoopMode.One -> LoopMode.Off
         }
-        setLoop(next)
+        setLoop(next, temporary)
     }
 
     /** Pone el bucle de la lista que suena en el modo indicado y lo recuerda para esa lista. */
     override fun setLoop(on: Boolean) = setLoop(if (on) LoopMode.All else LoopMode.Off)
 
-    fun setLoop(mode: LoopMode) {
-        mirror?.let { m -> _shownLoop.value = mode; return m.send("loop") { it.put("value", mode != LoopMode.Off) } }
+    fun setLoop(mode: LoopMode, temporary: Boolean = false) {
+        mirror?.let { m -> _shownLoop.value = mode; return m.send(if (temporary) "queueLoop" else "loop") { it.put("value", mode != LoopMode.Off) } }
         _loopMode.value = mode
-        currentListId?.let { id ->
-            val shuffle = _modes.value[id]?.shuffle ?: _shuffle.value
+        if (!temporary) currentListId?.let { id ->
+            val shuffle = _modes.value[id]?.shuffle ?: _defaultShuffle.value
             saveMode(id, PlaylistMode(shuffle, mode))
         }
         if (original != null || isRadio()) withController { it.repeatMode = repeatModeOf(mode) }
@@ -549,11 +586,30 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
 
     fun playDjAdhd(onFail: () -> Unit = {}) = playDj(DjMode.Adhd, onFail)
 
+    fun playDjClub(onFail: () -> Unit = {}) = playDj(DjMode.Club, onFail)
+
     fun playDj(mode: DjMode, onFail: () -> Unit = {}) {
         mirror?.let { return it.send("dj") }
         _djMode.value = mode
         scope.launch { prefs.setDjMode(mode) }
         playDjHere(mode, onFail)
+    }
+
+    fun setStemMixMode(mode: StemMixMode) {
+        _stemMixMode.value = mode
+        scope.launch { prefs.setStemMixMode(mode) }
+    }
+
+    fun downloadStemModel() {
+        app.stemModelManager.startDownload(scope)
+    }
+
+    fun cancelStemModelDownload() {
+        app.stemModelManager.cancelDownload()
+    }
+
+    fun deleteStemModel() {
+        app.stemModelManager.deleteModel()
     }
 
     fun setDjMood(mood: DjMood) {
@@ -563,18 +619,24 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         controller?.sendCustomCommand(SessionCommand(DJ_MOOD_COMMAND, Bundle.EMPTY), Bundle().apply { putString(EXTRA_DJ_MOOD, mood.name) })
     }
 
-    fun setDjMode(mode: DjMode) {
+    fun setDjMode(mode: DjMode, temporary: Boolean = false) {
         _djMode.value = mode
         if (_source.value?.kind == "DJ") _source.value = djSource(mode)
-        scope.launch { prefs.setDjMode(mode) }
+        if (!temporary) {
+            savedDjMode = mode
+            scope.launch { prefs.setDjMode(mode) }
+        }
         if (mirror != null) return
         controller?.sendCustomCommand(SessionCommand(DJ_MODE_COMMAND, Bundle.EMPTY), Bundle().apply { putString(EXTRA_DJ_MODE, mode.name) })
     }
 
     /** Se ciñe a un género tuyo (null: todo). Si el DJ ya suena, la próxima ya es de él. */
-    fun setDjGenre(name: String?) {
+    fun setDjGenre(name: String?, temporary: Boolean = false) {
         _djGenre.value = name
-        scope.launch { prefs.setDjGenre(name) }
+        if (!temporary) {
+            savedGenre = name
+            scope.launch { prefs.setDjGenre(name) }
+        }
         if (mirror != null) return
         controller?.sendCustomCommand(SessionCommand(DJ_GENRE_COMMAND, Bundle.EMPTY), Bundle().apply { putString(EXTRA_DJ_GENRE, name.orEmpty()) })
     }
@@ -602,7 +664,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     /** Arranca el DJ usando [song] como semilla inicial («Arrancar DJ desde aquí»). */
-    fun playDjFrom(song: SongItem, mode: DjMode = _djMode.value, onFail: () -> Unit = {}) {
+    fun playDjFrom(song: SongItem, mode: DjMode = savedDjMode, onFail: () -> Unit = {}) {
         mirror?.let { return it.send("dj") }
         _djMode.value = mode
         scope.launch { prefs.setDjMode(mode) }
@@ -647,7 +709,11 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         )
     }
 
-    private fun djSource(mode: DjMode) = Source("DJ", if (mode == DjMode.Adhd) "DJ rápido" else "Mezcla para ti")
+    private fun djSource(mode: DjMode) = Source("DJ", when (mode) {
+        DjMode.Adhd -> "DJ ADHD"
+        DjMode.Club -> "DJ Club"
+        DjMode.Normal -> "Mezcla para ti"
+    })
 
     private fun playDjHere(mode: DjMode, onFail: () -> Unit) = withController { c ->
         shuffling?.cancel()

@@ -43,6 +43,7 @@ class CaptureGate {
     private var channels = 0
     private var rate = 0
     @Volatile private var fadeAfterFlushMs = 0L
+    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
     @Volatile private var activeFadeMs = 0L
     @Volatile private var fadeFramesLeft = 0
     private var fadeTotalFrames = 0
@@ -127,8 +128,33 @@ class CaptureGate {
         }
         if (gain == 1f && target == 1f && fadeFramesLeft == 0) return
         val ch = channels.coerceAtLeast(1)
+        val b = if (buffer.order() == ByteOrder.LITTLE_ENDIAN) buffer else buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        // Camino rápido en régimen estacionario (sin rampa ni recuperación): evita next()/recoveryGain() por muestra.
+        if (gain == target && fadeFramesLeft == 0) {
+            val g = gain
+            if (g == 0f) {
+                for (i in from until to) b.put(i, 0)
+                return
+            }
+            when (encoding) {
+                C.ENCODING_PCM_16BIT -> {
+                    var i = from
+                    while (i + 2 <= to) {
+                        b.putShort(i, dither.quantize16Raw(b.getShort(i) * g).toShort())
+                        i += 2
+                    }
+                }
+                C.ENCODING_PCM_FLOAT -> {
+                    var i = from
+                    while (i + 4 <= to) {
+                        b.putFloat(i, b.getFloat(i) * g)
+                        i += 4
+                    }
+                }
+            }
+            return
+        }
         val step = 1f / max(1f, RAMP_SECONDS * rate)
-        val b = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
                 var i = from
@@ -137,7 +163,7 @@ class CaptureGate {
                     val recovery = recoveryGain()
                     for (c in 0 until ch) {
                         val at = i + 2 * c
-                        b.putShort(at, (b.getShort(at) * gain * recovery).toInt().toShort())
+                        b.putShort(at, dither.quantize16Raw(b.getShort(at) * gain * recovery).toShort())
                     }
                     i += 2 * ch
                 }

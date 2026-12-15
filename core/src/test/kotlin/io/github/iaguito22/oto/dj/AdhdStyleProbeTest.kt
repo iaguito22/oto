@@ -1,7 +1,6 @@
 package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.lyrics.Lyrics
-import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -29,11 +28,7 @@ class AdhdStyleProbeTest {
             (root.optJSONObject("items") ?: root.optJSONObject("tracks") ?: root).keys().asSequence().toList()
         }.filter { cache.get(it)?.let { m -> m.durationMs > 60_000L } == true }
         val store = lyricsDir?.let(::LyricsStore)
-        val lyrics = ids.associateWith { id ->
-            if (store != null && File(lyricsDir, "$id.json").exists()) {
-                store.get(LyricsQuery(id, "", "", null, cache.get(id)!!.durationMs)).lyrics as? Lyrics.Synced
-            } else null
-        }
+        val lyrics = ids.associateWith { id -> store?.cached(id) as? Lyrics.Synced }
         val sections = ids.associateWith { id -> lyrics[id]?.let { SongSections.of(it.lines) }.orEmpty() }
         val segs = ids.associateWith { id ->
             val m = cache.get(id)!!
@@ -103,7 +98,7 @@ class AdhdStyleProbeTest {
                     val note = plan.bridgeSpec?.tempoNote.orEmpty()
                     val reason = Regex("cuadre cerrado: ([^)(0-9]+)").find(note)?.groupValues?.get(1)?.trim()
                         ?: Regex("descartes de cuadre: (.*)").find(note)?.groupValues?.get(1)?.let { d ->
-                            val n = Regex("([a-z]+) ([0-9]+)").findAll(d).map { it.groupValues[1] to it.groupValues[2].toInt() }.toList()
+                            val n = Regex("(\\p{L}[\\p{L} ]*) ([0-9]+)").findAll(d).map { it.groupValues[1] to it.groupValues[2].toInt() }.toList()
                             val top = n.maxByOrNull { it.second }
                             if (top == null || top.second == 0) "sin candidata de cuadre" else "descarte: ${top.first}"
                         } ?: "otro"

@@ -214,12 +214,14 @@ private class SvfLr2(cutoffHz: Float, private val sampleRate: Float) {
         high = input - k * v1 - v2
     }
 
+    val allpass: Float get() = low - high
+
     private fun flush(v: Float): Float = if (abs(v) < 1e-9f) 0f else v
 }
 
 /**
- * Divisor estereo de 3 bandas Linkwitz-Riley (graves < 200 Hz, medios, agudos > 2.4 kHz) sobre PCM s16le,
- * con suavizado por muestra (sin saltos ni chasquidos entre bloques), barrido pasa-altos y cola de eco estéreo.
+ * Divisor estereo de 3 bandas Linkwitz-Riley (graves < 200 Hz, medios, agudos > 2.4 kHz) sobre Float32/PCM s16le,
+ * con compensación pasatodo en graves para fase alineada, suavizado por muestra, barrido pasa-altos y cola de eco estéreo.
  */
 internal class StereoBandFilter(
     private val sampleRate: Float = 48_000f,
@@ -227,11 +229,14 @@ internal class StereoBandFilter(
     highCutHz: Float = 2_400f,
 ) {
     private val lowL = SvfLr2(lowCutHz, sampleRate)
+    private val apLowL = SvfLr2(highCutHz, sampleRate)
     private val highL = SvfLr2(highCutHz, sampleRate)
     private val lowR = SvfLr2(lowCutHz, sampleRate)
+    private val apLowR = SvfLr2(highCutHz, sampleRate)
     private val highR = SvfLr2(highCutHz, sampleRate)
     private val hpfL = SvfLr2(30f, sampleRate)
     private val hpfR = SvfLr2(30f, sampleRate)
+    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
 
     private var initialized = false
     private var curMaster = 1f
@@ -239,6 +244,7 @@ internal class StereoBandFilter(
     private var curLow = 1f
     private var curMid = 1f
     private var curHigh = 1f
+    private var curEqWet = 0f
     private var curHpfWet = 0f
     private var curHpfHz = 30f
     private var lastCoeffHpfHz = -1f
@@ -255,8 +261,8 @@ internal class StereoBandFilter(
     fun reset() {
         curReverbWet = 0f
         reverb?.clear()
-        lowL.reset(); highL.reset()
-        lowR.reset(); highR.reset()
+        lowL.reset(); apLowL.reset(); highL.reset()
+        lowR.reset(); apLowR.reset(); highR.reset()
         hpfL.reset(); hpfR.reset()
         initialized = false
         curMaster = 1f
@@ -264,6 +270,7 @@ internal class StereoBandFilter(
         curLow = 1f
         curMid = 1f
         curHigh = 1f
+        curEqWet = 0f
         curHpfWet = 0f
         curHpfHz = 30f
         lastCoeffHpfHz = -1f
@@ -275,13 +282,119 @@ internal class StereoBandFilter(
         echoR?.fill(0f)
     }
 
+    /** Procesa `[startFrame, frameCount)` de [inStereo] (Float32 entrelazado) y escribe PCM s16le en [outPcm16]. */
+    fun processFloatToPcm16(
+        inStereo: FloatArray,
+        frameCount: Int,
+        outPcm16: ByteArray,
+        bands: MixBands,
+        masterGain: Float,
+        startFrame: Int = 0,
+        outByteOffset: Int = 0,
+    ) {
+        val state = prepareBlock(bands, masterGain)
+        val endFrame = minOf(frameCount, inStereo.size / 2)
+        var f = startFrame.coerceAtLeast(0)
+        var oi = outByteOffset - (outByteOffset % 4)
+        if (state.neutral) {
+            if (state.gainStable) {
+                val totalGain = curMaster * curOverall
+                while (f < endFrame && oi + 3 < outPcm16.size) {
+                    val idx = f * 2
+                    writePcm16Frame(outPcm16, oi, inStereo[idx] * totalGain, inStereo[idx + 1] * totalGain)
+                    f++; oi += 4
+                }
+                return
+            }
+            while (f < endFrame && oi + 3 < outPcm16.size) {
+                curMaster += SMOOTH_ALPHA * (state.targetMaster - curMaster)
+                curOverall += SMOOTH_ALPHA * (state.targetOverall - curOverall)
+                val g = curMaster * curOverall
+                val idx = f * 2
+                writePcm16Frame(outPcm16, oi, inStereo[idx] * g, inStereo[idx + 1] * g)
+                f++; oi += 4
+            }
+            return
+        }
+        var frame = 0
+        while (f < endFrame && oi + 3 < outPcm16.size) {
+            val idx = f * 2
+            stepActiveFrame(inStereo[idx], inStereo[idx + 1], state, frame, outPcm16, oi)
+            f++; oi += 4; frame++
+        }
+    }
+
     /** Procesa `[startByte, byteCount)` de [buffer] (por tramos, para aplicar un cambio programado a mitad de bloque). */
     fun processPcm16(buffer: ByteArray, byteCount: Int, bands: MixBands, masterGain: Float, inputScale: Float = 1f, startByte: Int = 0) {
+        val state = prepareBlock(bands, masterGain)
+        val limit = byteCount - (byteCount % 4)
+        var i = startByte - (startByte % 4)
+        val normScale = inputScale / 32_767f
+        if (state.neutral) {
+            if (state.gainStable) {
+                val totalGain = curMaster * curOverall * inputScale
+                if (abs(totalGain - 1f) <= 0.0005f) return
+                val totalNorm = curMaster * curOverall * normScale
+                while (i + 3 < limit) {
+                    val l = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * totalNorm
+                    val r = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * totalNorm
+                    writePcm16Frame(buffer, i, l, r)
+                    i += 4
+                }
+                return
+            }
+            while (i + 3 < limit) {
+                curMaster += SMOOTH_ALPHA * (state.targetMaster - curMaster)
+                curOverall += SMOOTH_ALPHA * (state.targetOverall - curOverall)
+                val g = curMaster * curOverall * normScale
+                val l = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * g
+                val r = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * g
+                writePcm16Frame(buffer, i, l, r)
+                i += 4
+            }
+            return
+        }
+        var frame = 0
+        while (i + 3 < limit) {
+            val left = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * normScale
+            val right = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * normScale
+            stepActiveFrame(left, right, state, frame, buffer, i)
+            i += 4
+            frame++
+        }
+    }
+
+    private class BlockState(
+        val targetMaster: Float,
+        val targetOverall: Float,
+        val targetLow: Float,
+        val targetMid: Float,
+        val targetHigh: Float,
+        val targetEqWet: Float,
+        val targetHpfWet: Float,
+        val targetHpfHz: Float,
+        val targetEchoWet: Float,
+        val feedback: Float,
+        val targetReverbWet: Float,
+        val maxDelay: Int,
+        val delaySamples: Int,
+        val needEcho: Boolean,
+        val eL: FloatArray?,
+        val eR: FloatArray?,
+        val room: SmallRoom?,
+        val neutral: Boolean,
+        val gainStable: Boolean,
+    )
+
+    private fun prepareBlock(bands: MixBands, masterGain: Float): BlockState {
         val targetMaster = if (masterGain.isFinite()) masterGain.coerceIn(0f, 2f) else 1f
         val targetOverall = if (bands.overall.isFinite()) bands.overall.coerceIn(0f, 1.5f) else 1f
         val targetLow = if (bands.low.isFinite()) bands.low.coerceIn(0f, 2f) else 1f
         val targetMid = if (bands.mid.isFinite()) bands.mid.coerceIn(0f, 2f) else 1f
         val targetHigh = if (bands.high.isFinite()) bands.high.coerceIn(0f, 2f) else 1f
+        val eqTargetActive = abs(targetLow - 1f) > 0.0005f ||
+            abs(targetMid - 1f) > 0.0005f ||
+            abs(targetHigh - 1f) > 0.0005f
         val rawHpfHz = if (bands.highPassHz.isFinite() && bands.highPassHz > 20f) {
             bands.highPassHz.coerceIn(20f, sampleRate * 0.40f)
         } else 0f
@@ -298,11 +411,19 @@ internal class StereoBandFilter(
             curLow = targetLow
             curMid = targetMid
             curHigh = targetHigh
+            curEqWet = if (eqTargetActive) 1f else 0f
             curHpfWet = targetHpfWet
             curHpfHz = if (rawHpfHz > 20f) rawHpfHz else 30f
             curEchoWet = targetEchoWet
             initialized = true
         }
+
+        val targetEqWet = if (
+            eqTargetActive ||
+            abs(curLow - 1f) > 0.002f ||
+            abs(curMid - 1f) > 0.002f ||
+            abs(curHigh - 1f) > 0.002f
+        ) 1f else 0f
 
         val maxDelay = sampleRate.toInt().coerceAtLeast(1)
         val delaySamples = ((bands.echoDelayMs.coerceIn(60, 950) * sampleRate) / 1000f)
@@ -312,100 +433,141 @@ internal class StereoBandFilter(
             echoL = FloatArray(maxDelay)
             echoR = FloatArray(maxDelay)
         }
-        val eL = echoL
-        val eR = echoR
         val needReverb = curReverbWet > 0.0005f || targetReverbWet > 0.0005f
         val room = if (needReverb) reverb ?: SmallRoom(sampleRate).also { reverb = it } else null
 
-        val limit = byteCount - (byteCount % 4)
-        var i = startByte - (startByte % 4)
-        var frame = 0
-        while (i < limit) {
-            curReverbWet += SMOOTH_ALPHA * (targetReverbWet - curReverbWet)
-            curMaster += SMOOTH_ALPHA * (targetMaster - curMaster)
-            curOverall += SMOOTH_ALPHA * (targetOverall - curOverall)
-            curLow += SMOOTH_ALPHA * (targetLow - curLow)
-            curMid += SMOOTH_ALPHA * (targetMid - curMid)
-            curHigh += SMOOTH_ALPHA * (targetHigh - curHigh)
-            curHpfWet += SMOOTH_ALPHA * (targetHpfWet - curHpfWet)
-            curEchoWet += SMOOTH_ALPHA * (targetEchoWet - curEchoWet)
+        val neutral = !needEcho && room == null &&
+            targetHpfWet <= 0.0005f && curHpfWet <= 0.0005f &&
+            !eqTargetActive && curEqWet <= 0.0005f &&
+            abs(curLow - 1f) <= 0.0005f &&
+            abs(curMid - 1f) <= 0.0005f &&
+            abs(curHigh - 1f) <= 0.0005f
+        val gainStable = abs(targetMaster - curMaster) <= 0.0005f && abs(targetOverall - curOverall) <= 0.0005f
 
-            val hpfActive = curHpfWet > 0.0005f || targetHpfWet > 0.0005f
-            if (hpfActive && (frame and 15) == 0) {
-                curHpfHz += 0.02f * (targetHpfHz - curHpfHz)
-                if (abs(curHpfHz - lastCoeffHpfHz) >= 1f) {
-                    hpfL.setCutoff(curHpfHz)
-                    hpfR.setCutoff(curHpfHz)
-                    lastCoeffHpfHz = curHpfHz
-                }
+        return BlockState(
+            targetMaster = targetMaster,
+            targetOverall = targetOverall,
+            targetLow = targetLow,
+            targetMid = targetMid,
+            targetHigh = targetHigh,
+            targetEqWet = targetEqWet,
+            targetHpfWet = targetHpfWet,
+            targetHpfHz = targetHpfHz,
+            targetEchoWet = targetEchoWet,
+            feedback = feedback,
+            targetReverbWet = targetReverbWet,
+            maxDelay = maxDelay,
+            delaySamples = delaySamples,
+            needEcho = needEcho,
+            eL = echoL,
+            eR = echoR,
+            room = room,
+            neutral = neutral,
+            gainStable = gainStable,
+        )
+    }
+
+    private fun stepActiveFrame(
+        left: Float,
+        right: Float,
+        state: BlockState,
+        frame: Int,
+        outPcm16: ByteArray,
+        outOffset: Int,
+    ) {
+        curReverbWet += SMOOTH_ALPHA * (state.targetReverbWet - curReverbWet)
+        curMaster += SMOOTH_ALPHA * (state.targetMaster - curMaster)
+        curOverall += SMOOTH_ALPHA * (state.targetOverall - curOverall)
+        curLow += SMOOTH_ALPHA * (state.targetLow - curLow)
+        curMid += SMOOTH_ALPHA * (state.targetMid - curMid)
+        curHigh += SMOOTH_ALPHA * (state.targetHigh - curHigh)
+        curEqWet += SMOOTH_ALPHA * (state.targetEqWet - curEqWet)
+        curHpfWet += SMOOTH_ALPHA * (state.targetHpfWet - curHpfWet)
+        curEchoWet += SMOOTH_ALPHA * (state.targetEchoWet - curEchoWet)
+
+        val hpfActive = curHpfWet > 0.0005f || state.targetHpfWet > 0.0005f
+        if (hpfActive && (frame and 15) == 0) {
+            curHpfHz += 0.02f * (state.targetHpfHz - curHpfHz)
+            if (abs(curHpfHz - lastCoeffHpfHz) >= 1f) {
+                hpfL.setCutoff(curHpfHz)
+                hpfR.setCutoff(curHpfHz)
+                lastCoeffHpfHz = curHpfHz
             }
-
-            val left = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * inputScale
-            val right = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * inputScale
-
-            lowL.step(left)
-            val lLow = lowL.low
-            val lRest = -lowL.high
-            highL.step(lRest)
-            val lMid = highL.low
-            val lHigh = -highL.high
-
-            lowR.step(right)
-            val rLow = lowR.low
-            val rRest = -lowR.high
-            highR.step(rRest)
-            val rMid = highR.low
-            val rHigh = -highR.high
-
-            var dryL = lLow * curLow + lMid * curMid + lHigh * curHigh
-            var dryR = rLow * curLow + rMid * curMid + rHigh * curHigh
-
-            if (hpfActive) {
-                hpfL.step(dryL)
-                hpfR.step(dryR)
-                dryL = dryL * (1f - curHpfWet) + hpfL.high * curHpfWet
-                dryR = dryR * (1f - curHpfWet) + hpfR.high * curHpfWet
-            }
-
-            val sendL = dryL * curOverall
-            val sendR = dryR * curOverall
-            var outL = sendL
-            var outR = sendR
-
-            if (needEcho && eL != null && eR != null) {
-                var readPos = echoWrite - delaySamples
-                if (readPos < 0) readPos += maxDelay
-                val delL = eL[readPos]
-                val delR = eR[readPos]
-                // Amortiguación cálida de agudos en la realimentación del eco (~4.5 kHz).
-                echoLpL += 0.35f * (delL - echoLpL)
-                echoLpR += 0.35f * (delR - echoLpR)
-                eL[echoWrite] = (sendL + echoLpL * feedback).coerceIn(-32768f, 32768f)
-                eR[echoWrite] = (sendR + echoLpR * feedback).coerceIn(-32768f, 32768f)
-                echoWrite = if (echoWrite + 1 >= maxDelay) 0 else echoWrite + 1
-                outL += delL * curEchoWet
-                outR += delR * curEchoWet
-            }
-
-            // La reverb se alimenta del seco (con su volumen): al cortarlo, queda su cola.
-            if (room != null) {
-                room.step(sendL, sendR)
-                outL += room.outL * curReverbWet
-                outR += room.outR * curReverbWet
-            }
-
-            outL *= curMaster
-            outR *= curMaster
-
-            val sL = if (outL.isFinite()) outL.roundToInt().coerceIn(-32768, 32767) else 0
-            val sR = if (outR.isFinite()) outR.roundToInt().coerceIn(-32768, 32767) else 0
-            buffer[i] = sL.toByte()
-            buffer[i + 1] = (sL shr 8).toByte()
-            buffer[i + 2] = sR.toByte()
-            buffer[i + 3] = (sR shr 8).toByte()
-            i += 4
-            frame++
         }
+
+        lowL.step(left)
+        apLowL.step(lowL.low)
+        val lLow = apLowL.allpass
+        highL.step(-lowL.high)
+        val lMid = highL.low
+        val lHigh = -highL.high
+
+        lowR.step(right)
+        apLowR.step(lowR.low)
+        val rLow = apLowR.allpass
+        highR.step(-lowR.high)
+        val rMid = highR.low
+        val rHigh = -highR.high
+
+        val eqL = lLow * curLow + lMid * curMid + lHigh * curHigh
+        val eqR = rLow * curLow + rMid * curMid + rHigh * curHigh
+        var dryL = left * (1f - curEqWet) + eqL * curEqWet
+        var dryR = right * (1f - curEqWet) + eqR * curEqWet
+
+        if (hpfActive) {
+            hpfL.step(dryL)
+            hpfR.step(dryR)
+            dryL = dryL * (1f - curHpfWet) + hpfL.high * curHpfWet
+            dryR = dryR * (1f - curHpfWet) + hpfR.high * curHpfWet
+        }
+
+        val sendL = dryL * curOverall
+        val sendR = dryR * curOverall
+        var outL = sendL
+        var outR = sendR
+
+        val eL = state.eL
+        val eR = state.eR
+        if (state.needEcho && eL != null && eR != null) {
+            var readPos = echoWrite - state.delaySamples
+            if (readPos < 0) readPos += state.maxDelay
+            val delL = eL[readPos]
+            val delR = eR[readPos]
+            // Amortiguación cálida de agudos en la realimentación del eco (~4.5 kHz).
+            echoLpL += 0.35f * (delL - echoLpL)
+            echoLpR += 0.35f * (delR - echoLpR)
+            eL[echoWrite] = (sendL + echoLpL * state.feedback).coerceIn(-4f, 4f)
+            eR[echoWrite] = (sendR + echoLpR * state.feedback).coerceIn(-4f, 4f)
+            echoWrite = if (echoWrite + 1 >= state.maxDelay) 0 else echoWrite + 1
+            outL += delL * curEchoWet
+            outR += delR * curEchoWet
+        }
+
+        // La reverb se alimenta del seco (con su volumen): al cortarlo, queda su cola.
+        val room = state.room
+        if (room != null) {
+            room.step(sendL, sendR)
+            outL += room.outL * curReverbWet
+            outR += room.outR * curReverbWet
+        }
+
+        outL *= curMaster
+        outR *= curMaster
+
+        writePcm16Frame(outPcm16, outOffset, outL, outR)
+    }
+
+    private fun writePcm16Frame(outPcm16: ByteArray, offset: Int, left: Float, right: Float) {
+        val sL = if (left.isFinite()) {
+            dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(left, 0.98f, 0.9995f))
+        } else 0
+        val sR = if (right.isFinite()) {
+            dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(right, 0.98f, 0.9995f))
+        } else 0
+        outPcm16[offset] = sL.toByte()
+        outPcm16[offset + 1] = (sL shr 8).toByte()
+        outPcm16[offset + 2] = sR.toByte()
+        outPcm16[offset + 3] = (sR shr 8).toByte()
     }
 
     private companion object {
@@ -448,10 +610,10 @@ internal class SmallRoom(sampleRate: Float = 48_000f) {
 
     private val scale = sampleRate / 44_100f
     private fun n(samples: Int) = (samples * scale).roundToInt().coerceAtLeast(1)
-    private val combsL = listOf(1116, 1188, 1277, 1356).map { Comb(n(it)) }
-    private val combsR = listOf(1116, 1188, 1277, 1356).map { Comb(n(it + 23)) }
-    private val apsL = listOf(556, 441).map { AllPass(n(it)) }
-    private val apsR = listOf(556, 441).map { AllPass(n(it + 23)) }
+    private val combsL = arrayOf(Comb(n(1116)), Comb(n(1188)), Comb(n(1277)), Comb(n(1356)))
+    private val combsR = arrayOf(Comb(n(1116 + 23)), Comb(n(1188 + 23)), Comb(n(1277 + 23)), Comb(n(1356 + 23)))
+    private val apsL = arrayOf(AllPass(n(556)), AllPass(n(441)))
+    private val apsR = arrayOf(AllPass(n(556 + 23)), AllPass(n(441 + 23)))
 
     var outL = 0f
         private set
@@ -462,10 +624,10 @@ internal class SmallRoom(sampleRate: Float = 48_000f) {
         val x = (inL + inR) * INPUT_GAIN
         var l = 0f
         var r = 0f
-        for (c in combsL) l += c.step(x, ROOM, DAMP)
-        for (c in combsR) r += c.step(x, ROOM, DAMP)
-        for (a in apsL) l = a.step(l)
-        for (a in apsR) r = a.step(r)
+        for (idx in combsL.indices) l += combsL[idx].step(x, ROOM, DAMP)
+        for (idx in combsR.indices) r += combsR[idx].step(x, ROOM, DAMP)
+        for (idx in apsL.indices) l = apsL[idx].step(l)
+        for (idx in apsR.indices) r = apsR[idx].step(r)
         outL = if (l.isFinite()) l * OUT_GAIN else 0f
         outR = if (r.isFinite()) r * OUT_GAIN else 0f
     }
@@ -540,6 +702,33 @@ internal class WsolaTimeStretch(
     }
 
     /**
+     * Procesa [frameCount] frames Float32 entrelazados normalizados y emite Float32 sin cuantización intermedia.
+     * Cuando nunca se activó el tempo-nudge, reenvía el array original sin copia ni latencia.
+     */
+    fun processFloats(input: FloatArray, frameCount: Int, outputSink: (FloatArray, Int) -> Unit) {
+        val validFrames = minOf(frameCount, input.size / 2).coerceAtLeast(0)
+        if (validFrames <= 0) return
+        if (!engaged && abs(targetTempo - 1f) <= ENGAGE_EPS) {
+            sourceFramesConsumed += validFrames
+            outputSink(input, validFrames)
+            return
+        }
+        if (!engaged) {
+            engaged = true
+            currentTempo = targetTempo
+        }
+        ensureCapacity(inSize + validFrames)
+        var fi = 0
+        for (f in 0 until validFrames) {
+            inL[inSize + f] = input[fi]
+            inR[inSize + f] = input[fi + 1]
+            fi += 2
+        }
+        inSize += validFrames
+        advanceWsola(outputSink)
+    }
+
+    /**
      * Procesa [byteCount] bytes s16le estéreo y devuelve los bytes resultantes (siempre múltiplo de 4).
      * Cuando nunca se activó el tempo-nudge, devuelve el mismo rango sin copiar ni añadir latencia.
      */
@@ -559,16 +748,19 @@ internal class WsolaTimeStretch(
         ensureCapacity(inSize + newFrames)
         var bi = 0
         for (f in 0 until newFrames) {
-            inL[inSize + f] = (((inputBytes[bi + 1].toInt() and 255) shl 8) or (inputBytes[bi].toInt() and 255)).toShort().toFloat()
-            inR[inSize + f] = (((inputBytes[bi + 3].toInt() and 255) shl 8) or (inputBytes[bi + 2].toInt() and 255)).toShort().toFloat()
+            inL[inSize + f] = (((inputBytes[bi + 1].toInt() and 255) shl 8) or (inputBytes[bi].toInt() and 255)).toShort() / 32_767f
+            inR[inSize + f] = (((inputBytes[bi + 3].toInt() and 255) shl 8) or (inputBytes[bi + 2].toInt() and 255)).toShort() / 32_767f
             bi += 4
         }
         inSize += newFrames
+        advanceWsola { floats, outFrames -> emitFloatsAsPcm16(floats, outFrames, outputSink) }
+    }
 
+    private fun advanceWsola(outputSink: (FloatArray, Int) -> Unit) {
         if (!hasPrev) {
             if (inSize < WINDOW) return
             // Primer bloque: emitimos los primeros Hs frames tal cual y guardamos los siguientes Hs como cola.
-            emitPcm(inL, inR, 0, HOP_S, outputSink)
+            emitFloatSpan(inL, inR, 0, HOP_S, outputSink)
             for (k in 0 until HOP_S) {
                 prevTailL[k] = inL[HOP_S + k]
                 prevTailR[k] = inR[HOP_S + k]
@@ -579,7 +771,7 @@ internal class WsolaTimeStretch(
             sourceFramesConsumed = baseDiscardedFrames + HOP_S
         }
 
-        val outBuf = ByteArray(HOP_S * 4)
+        val outBuf = hopOutFloats
         while (true) {
             currentTempo += 0.05f * (targetTempo - currentTempo)
             if (abs(targetTempo - 1f) <= ENGAGE_EPS && abs(currentTempo - 1f) <= ENGAGE_EPS && refOffset + HOP_S <= inSize) {
@@ -588,19 +780,14 @@ internal class WsolaTimeStretch(
                 for (k in 0 until HOP_S) {
                     val wF = hannFall[k]
                     val wR = hannRise[k]
-                    val sL = (prevTailL[k] * wF + inL[refOffset + k] * wR).roundToInt().coerceIn(-32768, 32767)
-                    val sR = (prevTailR[k] * wF + inR[refOffset + k] * wR).roundToInt().coerceIn(-32768, 32767)
-                    outBuf[oi] = sL.toByte()
-                    outBuf[oi + 1] = (sL shr 8).toByte()
-                    outBuf[oi + 2] = sR.toByte()
-                    outBuf[oi + 3] = (sR shr 8).toByte()
-                    oi += 4
+                    outBuf[oi++] = prevTailL[k] * wF + inL[refOffset + k] * wR
+                    outBuf[oi++] = prevTailR[k] * wF + inR[refOffset + k] * wR
                 }
-                outputSink(outBuf, outBuf.size)
+                outputSink(outBuf, HOP_S)
                 val tailStart = refOffset + HOP_S
                 val remFrames = inSize - tailStart
                 if (remFrames > 0) {
-                    emitPcm(inL, inR, tailStart, remFrames, outputSink)
+                    emitFloatSpan(inL, inR, tailStart, remFrames, outputSink)
                 }
                 baseDiscardedFrames += inSize
                 sourceFramesConsumed = baseDiscardedFrames
@@ -623,17 +810,12 @@ internal class WsolaTimeStretch(
             for (k in 0 until HOP_S) {
                 val wF = hannFall[k]
                 val wR = hannRise[k]
-                val sL = (prevTailL[k] * wF + inL[best + k] * wR).roundToInt().coerceIn(-32768, 32767)
-                val sR = (prevTailR[k] * wF + inR[best + k] * wR).roundToInt().coerceIn(-32768, 32767)
-                outBuf[oi] = sL.toByte()
-                outBuf[oi + 1] = (sL shr 8).toByte()
-                outBuf[oi + 2] = sR.toByte()
-                outBuf[oi + 3] = (sR shr 8).toByte()
-                oi += 4
+                outBuf[oi++] = prevTailL[k] * wF + inL[best + k] * wR
+                outBuf[oi++] = prevTailR[k] * wF + inR[best + k] * wR
                 prevTailL[k] = inL[best + HOP_S + k]
                 prevTailR[k] = inR[best + HOP_S + k]
             }
-            outputSink(outBuf, outBuf.size)
+            outputSink(outBuf, HOP_S)
 
             refOffset = best + HOP_S
             nominalOffset += HOP_S * currentTempo
@@ -654,62 +836,103 @@ internal class WsolaTimeStretch(
         }
     }
 
-    fun flush(outputSink: (ByteArray, Int) -> Unit) {
+    fun flushFloats(outputSink: (FloatArray, Int) -> Unit) {
         if (!engaged) return
         if (hasPrev) {
-            emitPcm(prevTailL, prevTailR, 0, HOP_S, outputSink)
+            emitFloatSpan(prevTailL, prevTailR, 0, HOP_S, outputSink)
             hasPrev = false
         }
         if (refOffset < inSize) {
-            emitPcm(inL, inR, refOffset, inSize - refOffset, outputSink)
-            inSize = 0
+            emitFloatSpan(inL, inR, refOffset, inSize - refOffset, outputSink)
         }
+        baseDiscardedFrames += inSize
+        sourceFramesConsumed = maxOf(sourceFramesConsumed, baseDiscardedFrames)
+        inSize = 0
+        refOffset = 0
+        engaged = false
+    }
+
+    fun flush(outputSink: (ByteArray, Int) -> Unit) {
+        flushFloats { floats, outFrames -> emitFloatsAsPcm16(floats, outFrames, outputSink) }
     }
 
     private fun findBestOffset(ref: Int, start: Int, end: Int): Int {
         if (ref + HOP_S > inSize) return ((start + end) / 2).coerceIn(start, end)
         var bestPos = ((start + end) / 2).coerceIn(start, end)
         var bestScore = Double.NEGATIVE_INFINITY
-        // Submuestreo de paso 4 para búsqueda rápida y estable en tiempo real.
         var pos = start
         while (pos <= end) {
-            var corr = 0.0
-            var normA = 0.0
-            var normB = 0.0
-            var k = 0
-            while (k < HOP_S) {
-                val a = inL[ref + k] + inR[ref + k]
-                val b = inL[pos + k] + inR[pos + k]
-                corr += a * b
-                normA += a * a
-                normB += b * b
-                k += 4
-            }
-            val denom = kotlin.math.sqrt(normA * normB)
-            val score = if (denom > 1e-3) corr / denom else 0.0
+            val score = windowCorrelation(ref, pos, step = 4)
             if (score > bestScore) {
                 bestScore = score
                 bestPos = pos
             }
             pos += 4
         }
+        val fineStart = (bestPos - 3).coerceAtLeast(start)
+        val fineEnd = (bestPos + 3).coerceAtMost(end)
+        for (p in fineStart..fineEnd) {
+            if (p == bestPos) continue
+            val score = windowCorrelation(ref, p, step = 2)
+            if (score > bestScore) {
+                bestScore = score
+                bestPos = p
+            }
+        }
         return bestPos
     }
 
-    private fun emitPcm(l: FloatArray, r: FloatArray, offset: Int, frames: Int, outputSink: (ByteArray, Int) -> Unit) {
+    private fun windowCorrelation(ref: Int, pos: Int, step: Int): Double {
+        var corr = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        var k = 0
+        while (k < HOP_S) {
+            val a = (inL[ref + k] + inR[ref + k]).toDouble()
+            val b = (inL[pos + k] + inR[pos + k]).toDouble()
+            corr += a * b
+            normA += a * a
+            normB += b * b
+            k += step
+        }
+        val denom = kotlin.math.sqrt(normA * normB)
+        return if (denom > 1e-12) corr / denom else 0.0
+    }
+
+    private val hopOutFloats = FloatArray(HOP_S * 2)
+    private var emitFloatScratch = FloatArray(0)
+    private var emitPcmScratch = ByteArray(0)
+
+    private fun emitFloatSpan(l: FloatArray, r: FloatArray, offset: Int, frames: Int, outputSink: (FloatArray, Int) -> Unit) {
         if (frames <= 0) return
-        val out = ByteArray(frames * 4)
+        val needed = frames * 2
+        if (emitFloatScratch.size < needed) emitFloatScratch = FloatArray(needed)
+        val out = emitFloatScratch
         var oi = 0
         for (f in 0 until frames) {
-            val sL = l[offset + f].roundToInt().coerceIn(-32768, 32767)
-            val sR = r[offset + f].roundToInt().coerceIn(-32768, 32767)
+            out[oi++] = l[offset + f]
+            out[oi++] = r[offset + f]
+        }
+        outputSink(out, frames)
+    }
+
+    private fun emitFloatsAsPcm16(floats: FloatArray, frames: Int, outputSink: (ByteArray, Int) -> Unit) {
+        if (frames <= 0) return
+        val needed = frames * 4
+        if (emitPcmScratch.size < needed) emitPcmScratch = ByteArray(needed)
+        val out = emitPcmScratch
+        var fi = 0
+        var oi = 0
+        for (f in 0 until frames) {
+            val sL = (floats[fi++].coerceIn(-1f, 1f) * 32_767f).roundToInt()
+            val sR = (floats[fi++].coerceIn(-1f, 1f) * 32_767f).roundToInt()
             out[oi] = sL.toByte()
             out[oi + 1] = (sL shr 8).toByte()
             out[oi + 2] = sR.toByte()
             out[oi + 3] = (sR shr 8).toByte()
             oi += 4
         }
-        outputSink(out, out.size)
+        outputSink(out, needed)
     }
 
     private fun ensureCapacity(needed: Int) {

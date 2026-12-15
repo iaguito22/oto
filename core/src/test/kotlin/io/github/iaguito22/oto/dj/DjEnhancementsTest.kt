@@ -256,10 +256,10 @@ class DjEnhancementsTest {
 
     @Test
     fun adhdSegmentCalculationAndModePlayback() = runBlocking {
-        // Cancion estandar de 3:20 (200s) sin letra: salta intro (~22-28%) y dura ~70-110s con fadeOut antes del final.
+        // Cancion estandar de 3:20 (200s) sin letra: salta intro (~20-30%) y dura ~38-68s con fadeOut antes del final.
         val seg = AdhdPlanner.segment(200_000L, trackId = "track-1", crossfadeMs = 4_000L, mood = DjMood.Auto)!!
         assertTrue("startMs (${seg.startMs}) debe saltar intro", seg.startMs in 20_000L..70_000L)
-        assertTrue("clipDurationMs (${seg.clipDurationMs}) debe estar en 70-110s", seg.clipDurationMs in 70_000L..110_000L)
+        assertTrue("clipDurationMs (${seg.clipDurationMs}) debe estar en 38-68s", seg.clipDurationMs in AdhdPlanner.MIN_CLIP_MS..AdhdPlanner.MAX_CLIP_MS)
         assertEquals(seg.endMs - seg.startMs, seg.clipDurationMs)
         assertEquals(4_000L, seg.mixOutDurationMs)
         assertEquals(seg.endMs - seg.mixOutDurationMs, seg.fadeOutStartMs)
@@ -270,10 +270,10 @@ class DjEnhancementsTest {
         assertEquals(0L, shortSeg.startMs)
         assertEquals(38_000L, shortSeg.endMs)
 
-        // Cancion larga (7 min): no salta demasiado lejos y mantiene clip <= 110s.
+        // Cancion larga (7 min): no salta demasiado lejos y mantiene clip en 38-68s.
         val longSeg = AdhdPlanner.segment(420_000L, trackId = "long", crossfadeMs = 5_000L, mood = DjMood.Chill)!!
-        assertTrue(longSeg.startMs in 70_000L..110_000L)
-        assertTrue(longSeg.clipDurationMs in 70_000L..110_000L)
+        assertTrue(longSeg.startMs in 40_000L..110_000L)
+        assertTrue(longSeg.clipDurationMs in AdhdPlanner.MIN_CLIP_MS..AdhdPlanner.MAX_CLIP_MS)
 
         // Duracion invalida: null.
         assertNull(AdhdPlanner.segment(0L))
@@ -296,7 +296,7 @@ class DjEnhancementsTest {
         val dj = Dj(profile, catalog, Memory(null), this, Random(1), mode = DjMode.Adhd)
         val first = dj.start()!!
         val computedSeg = dj.adhdSegment(first, durationMs = 210_000L)!!
-        assertTrue(computedSeg.clipDurationMs in 70_000L..110_000L)
+        assertTrue(computedSeg.clipDurationMs in AdhdPlanner.MIN_CLIP_MS..AdhdPlanner.MAX_CLIP_MS)
         // Simula escuchar el clip completo (~55s de una pista total de 210s) -> recompensa alta en modo ADHD.
         dj.heard(first.id, computedSeg.clipDurationMs, 210_000L)
         assertTrue((dj.picks.last().reward ?: 0.0) >= 0.75)
@@ -305,7 +305,7 @@ class DjEnhancementsTest {
         val withDurTrack = Track("cat-1", "Catalog Song", listOf("Art 1"), listOf("a-1"), seconds = 180)
         val autoSeg = withDurTrack.adhdSegment(mood = DjMood.Energia)!!
         assertTrue(autoSeg.startMs in 18_000L..68_000L)
-        assertTrue(autoSeg.clipDurationMs in 70_000L..110_000L)
+        assertTrue(autoSeg.clipDurationMs in AdhdPlanner.MIN_CLIP_MS..AdhdPlanner.MAX_CLIP_MS)
         dj.setMode(DjMode.Normal)
         assertEquals(DjMode.Normal, dj.mode)
     }

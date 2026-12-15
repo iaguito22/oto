@@ -40,6 +40,19 @@ internal data class DropCutScript(
 }
 
 internal object DesktopTransitionPlanner {
+    /**
+     * El puente pre-renderizado que se arma para [plan]: null si no lo hay, si pasa del final de A o si pisa un estribillo.
+     * También «Enlace al final» (Iago, 12/12: como en el móvil); sin puente, ese plan no mezcla y queda el respaldo.
+     */
+    fun bridgeSpecFor(
+        plan: DjTransitionPlan?,
+        durationMs: Long,
+        outgoingSections: List<SongSection>,
+        incomingSections: List<SongSection>,
+    ): io.github.iaguito22.oto.dj.DjBridgeSpec? = plan?.bridgeSpec?.takeIf {
+        it.cueOutEndMs <= durationMs && ChorusSafety.allows(it, outgoingSections, incomingSections)
+    }
+
     /** El corte en drop del plan ([DjBridgeStyle.EnergyDropCut]) como cambios de mezcla en cada canción. */
     fun dropCutScript(spec: io.github.iaguito22.oto.dj.DjBridgeSpec): DropCutScript {
         val cut = spec.cueOutEndMs
@@ -54,18 +67,25 @@ internal object DesktopTransitionPlanner {
         val beat = 60_000.0 / bpm
         // El eco repite el último beat antes del corte: cabe en lo que suena desde que empieza la mezcla.
         val echoDelay = minOf(spec.echoDelayMs.toLong(), pickup - 120L).coerceIn(200L, 950L).toInt()
-        val breath = (beat * 0.9).toLong().coerceIn(200L, gap / 2)
-        val riser = beat.toLong().coerceIn(300L, 700L).coerceAtMost(gap / 2)
+        // Como el puente (`DjBridgeRenderer.renderEnergyDropCut`, 11/12): A baja en su último pulso, la cola no se ahoga a
+        // −36 dB (se apaga sola y cede su sitio al riser de B) y B asoma antes y entra en su «1» un poco por debajo.
+        val usualFade = (beat * 0.75).toLong().coerceIn(300L, pickup)
+        // Si la última palabra de A acaba tarde, el plan acorta la bajada (`DjBridgeSpec.exitFadeMs`, votos del 11/12:
+        // «cortan el romance»): A no baja encima de ella.
+        val fade = if (spec.exitFadeMs > 0L) minOf(usualFade, spec.exitFadeMs) else usualFade
+        val breath = (beat * 0.8).toLong().coerceIn(200L, gap / 2)
+        val riser = maxOf((beat * 1.5).toLong(), gap * 6 / 10).coerceIn(450L, 1_800L).coerceAtMost(gap * 9 / 10)
         val fill = MixBands(echoWet = 0.001f, echoFeedback = 0.5f, echoDelayMs = echoDelay, reverbWet = 0.001f)
         // Como el puente del móvil (`DjBridgeRenderer.renderEnergyDropCut`: 0,72 eco + 0,22 reverb): la cola, por debajo del seco.
         val tail = MixBands(overall = 0f, echoWet = 0.6f, echoFeedback = 0.5f, echoDelayMs = echoDelay, reverbWet = 0.18f)
-        val ducked = tail.copy(echoWet = 0.02f, reverbWet = 0.01f)
+        val fading = tail.copy(echoWet = 0.25f, reverbWet = 0.08f)
         val outgoing = listOf(
             BandsCue(cut - pickup - 50L, fill),
-            BandsCue(cut, tail),
+            BandsCue(cut - fade, fill),
+            BandsCue(cut, tail, ramp = true),
             BandsCue(cut + gap - breath, tail),
-            BandsCue(cut + gap, ducked, ramp = true),
-            BandsCue(cut + gap + 300L, ducked.copy(echoWet = 0f, reverbWet = 0f), ramp = true),
+            BandsCue(cut + gap, fading, ramp = true),
+            BandsCue(cut + gap + 250L, fading.copy(echoWet = 0f, reverbWet = 0f), ramp = true),
         )
         val entry = spec.entryInMs
         val riserFrom = entry - riser
@@ -73,10 +93,13 @@ internal object DesktopTransitionPlanner {
         val incoming = buildList {
             add(BandsCue(0L, MixBands(overall = 0f)))
             if (riserFrom > bStart) {
-                add(BandsCue(riserFrom, MixBands(overall = 0.12f, low = 0.15f, mid = 0.35f, high = 0.1f)))
-                add(BandsCue(entry - 15L, MixBands(overall = 0.55f, low = 0.5f, mid = 1f, high = 1f), ramp = true))
+                add(BandsCue(riserFrom, MixBands(overall = 0.16f, low = 0.15f, mid = 0.35f, high = 0.1f)))
+                add(BandsCue(entry - 15L, MixBands(overall = 0.8f, low = 0.5f, mid = 1f, high = 1f), ramp = true))
+                add(BandsCue(entry, MixBands(overall = 0.8f)))
+            } else {
+                add(BandsCue(entry, MixBands(overall = 0.55f)))
             }
-            add(BandsCue(entry, MixBands.NEUTRAL))
+            add(BandsCue(entry + 350L, MixBands.NEUTRAL, ramp = true))
         }
         return DropCutScript(cut, gap, entry, bStart, outgoing, incoming)
     }
@@ -104,6 +127,7 @@ internal object DesktopTransitionPlanner {
         // Plan sin mezcla (no cabe sin pisar un estribillo): en DJ rápido el trozo sigue saliendo por su salida corta,
         // que ya respeta estribillos y uniones; sin trozo, hasta el final natural. Antes también el DJ rápido esperaba al
         // final y la canción sonaba entera (medido en el móvil el 17/11; Android ya sale por el trozo).
+        // «Enlace al final» con su puente armado lo toca el motor ([bridgeSpecFor]); esto solo decide si no se armó.
         if (plan?.bridgeSpec?.style == DjBridgeStyle.OutroTail) return TransitionAction.None
         if (plan != null && plan.fadeDurationMs <= 0L) {
             return if (adhdSegment != null && phraseSafeExit(adhdSegment, adhdSegment.endMs, outgoingSections, durationMs) < durationMs &&

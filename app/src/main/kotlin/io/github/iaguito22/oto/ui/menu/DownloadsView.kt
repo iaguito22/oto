@@ -93,14 +93,23 @@ internal fun DownloadsView(
     val playlists by prefs.playlists.collectAsStateWithLifecycle(initialValue = null)
     val liked by prefs.likedList.collectAsStateWithLifecycle(initialValue = null)
     // Lo que ocupan: se vuelve a medir cada vez que acaba (o se quita) alguna.
-    val done = states.count { it.value == Download.STATE_COMPLETED }
+    val done = remember(states) { states.count { it.value == Download.STATE_COMPLETED } }
     val size by produceState(0L, done) { value = withContext(Dispatchers.IO) { app.downloads.bytes() } }
     var confirm by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(confirm) { if (confirm != null) { delay(3000); confirm = null } }
 
-    val lists = listIds?.filter { "dl:$it" !in gone }?.mapNotNull { id -> if (id == LIKED_ID) liked else playlists?.firstOrNull { it.id == id } }.orEmpty()
-    val songs = singles.orEmpty().filter { "ds:${it.id}" !in gone }
-    val isDone = { id: String -> states[id] == Download.STATE_COMPLETED }
+    val lists = remember(listIds, playlists, liked, gone) {
+        val byId = playlists?.associateBy { it.id }.orEmpty()
+        listIds?.filter { "dl:$it" !in gone }?.mapNotNull { id -> if (id == LIKED_ID) liked else byId[id] }.orEmpty()
+    }
+    val songs = remember(singles, gone) { singles.orEmpty().filter { "ds:${it.id}" !in gone } }
+    val all = remember(lists, songs, states) {
+        val seen = HashSet<String>()
+        val out = ArrayList<Heard>()
+        for (l in lists) for (s in l.songs) if (states[s.id] == Download.STATE_COMPLETED && seen.add(s.id)) out.add(s)
+        for (s in songs) if (states[s.id] == Download.STATE_COMPLETED && seen.add(s.id)) out.add(s)
+        out
+    }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.lg)) {
         item(key = "head") {
@@ -109,10 +118,10 @@ internal fun DownloadsView(
                     RoundIcon(R.drawable.ic_arrow_back, onClick = onBack)
                     Text("Descargas", style = OtoType.title, color = c.text)
                 }
-                val pending = states.count { it.value != Download.STATE_COMPLETED }
+                val pending = states.size - done
                 val line = buildList {
                     // Lo que se acaba de quitar (y aún se puede deshacer) ya no cuenta.
-                    add(count((lists.flatMap { it.songs } + songs).distinctBy { it.id }.count { isDone(it.id) }) + if (size > 0) " · ${bytes(size)}" else "")
+                    add(count(all.size) + if (size > 0) " · ${bytes(size)}" else "")
                     if (pending > 0) add(
                         when {
                             waiting && saver -> "$pending esperando al wifi"
@@ -122,9 +131,6 @@ internal fun DownloadsView(
                     )
                 }.joinToString(" · ")
                 if (states.isNotEmpty()) Text("Suenan sin conexión. $line", style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(horizontal = Space.md))
-                val all = remember(lists, songs, states) {
-                    (lists.flatMap { it.songs } + songs).distinctBy { it.id }.filter { isDone(it.id) }
-                }
                 if (all.isNotEmpty()) Row(
                     Modifier.padding(start = Space.md, top = Space.md),
                     verticalAlignment = Alignment.CenterVertically,
@@ -144,7 +150,7 @@ internal fun DownloadsView(
         }
         if (lists.isNotEmpty()) item(key = "listsTitle") { Label("Listas") }
         items(lists, key = { "l:" + it.id }) { l ->
-            val got = l.songs.count { isDone(it.id) }
+            val got = remember(l.songs, states) { l.songs.count { states[it.id] == Download.STATE_COMPLETED } }
             ListRow(
                 l,
                 if (got == l.songs.size) "Descargada · ${count(got)}" else "Bajando · $got de ${l.songs.size}",
@@ -158,7 +164,7 @@ internal fun DownloadsView(
         items(songs, key = { "s:" + it.id }) { h ->
             SongRow(
                 h.title, h.artist, h.artwork, h.id == currentId,
-                onClick = { play(h.toSong()) }, onLongClick = { onHold(h.toSong()) }, downloaded = isDone(h.id),
+                onClick = { play(h.toSong()) }, onLongClick = { onHold(h.toSong()) }, downloaded = states[h.id] == Download.STATE_COMPLETED,
                 modifier = Modifier.animateItem(),
                 trailing = { RemoveButton { onRemoveSong(h) } },
             )

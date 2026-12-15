@@ -140,9 +140,12 @@ private fun SignedIn(s: Session, copy: CloudState, onSignOut: () -> Unit) {
         Spacer(Modifier.height(Space.md))
         val app=LocalContext.current.applicationContext as OtoApp
         val lists by app.prefs.playlists.collectAsStateWithLifecycle(initialValue=emptyList())
+        val scheme = remember(c.accent, c.onAccent, c.base, c.text) {
+            androidx.compose.material3.darkColorScheme(primary = c.accent, onPrimary = c.onAccent, surface = c.base, onSurface = c.text, background = c.base, onBackground = c.text, surfaceTint = Color.Transparent)
+        }
         androidx.compose.material3.MaterialTheme(
-            colorScheme=androidx.compose.material3.darkColorScheme(primary=c.accent,onPrimary=c.onAccent,surface=c.base,onSurface=c.text,background=c.base,onBackground=c.text,surfaceTint=Color.Transparent),
-            typography=androidx.compose.material3.Typography(titleLarge=OtoType.title,bodyMedium=OtoType.body,bodySmall=OtoType.rowSub,labelLarge=OtoType.rowTitle,labelSmall=OtoType.rowSub),
+            colorScheme = scheme,
+            typography = AccountTypography,
         ) { androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides c.text) { CloudChoices(app.cloud,lists) } }
         if(copy is CloudState.Working || copy is CloudState.Failed) Text(copyText(copy),style=OtoType.rowSub,color=c.textMuted,modifier=Modifier.padding(Space.md))
         Spacer(Modifier.height(Space.md))
@@ -191,8 +194,21 @@ private fun SignInPage(email: String?, modifier: Modifier, onSession: (Session) 
                 loadUrl("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com" + email?.let { "&Email=" + Uri.encode(it) }.orEmpty())
             }
         },
+        onRelease = { wv ->
+            wv.stopLoading()
+            wv.webViewClient = WebViewClient()
+            wv.destroy()
+        },
     )
 }
+
+private val AccountTypography = androidx.compose.material3.Typography(
+    titleLarge = OtoType.title,
+    bodyMedium = OtoType.body,
+    bodySmall = OtoType.rowSub,
+    labelLarge = OtoType.rowTitle,
+    labelSmall = OtoType.rowSub,
+)
 
 /** Las cookies (con SAPISID, la que firma las peticiones) y la configuración de la página; tarda un poco en estar. */
 private suspend fun read(view: WebView): Session? {

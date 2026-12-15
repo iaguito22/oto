@@ -15,10 +15,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.PI
@@ -130,33 +133,95 @@ private fun DrawScope.drawLasers(sc: WallpaperScene, g: Geometry) {
     }
 }
 
+private val PART_ALPHAS = floatArrayOf(.25f, .55f, .9f)
+private val STAR_WIDTHS = floatArrayOf(1f, 1.6f, 2.4f)
+private val NCS_LAG = intArrayOf(0, 2, 4, 6, 9, 12)
+private val NCS_SMOOTH = intArrayOf(0, 1, 1, 2, 2, 3)
+private val NCS_EX = floatArrayOf(1.5f, 1.4f, 1.3f, 1.2f, 1.1f, 1f)
+private val DOT_SCALES = floatArrayOf(.8f, 1f, 1.2f)
+private val DOT_ALPHAS = floatArrayOf(.18f, .45f, .9f)
+private var ringScratch = FloatArray(384)
+private val mallaCos = FloatArray(192) { i -> cos(i.toFloat() / 192f * TAU) }
+private val mallaSin = FloatArray(192) { i -> sin(i.toFloat() / 192f * TAU) }
+
+// Esfera de puntos precalculada (14 * 34 = 476 puntos) sin sin/cos estáticos por fotograma.
+private const val DOT_LA = 14
+private const val DOT_LO = 34
+private const val DOT_COUNT = DOT_LA * DOT_LO
+private val dotPh = FloatArray(DOT_COUNT)
+private val dotTh = FloatArray(DOT_COUNT)
+private val dotUx = FloatArray(DOT_COUNT)
+private val dotUy = FloatArray(DOT_COUNT)
+private val dotUz = FloatArray(DOT_COUNT)
+private val dotReady = run {
+    var k = 0
+    for (la in 1 until 15) {
+        val ph = -PI.toFloat() / 2 + la / 15f * PI.toFloat(); val cp = cos(ph); val spp = sin(ph)
+        for (lo in 0 until DOT_LO) {
+            val th = lo / 34f * TAU
+            dotPh[k] = ph; dotTh[k] = th
+            dotUx[k] = cp * cos(th); dotUy[k] = spp; dotUz[k] = cp * sin(th)
+            k++
+        }
+    }
+    true
+}
+
+// Buffers reutilizados para drawPoints nativo de Skia (cero asignaciones de Rect por punto).
+private val sphereNearPts = FloatArray(GLAT * GLON * 2)
+private val sphereMidPts = FloatArray(GLAT * GLON * 2)
+private val dotPts = Array(3) { FloatArray(DOT_COUNT * 2) }
+private val skiaPointPaint = org.jetbrains.skia.Paint().apply {
+    isAntiAlias = false
+    strokeCap = org.jetbrains.skia.PaintStrokeCap.SQUARE
+    blendMode = org.jetbrains.skia.BlendMode.PLUS
+}
+
 private fun DrawScope.drawParticles(sc: WallpaperScene, g: Geometry) {
     val p = sc.p; if (!p.particulas) return
     val ty = p.tipoPart
-    val cols = arrayOf(hsl(sc.h1, sc.sat * .7f, .75f), hsl(sc.h2, sc.sat * .7f, .8f))
-    val alphas = floatArrayOf(.25f, .55f, .9f)
-    for (ci in 0..1) for (ab in 0..2) {
-        val path = pooledPath(); var any = false
-        for (i in 0 until WallpaperScene.PM) {
-            if (sc.life[i] <= 0f || sc.pc[i].toInt() != ci) continue
-            if (ty == "estrellas") {
-                val z = sc.pz[i]; val x = g.cx + sc.px[i] / z; val y = g.cy + sc.py[i] / z
-                if (x < -50 || y < -50 || x > g.W + 50 || y > g.H + 50) { sc.life[i] = 0f; continue }
-                val fin = clamp((4 - z) / 1.2f, 0f, 1f) * clamp((z - .3f) / .4f, 0f, 1f)
-                if (min(2, floor(fin * 3).toInt()) != ab) continue; any = true
-                val zp = z + .05f + .25f * sc.audio.punch
-                path.moveTo(g.cx + sc.px[i] / zp, g.cy + sc.py[i] / zp); path.lineTo(x, y)
-                continue
+    val c0 = hsl(sc.h1, sc.sat * .7f, .75f)
+    val c1 = hsl(sc.h2, sc.sat * .7f, .8f)
+    val paths = Array(6) { pooledPath() }
+    val has = BooleanArray(6)
+    val isStars = ty == "estrellas"
+    val isDust = ty == "polvo"
+    for (i in 0 until WallpaperScene.PM) {
+        val lf = sc.life[i]
+        if (lf <= 0f) continue
+        val ci = sc.pc[i].toInt()
+        if (ci !in 0..1) continue
+        if (isStars) {
+            val z = sc.pz[i]; val x = g.cx + sc.px[i] / z; val y = g.cy + sc.py[i] / z
+            if (x < -50 || y < -50 || x > g.W + 50 || y > g.H + 50) { sc.life[i] = 0f; continue }
+            val fin = clamp((4 - z) / 1.2f, 0f, 1f) * clamp((z - .3f) / .4f, 0f, 1f)
+            val ab = min(2, floor(fin * 3).toInt()).coerceAtLeast(0)
+            val bucket = ci * 3 + ab
+            has[bucket] = true
+            val zp = z + .05f + .25f * sc.audio.punch
+            paths[bucket].moveTo(g.cx + sc.px[i] / zp, g.cy + sc.py[i] / zp)
+            paths[bucket].lineTo(x, y)
+        } else {
+            val fin = lf / sc.maxLife[i]
+            val ab = min(2, floor(fin * 3).toInt()).coerceAtLeast(0)
+            val bucket = ci * 3 + ab
+            has[bucket] = true
+            if (isDust) paths[bucket].addOval(Rect(Offset(sc.px[i], sc.py[i]), sc.psz[i]))
+            else {
+                paths[bucket].moveTo(sc.px[i], sc.py[i])
+                paths[bucket].lineTo(sc.px[i] - sc.pvx[i] * .035f, sc.py[i] - sc.pvy[i] * .035f)
             }
-            val fin = sc.life[i] / sc.maxLife[i]
-            if (min(2, floor(fin * 3).toInt()) != ab) continue; any = true
-            if (ty == "polvo") path.addOval(Rect(Offset(sc.px[i], sc.py[i]), sc.psz[i]))
-            else { path.moveTo(sc.px[i], sc.py[i]); path.lineTo(sc.px[i] - sc.pvx[i] * .035f, sc.py[i] - sc.pvy[i] * .035f) }
         }
-        if (!any) continue
-        val a = alphas[ab] * (if (ty == "polvo") .7f else 1f)
-        if (ty == "polvo") drawPath(path, cols[ci], alpha = a, blendMode = PLUS)
-        else drawPath(path, cols[ci], alpha = a, style = Stroke((if (ty == "estrellas") floatArrayOf(1f, 1.6f, 2.4f)[ab] else 1.3f) * g.d * p.tamPart, cap = StrokeCap.Round), blendMode = PLUS)
+    }
+    for (ci in 0..1) {
+        val col = if (ci == 0) c0 else c1
+        for (ab in 0..2) {
+            val bucket = ci * 3 + ab
+            if (!has[bucket]) continue
+            val a = PART_ALPHAS[ab] * (if (isDust) .7f else 1f)
+            if (isDust) drawPath(paths[bucket], col, alpha = a, blendMode = PLUS)
+            else drawPath(paths[bucket], col, alpha = a, style = Stroke((if (isStars) STAR_WIDTHS[ab] else 1.3f) * g.d * p.tamPart, cap = StrokeCap.Round), blendMode = PLUS)
+        }
     }
 }
 
@@ -175,15 +240,16 @@ private fun DrawScope.drawBottomBars(sc: WallpaperScene, g: Geometry) {
 }
 
 /** Curva suave que pasa por los puntos medios (pts = x0,y0,x1,y1…). */
-private fun closedPath(pts: FloatArray, k: Float = 1f): Path {
-    val n = pts.size / 2; val path = pooledPath()
-    path.moveTo((pts[(n - 1) * 2] + pts[0]) / 2 * k, (pts[(n - 1) * 2 + 1] + pts[1]) / 2 * k)
-    for (i in 0 until n) { val j = (i + 1) % n; path.quadraticTo(pts[i * 2] * k, pts[i * 2 + 1] * k, (pts[i * 2] + pts[j * 2]) / 2 * k, (pts[i * 2 + 1] + pts[j * 2 + 1]) / 2 * k) }
+private fun closedPath(pts: FloatArray, count: Int = pts.size / 2, k: Float = 1f): Path {
+    val path = pooledPath()
+    path.moveTo((pts[(count - 1) * 2] + pts[0]) / 2 * k, (pts[(count - 1) * 2 + 1] + pts[1]) / 2 * k)
+    for (i in 0 until count) { val j = (i + 1) % count; path.quadraticTo(pts[i * 2] * k, pts[i * 2 + 1] * k, (pts[i * 2] + pts[j * 2]) / 2 * k, (pts[i * 2 + 1] + pts[j * 2 + 1]) / 2 * k) }
     path.close(); return path
 }
 
-private fun ringPts(sc: WallpaperScene, n: Int, rot: Float, rf: (u: Float, q: Float) -> Float): FloatArray {
-    val pts = FloatArray(n * 2)
+private inline fun ringPts(sc: WallpaperScene, n: Int, rot: Float, rf: (u: Float, q: Float) -> Float): FloatArray {
+    if (ringScratch.size < n * 2) ringScratch = FloatArray(n * 2)
+    val pts = ringScratch
     for (i in 0 until n) { val q = i.toFloat() / n; val a = PI.toFloat() / 2 + q * TAU + rot; val r = rf(sc.uOf(q), q); pts[i * 2] = cos(a) * r; pts[i * 2 + 1] = sin(a) * r }
     return pts
 }
@@ -205,12 +271,19 @@ internal fun DrawScope.drawViz(sc: WallpaperScene, bloom: Boolean) {
             "malla" -> drawMallaBand(sc, g, bloom)
             "ncs" -> {
                 val R = g.R * 1.01f; val L = g.R * 1.15f * p.largo
-                val cols = listOf(Color.White.copy(alpha = .93f), hsl(sc.h1, sc.sat * .5f, .8f), hsl(sc.h1, sc.sat, .66f), hsl(hueLerp(sc.h1, sc.h2, .5f), sc.sat, .6f), hsl(sc.h2, sc.sat, .56f), hsl(sc.h2 + .04f, sc.sat, .45f))
-                val layers = arrayOf(intArrayOf(0, 0), intArrayOf(2, 1), intArrayOf(4, 1), intArrayOf(6, 2), intArrayOf(9, 2), intArrayOf(12, 3)); val ex = floatArrayOf(1.5f, 1.4f, 1.3f, 1.2f, 1.1f, 1f)
-                for (s in layers.indices.reversed()) {
-                    val arr = smoothInto(sc.tmpA, a.histAt(layers[s][0]), layers[s][1])
-                    val path = closedPath(ringPts(sc, if (bloom) 96 else 192, rot) { u, _ -> R + g.d * 2 * s + min(1.2f, sc.specAt(arr, u)).pow(ex[s]) * L * (.72f + s * .07f) })
-                    drawPath(path, cols[s])
+                val nPts = if (bloom) 96 else 192
+                for (s in NCS_LAG.indices.reversed()) {
+                    val col = when (s) {
+                        0 -> Color.White.copy(alpha = .93f)
+                        1 -> hsl(sc.h1, sc.sat * .5f, .8f)
+                        2 -> hsl(sc.h1, sc.sat, .66f)
+                        3 -> hsl(hueLerp(sc.h1, sc.h2, .5f), sc.sat, .6f)
+                        4 -> hsl(sc.h2, sc.sat, .56f)
+                        else -> hsl(sc.h2 + .04f, sc.sat, .45f)
+                    }
+                    val arr = smoothInto(sc.tmpA, a.histAt(NCS_LAG[s]), NCS_SMOOTH[s])
+                    val pts = ringPts(sc, nPts, rot) { u, _ -> R + g.d * 2 * s + min(1.2f, sc.specAt(arr, u)).pow(NCS_EX[s]) * L * (.72f + s * .07f) }
+                    drawPath(closedPath(pts, nPts), col)
                 }
             }
             "anillo" -> {
@@ -237,7 +310,7 @@ internal fun DrawScope.drawViz(sc: WallpaperScene, bloom: Boolean) {
                     val specs = listOf(Triple(8, hsl(sc.h2, sc.sat, .55f, .55f), 1.04f), Triple(4, hsl(hueLerp(sc.h1, sc.h2, .5f), sc.sat, .6f, .75f), 1.02f), Triple(0, Color.White.copy(alpha = .95f), 1f))
                     for ((h, c, k) in specs) {
                         val pts = sc.waveHist.elementAtOrElse(min(h, sc.waveHist.size - 1)) { first }
-                        drawPath(closedPath(pts, k), c, style = Stroke((if (h != 0) 2f else 2.6f) * g.d * (if (bloom) 2f else 1f), join = StrokeJoin.Round))
+                        drawPath(closedPath(pts, pts.size / 2, k), c, style = Stroke((if (h != 0) 2f else 2.6f) * g.d * (if (bloom) 2f else 1f), join = StrokeJoin.Round))
                     }
                 }
             }
@@ -245,7 +318,7 @@ internal fun DrawScope.drawViz(sc: WallpaperScene, bloom: Boolean) {
                 val r0 = g.R * 1.2f; val t = sc.vtime; val hit = max(U.kick, a.punch)
                 val pts = ringPts(sc, 180, rot) { u, q -> val an = q * TAU
                     r0 * (1 + .09f * U.bass * p.largo * sin(3 * an + t * 1.3f) + .06f * hit * p.largo * sin(5 * an - t * 2.1f) + .03f * U.energy * sin(9 * an + t * 3)) + sc.specAt(a.spec, u) * g.R * .14f * p.largo }
-                val w = g.R * (.06f + .05f * hit); val dx = g.R * .05f * hit; val path = closedPath(pts)
+                val w = g.R * (.06f + .05f * hit); val dx = g.R * .05f * hit; val path = closedPath(pts, 180)
                 drawPath(path, hsl(sc.h1, sc.sat, .35f), style = Stroke(w * .6f, join = StrokeJoin.Round))
                 if (!bloom) for ((o, c) in listOf(-dx to hsl(sc.h2, sc.sat, .5f), dx to hsl(sc.h1, sc.sat, .5f), 0f to Color.White.copy(alpha = .55f)))
                     translate(o, -o * .3f) { drawPath(path, c, style = Stroke(w, join = StrokeJoin.Round), blendMode = PLUS) }
@@ -286,9 +359,27 @@ private fun DrawScope.drawMallaBand(sc: WallpaperScene, g: Geometry, bloom: Bool
     val p = sc.p; val U = sc.U; val n = sc.MB
     val hue = sc.sphereHue.takeIf { it >= 0f } ?: sc.h1
     val col = hsl(hue, 1f, .5f); val hi = hsl(hue, 1f, .66f)
-    fun contour(arr: FloatArray): Path { val path = pooledPath(); for (k in 0..n) { val i = k % n; val a = i.toFloat() / n * TAU; val x = cos(a) * arr[i]; val y = sin(a) * arr[i]; if (k == 0) path.moveTo(x, y) else path.lineTo(x, y) }; path.close(); return path }
-    val band = pooledPath().apply { for (k in 0..n) { val i = k % n; val a = i.toFloat() / n * TAU; if (k == 0) moveTo(cos(a) * sc.bOut[i], sin(a) * sc.bOut[i]) else lineTo(cos(a) * sc.bOut[i], sin(a) * sc.bOut[i]) }
-        for (k in 0..n) { val i = (n - k) % n; val a = i.toFloat() / n * TAU; lineTo(cos(a) * sc.bIn[i], sin(a) * sc.bIn[i]) }; close() }
+    fun contour(arr: FloatArray): Path {
+        val path = pooledPath()
+        for (k in 0..n) {
+            val i = if (k == n) 0 else k
+            val x = mallaCos[i] * arr[i]; val y = mallaSin[i] * arr[i]
+            if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close(); return path
+    }
+    val band = pooledPath().apply {
+        for (k in 0..n) {
+            val i = if (k == n) 0 else k
+            val x = mallaCos[i] * sc.bOut[i]; val y = mallaSin[i] * sc.bOut[i]
+            if (k == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        for (k in 0..n) {
+            val i = if (k == 0) 0 else n - k
+            lineTo(mallaCos[i] * sc.bIn[i], mallaSin[i] * sc.bIn[i])
+        }
+        close()
+    }
     val flash = max(U.kick, sc.audio.punch); val ka = p.aro
     if (bloom) {
         drawPath(band, col, alpha = clamp((.3f + .3f * flash) * ka, 0f, 1f), blendMode = PLUS)
@@ -299,7 +390,15 @@ private fun DrawScope.drawMallaBand(sc: WallpaperScene, g: Geometry, bloom: Bool
     sc.ghosts.forEachIndexed { k, arr -> drawPath(contour(arr), col, alpha = clamp(.22f * p.estela * ka * (1 - k / 3f), 0f, 1f), style = Stroke(1.4f * g.d), blendMode = PLUS) }
     drawPath(band, col, alpha = clamp((.1f + .16f * flash) * ka, 0f, 1f), blendMode = PLUS)
     val ribbon = pooledPath(); val NR = 9
-    for (r in 1 until NR) { val f = r.toFloat() / NR; for (k in 0..n) { val i = k % n; val a = i.toFloat() / n * TAU; val R = sc.bOut[i] + (sc.bIn[i] - sc.bOut[i]) * f; if (k == 0) ribbon.moveTo(cos(a) * R, sin(a) * R) else ribbon.lineTo(cos(a) * R, sin(a) * R) } }
+    for (r in 1 until NR) {
+        val f = r.toFloat() / NR
+        for (k in 0..n) {
+            val i = if (k == n) 0 else k
+            val R = sc.bOut[i] + (sc.bIn[i] - sc.bOut[i]) * f
+            val x = mallaCos[i] * R; val y = mallaSin[i] * R
+            if (k == 0) ribbon.moveTo(x, y) else ribbon.lineTo(x, y)
+        }
+    }
     drawPath(ribbon, hi, alpha = clamp((.32f + .2f * flash) * ka, 0f, 1f), style = Stroke(.7f * g.d), blendMode = PLUS)
     drawPath(contour(sc.bIn), hi, alpha = clamp(.3f * ka, 0f, 1f), style = Stroke(g.d), blendMode = PLUS)
     drawPath(contour(sc.bOut), hi, alpha = clamp((.55f + .25f * flash) * ka, 0f, 1f), style = Stroke(1.2f * g.d), blendMode = PLUS)
@@ -338,31 +437,62 @@ private fun DrawScope.drawSphereGrid(sc: WallpaperScene, g: Geometry) {
     val over = if (p.dentro == "esfera") 1f else .35f
     val yaw = PI.toFloat() - .3f + .1f * sin(t * .11f); val roll = t * .12f
     val cy = cos(yaw); val sy = sin(yaw); val cr = cos(roll); val sr = sin(roll); val F = Rs * 3.2f; val rr = Rs * .965f
-    val near = pooledPath(); val mid = pooledPath(); val s1 = 1.5f * g.d; val s2 = 1.9f * g.d
+    var nearN = 0; var midN = 0
     for (k in 0 until GLAT * GLON) {
         val x0 = gX[k]; val y1 = gY[k] * cr - gZ[k] * sr; val z1 = gY[k] * sr + gZ[k] * cr
         val x2 = x0 * cy + z1 * sy; val z2 = -x0 * sy + z1 * cy
         if (z2 > .05f) continue
         val w = 1 - .12f * bLive * p.largo * max(0f, sin(2.2f * x0 + 1.7f * gY[k] + t * .9f))
         val pz = z2 * rr * w; val pp = F / (F + pz); val x = x2 * rr * w * pp; val y = y1 * rr * w * pp
-        if (z2 > -.35f) mid.addRect(Rect(x - s1 / 2, y - s1 / 2, x + s1 / 2, y + s1 / 2)) else near.addRect(Rect(x - s2 / 2, y - s2 / 2, x + s2 / 2, y + s2 / 2))
+        if (z2 > -.35f) {
+            sphereMidPts[midN++] = x; sphereMidPts[midN++] = y
+        } else {
+            sphereNearPts[nearN++] = x; sphereNearPts[nearN++] = y
+        }
     }
-    drawPath(near, hi, alpha = .75f * over, blendMode = PLUS); drawPath(mid, hi, alpha = .6f * over, blendMode = PLUS)
+    drawIntoCanvas { c ->
+        val nc = c.nativeCanvas
+        if (nearN > 0) {
+            skiaPointPaint.color = hi.copy(alpha = .75f * over).toArgb()
+            skiaPointPaint.strokeWidth = 1.9f * g.d
+            nc.drawPoints(sphereNearPts.copyOf(nearN), skiaPointPaint)
+        }
+        if (midN > 0) {
+            skiaPointPaint.color = hi.copy(alpha = .6f * over).toArgb()
+            skiaPointPaint.strokeWidth = 1.5f * g.d
+            nc.drawPoints(sphereMidPts.copyOf(midN), skiaPointPaint)
+        }
+    }
 }
 
 /** Esfera de puntos girando dentro del círculo (para los demás estilos); con el bajo se ondula. */
 private fun DrawScope.drawDotSphere(sc: WallpaperScene, g: Geometry) {
+    check(dotReady)
     val p = sc.p; val U = sc.U; val rs = g.R * .96f; val t = sc.vtime; val ry = t * .22f; val tx = .38f + .1f * sin(t * .13f)
     val ccy = cos(tx); val ssy = sin(tx); val cr = cos(ry); val sr = sin(ry); val s = 1.6f * g.d; val alpha = if (p.dentro == "ambas") .6f else 1f
-    val paths = arrayOf(pooledPath(), pooledPath(), pooledPath())
-    for (la in 1 until 15) { val ph = -PI.toFloat() / 2 + la / 15f * PI.toFloat(); val cp = cos(ph); val spp = sin(ph)
-        for (lo in 0 until 34) { val th = lo / 34f * TAU; val w = 1 + (.05f + .08f * U.bass) * sin(th * 2 + ph * 3 - t * 1.6f)
-            val x = cp * cos(th) * w; val y = spp * w; val z = cp * sin(th) * w
-            val x1 = x * cr + z * sr; val z1 = -x * sr + z * cr; val y2 = y * ccy - z1 * ssy; val z2 = y * ssy + z1 * ccy
-            val b = if (z2 > .35f) 2 else if (z2 > -.2f) 1 else 0; val ss = s * floatArrayOf(.8f, 1f, 1.2f)[b]
-            paths[b].addRect(Rect(x1 * rs - ss / 2, y2 * rs - ss / 2, x1 * rs + ss / 2, y2 * rs + ss / 2)) } }
+    val counts = IntArray(3)
+    val waveAmp = .05f + .08f * U.bass
+    for (k in 0 until DOT_COUNT) {
+        val w = 1f + waveAmp * sin(dotTh[k] * 2 + dotPh[k] * 3 - t * 1.6f)
+        val x = dotUx[k] * w; val y = dotUy[k] * w; val z = dotUz[k] * w
+        val x1 = x * cr + z * sr; val z1 = -x * sr + z * cr; val y2 = y * ccy - z1 * ssy; val z2 = y * ssy + z1 * ccy
+        val b = if (z2 > .35f) 2 else if (z2 > -.2f) 1 else 0
+        val idx = counts[b]
+        dotPts[b][idx] = x1 * rs
+        dotPts[b][idx + 1] = y2 * rs
+        counts[b] = idx + 2
+    }
     val c = hsl(sc.h1, sc.accentSat(.85f), .7f)
-    floatArrayOf(.18f, .45f, .9f).forEachIndexed { i, a -> drawPath(paths[i], c, alpha = a * alpha, blendMode = PLUS) }
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        for (b in 0..2) {
+            val len = counts[b]
+            if (len == 0) continue
+            skiaPointPaint.color = c.copy(alpha = DOT_ALPHAS[b] * alpha).toArgb()
+            skiaPointPaint.strokeWidth = s * DOT_SCALES[b]
+            nc.drawPoints(dotPts[b].copyOf(len), skiaPointPaint)
+        }
+    }
 }
 
 private fun coverShape(p: WallpaperSettings, r: Float): Path = pooledPath().apply {

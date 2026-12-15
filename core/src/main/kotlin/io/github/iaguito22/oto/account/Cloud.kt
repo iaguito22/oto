@@ -114,7 +114,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 prefs.cloudSelection.collectLatest { raw ->
                     val choice=CloudSelection.decode(raw)
                     if(choice==null) { _state.value=CloudState.Off; return@collectLatest }
-                    combine(prefs.playlists, prefs.folders, prefs.pinned, prefs.sortFlipped, prefs.liked) { l, _, _, _, _ -> l }
+                    combine(prefs.playlists, prefs.liked) { l, likes -> l to likes }
                         .debounce(DEBOUNCE_MS)
                         .collect { withContext(Dispatchers.IO) { operation.withLock { runCatching { sync(choice) }.onFailure { fail(it) } } } }
                 }
@@ -139,18 +139,21 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         var saved = load()
         // Las listas desmarcadas quedan intactas, tanto aquí como en YouTube Music.
         val lists = prefs.playlists.first().filter { it.id in choice.exports } + if(LIKED_ID in choice.exports) listOf(prefs.likedList.first().copy(name="Me gusta de Oto")) else emptyList()
+        var cachedCatalogNames: MutableList<String>? = null
         lists.forEachIndexed { i, l ->
             val ids = l.songs.map { it.id }
             val meta = ListMeta(l.id, l.folder, l.from).encode()
             val s = saved.lists[l.id]
             if (s == null) {
-                val catalog = available()
-                check(catalog.isNotEmpty()) { "No se pudo comprobar el catálogo de YouTube Music. No se crearán listas hasta poder verificarlo." }
-                ensureSafePlaylistCreation(l.id, l.name, saved.pending, catalog.map { it.title })
+                val existingNames = cachedCatalogNames ?: available().also {
+                    check(it.isNotEmpty()) { "No se pudo comprobar el catálogo de YouTube Music. No se crearán listas hasta poder verificarlo." }
+                }.mapTo(ArrayList()) { it.title }.also { cachedCatalogNames = it }
+                ensureSafePlaylistCreation(l.id, l.name, saved.pending, existingNames)
                 _state.value = CloudState.Working("Guardando «${l.name}» (${i + 1} de ${lists.size})")
                 saved = saved.copy(pending = saved.pending + l.id)
                 save(saved)
                 val yt = YouTube.createPlaylist(l.name, ids.take(FIRST)).getOrThrow()
+                existingNames.add(l.name)
                 saved = saved.copy(lists = saved.lists + (l.id to Synced(yt, l.name, ids.take(FIRST), null)), pending = saved.pending - l.id)
                 save(saved)
                 YouTube.editPlaylist(yt, description = LIST_NOTE + meta).getOrThrow()
@@ -239,7 +242,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
 
     private suspend fun readManifest(id: String): Manifest? {
         val raw = YouTube.browseRaw("VL$id").getOrThrow()
-        return Regex(Regex.escape(Manifest.PREFIX) + "[A-Za-z0-9_-]+").find(raw)?.value?.let(Manifest::decode)
+        return MANIFEST_REGEX.find(raw)?.value?.let(Manifest::decode)
     }
 
     // ---- Lo subido, en Prefs ----
@@ -273,6 +276,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         const val MANIFEST_TITLE = "Oto · copia de tus listas"
         const val MANIFEST_NOTE = "Oto guarda aquí cómo tienes tus listas (carpetas, fijadas, orden). No la borres. "
         const val LIST_NOTE = "Lista de Oto. "
+        val MANIFEST_REGEX = Regex(Regex.escape(Manifest.PREFIX) + "[A-Za-z0-9_-]+")
     }
 }
 
@@ -351,8 +355,9 @@ internal data class ListMeta(val id: String, val folder: String?, val from: Stri
 
     companion object {
         const val PREFIX = "oto-lista:"
+        private val FIND_REGEX = Regex(Regex.escape(PREFIX) + "([A-Za-z0-9_-]+)")
 
-        fun find(raw: String): ListMeta? = Regex(Regex.escape(PREFIX) + "([A-Za-z0-9_-]+)").find(raw)?.groupValues?.get(1)?.let { b ->
+        fun find(raw: String): ListMeta? = FIND_REGEX.find(raw)?.groupValues?.get(1)?.let { b ->
             runCatching {
                 val o = JSONObject(Base64.getUrlDecoder().decode(b).toString(Charsets.UTF_8))
                 ListMeta(o.getString("i"), o.optString("d").ifEmpty { null }, o.optString("f").ifEmpty { null })

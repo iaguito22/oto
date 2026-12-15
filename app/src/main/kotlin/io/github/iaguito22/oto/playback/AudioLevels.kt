@@ -34,6 +34,9 @@ object AudioLevels {
     @Volatile private var clockUs = Long.MIN_VALUE
     @Volatile private var clockNanos = 0L
     @Volatile private var running = false
+    @Volatile private var lastUiReadNanos = 0L
+    @Volatile var wantLiveChunks: Boolean = false
+    @Volatile var tapEnabled: Boolean = false
     @Volatile var onChunk: ((sampleRate: Int, bassRms: Float, fullRms: Float) -> Unit)? = null
 
     private const val TAP_CAP = 48_000 // 4 s a 12 kHz para medir desfase PCM exacto sin apenas memoria.
@@ -75,8 +78,10 @@ object AudioLevels {
 
     /** Golpe de graves de lo que se oye en este instante: 0 en reposo, 1 en un bombo. 0 si no suena nada. */
     fun now(): Float {
+        val nowNanos = System.nanoTime()
+        lastUiReadNanos = nowNanos
         if (!running || clockUs == Long.MIN_VALUE) return 0f
-        val t = clockUs + (System.nanoTime() - clockNanos) / 1000
+        val t = clockUs + (nowNanos - clockNanos) / 1000
         val h = head
         var i = h - 1
         val stop = maxOf(0, h - SIZE)
@@ -103,8 +108,8 @@ object AudioLevels {
         private var frames = 0
         private var chunkStartUs = 0L
         private var average = 0f
-        private var tapInFrames = 0L
-        private var tapLastBucket = 0L
+        private var tapAcc = 0L
+        private var tapWriteIdx = 0
         private var tapBucketSum = 0f
         private var tapBucketCount = 0
         private var expectedNextTrackUs = Long.MIN_VALUE
@@ -165,8 +170,8 @@ object AudioLevels {
                 expectedNextTrackUs = Long.MIN_VALUE
                 tapAnchorTrackUs = Long.MIN_VALUE
                 tapTotalSamples = 0L
-                tapInFrames = 0L
-                tapLastBucket = 0L
+                tapAcc = 0L
+                tapWriteIdx = 0
                 tapBucketSum = 0f
                 tapBucketCount = 0
             }
@@ -178,47 +183,115 @@ object AudioLevels {
             super.reset()
         }
 
+        private var pendingBass = FloatArray(16)
+        private var pendingFull = FloatArray(16)
+
         private fun measure(buffer: ByteBuffer, ptsUs: Long) {
             val bytes = when (encoding) {
                 C.ENCODING_PCM_16BIT -> 2
                 C.ENCODING_PCM_FLOAT -> 4
                 else -> return
             }
-            if (channels <= 0 || rate <= 0) return
-            val b = buffer.duplicate().order(ByteOrder.nativeOrder())
-            val frameBytes = bytes * channels
-            val count = b.remaining() / frameBytes
-            val trackPtsUs = (ptsUs - tapOffsetUs).coerceAtLeast(0L)
+            val ch = channels
+            val r = rate
+            if (ch <= 0 || r <= 0) return
+            val chunkCb = if (wantLiveChunks) onChunk else null
+            val needTap = tapEnabled
+            val uiActive = chunkCb != null || (System.nanoTime() - lastUiReadNanos) <= 1_000_000_000L
+            // Con la pantalla apagada y la canción ya analizada, no hace falta correr filtros ni tap PCM.
+            if (!uiActive && !needTap) return
+            val frameBytes = bytes * ch
+            val count = buffer.remaining() / frameBytes
+            if (count <= 0) return
+            val b = if (buffer.order() == ByteOrder.nativeOrder()) buffer else buffer.duplicate().order(ByteOrder.nativeOrder())
             var pos = b.position()
-            synchronized(tapLock) {
-                if (expectedNextTrackUs == Long.MIN_VALUE || abs(trackPtsUs - expectedNextTrackUs) > 8_000L) {
-                    tapAnchorTrackUs = trackPtsUs
-                    tapTotalSamples = 0L
-                    tapInFrames = 0L
-                    tapLastBucket = 0L
-                    tapBucketSum = 0f
-                    tapBucketCount = 0
-                }
-                for (f in 0 until count) {
-                    if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / rate
-                    var mono = 0f
-                    for (c in 0 until channels) {
-                        mono += if (bytes == 2) b.getShort(pos) / 32768f else b.getFloat(pos)
-                        pos += bytes
-                    }
-                    mono /= channels
-                    if (!mono.isFinite()) mono = 0f
-                    tapBucketSum += mono
-                    tapBucketCount++
-                    tapInFrames++
-                    val bucket = (tapInFrames * DjDsp.SYNC_TAP_SAMPLE_RATE) / rate
-                    if (bucket > tapLastBucket) {
-                        tapRing[(tapTotalSamples % TAP_CAP).toInt()] = tapBucketSum / tapBucketCount
-                        tapTotalSamples++
+            val invCh = 1f / ch
+            var pendingCount = 0
+
+            if (needTap) {
+                val trackPtsUs = (ptsUs - tapOffsetUs).coerceAtLeast(0L)
+                val tapStep = DjDsp.SYNC_TAP_SAMPLE_RATE.toLong()
+                val rateLong = r.toLong()
+                synchronized(tapLock) {
+                    if (expectedNextTrackUs == Long.MIN_VALUE || abs(trackPtsUs - expectedNextTrackUs) > 8_000L) {
+                        tapAnchorTrackUs = trackPtsUs
+                        tapTotalSamples = 0L
+                        tapAcc = 0L
+                        tapWriteIdx = 0
                         tapBucketSum = 0f
                         tapBucketCount = 0
-                        tapLastBucket = bucket
                     }
+                    for (f in 0 until count) {
+                        var mono = 0f
+                        if (bytes == 2) {
+                            for (c in 0 until ch) {
+                                mono += b.getShort(pos) * (1f / 32768f)
+                                pos += 2
+                            }
+                        } else {
+                            for (c in 0 until ch) {
+                                mono += b.getFloat(pos)
+                                pos += 4
+                            }
+                        }
+                        mono *= invCh
+                        if (!mono.isFinite()) mono = 0f
+                        tapBucketSum += mono
+                        tapBucketCount++
+                        tapAcc += tapStep
+                        if (tapAcc >= rateLong) {
+                            tapAcc -= rateLong
+                            tapRing[tapWriteIdx] = tapBucketSum / tapBucketCount
+                            if (++tapWriteIdx == TAP_CAP) tapWriteIdx = 0
+                            tapTotalSamples++
+                            tapBucketSum = 0f
+                            tapBucketCount = 0
+                        }
+                        if (uiActive) {
+                            if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / r
+                            lp1 += alpha * (mono - lp1)
+                            lp2 += alpha * (lp1 - lp2)
+                            sum += lp2 * lp2
+                            fullSum += mono * mono
+                            if (++frames == CHUNK) {
+                                val bassRms = sqrt(sum / CHUNK).toFloat()
+                                val fullRms = sqrt(fullSum / CHUNK).toFloat()
+                                push(bassRms)
+                                if (chunkCb != null) {
+                                    if (pendingCount == pendingBass.size) {
+                                        pendingBass = pendingBass.copyOf(pendingCount * 2)
+                                        pendingFull = pendingFull.copyOf(pendingCount * 2)
+                                    }
+                                    pendingBass[pendingCount] = bassRms
+                                    pendingFull[pendingCount] = fullRms
+                                    pendingCount++
+                                }
+                                sum = 0.0
+                                fullSum = 0.0
+                                frames = 0
+                            }
+                        }
+                    }
+                    expectedNextTrackUs = trackPtsUs + (count * 1_000_000L / r)
+                }
+            } else {
+                // Camino rápido sin tapLock ni downsampling 12 kHz (95 % de la reproducción).
+                for (f in 0 until count) {
+                    var mono = 0f
+                    if (bytes == 2) {
+                        for (c in 0 until ch) {
+                            mono += b.getShort(pos) * (1f / 32768f)
+                            pos += 2
+                        }
+                    } else {
+                        for (c in 0 until ch) {
+                            mono += b.getFloat(pos)
+                            pos += 4
+                        }
+                    }
+                    mono *= invCh
+                    if (!mono.isFinite()) mono = 0f
+                    if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / r
                     lp1 += alpha * (mono - lp1)
                     lp2 += alpha * (lp1 - lp2)
                     sum += lp2 * lp2
@@ -227,13 +300,23 @@ object AudioLevels {
                         val bassRms = sqrt(sum / CHUNK).toFloat()
                         val fullRms = sqrt(fullSum / CHUNK).toFloat()
                         push(bassRms)
-                        onChunk?.invoke(rate, bassRms, fullRms)
+                        if (chunkCb != null) {
+                            if (pendingCount == pendingBass.size) {
+                                pendingBass = pendingBass.copyOf(pendingCount * 2)
+                                pendingFull = pendingFull.copyOf(pendingCount * 2)
+                            }
+                            pendingBass[pendingCount] = bassRms
+                            pendingFull[pendingCount] = fullRms
+                            pendingCount++
+                        }
                         sum = 0.0
                         fullSum = 0.0
                         frames = 0
                     }
                 }
-                expectedNextTrackUs = trackPtsUs + (count * 1_000_000L / rate)
+            }
+            if (chunkCb != null && pendingCount > 0) {
+                for (i in 0 until pendingCount) chunkCb(r, pendingBass[i], pendingFull[i])
             }
         }
 

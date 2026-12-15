@@ -1,7 +1,10 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.AudioMetrics
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -24,6 +27,20 @@ class DjScoutTest {
     @Test
     fun nothingToDoWhenEverythingIsKnownOrSkipped() {
         assertNull(DjScout.pick(listOf("a", "b"), skip = setOf("a"), known = { it == "b" }, local = none, networkBudgetLeft = 3))
+    }
+
+    /**
+     * 13/12: la caché del PC de Iago tenía 683 análisis v5 y ninguno v8 (la rejilla de la IA). Con un análisis viejo el
+     * DJ mezclaba con su tempo: Animals a 126 BPM en vez de 95, I Don't Care a 136 en vez de 102 («mala sincronización»,
+     * «beat desfasado»). Lo viejo se vuelve a analizar por adelantado, como lo que no se conoce.
+     */
+    @Test
+    fun outdatedAnalysesAreAnalyzedAgain() {
+        assertFalse("análisis v5", DjScout.known(analysisVersion = 5, hasTempoProfile = true))
+        assertFalse("análisis v7", DjScout.known(analysisVersion = AudioMetrics.VERSION - 1, hasTempoProfile = true))
+        assertTrue("análisis de ahora", DjScout.known(analysisVersion = AudioMetrics.VERSION, hasTempoProfile = true))
+        assertTrue("solo el tempo del índice", DjScout.known(analysisVersion = null, hasTempoProfile = true))
+        assertFalse("nada", DjScout.known(analysisVersion = null, hasTempoProfile = false))
     }
 
     @Test

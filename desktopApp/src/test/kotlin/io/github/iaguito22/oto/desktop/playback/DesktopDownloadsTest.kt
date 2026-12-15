@@ -51,6 +51,60 @@ class DesktopDownloadsTest {
         }
     }
 
+    @Test fun persistsLoudnessDbInDownloadsIndexAcrossRestart(): Unit = runBlocking {
+        val root = Files.createTempDirectory("oto-download-loudness").toFile()
+        OtoDirs.init(root, File(root, "cache"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val prefs = Prefs(
+            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(root, "prefs.preferences_pb") }),
+            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(root, "lists.preferences_pb") }),
+        )
+        val dlDir = File(root, "downloads").apply { mkdirs() }
+        File(dlDir, "song1.webm").writeBytes(ByteArray(128))
+        val downloads1 = DesktopDownloads(prefs, scope) { id, _ ->
+            Result.success(
+                io.github.iaguito22.oto.playback.InnerTubeXPlayer.Stream(
+                    url = "https://example.invalid/$id",
+                    headers = emptyMap(),
+                    client = "TEST",
+                    expiresInSeconds = 3600,
+                    requireBoundedRange = false,
+                    rangeChunkSizeBytes = 0L,
+                    useRangeChunks = false,
+                    loudnessDb = -6.5,
+                    contentLength = 128L,
+                    quality = io.github.iaguito22.oto.playback.Quality("opus", 128_000, 48_000),
+                    itag = 251,
+                    tracking = null,
+                ),
+            )
+        }
+        try {
+            downloads1.start()
+            val song = Heard("song1", "Tema", "Artista", null)
+            prefs.setDownloadSong(song, true)
+            withTimeout(15_000) {
+                downloads1.entries.first { it["song1"]?.state == DesktopDownloads.State.Done }
+            }
+            assertEquals(-6.5, downloads1.loudness("song1")!!, 1e-6)
+        } finally {
+            downloads1.stop()
+        }
+
+        val downloads2 = DesktopDownloads(prefs, scope)
+        try {
+            downloads2.start()
+            withTimeout(15_000) {
+                downloads2.entries.first { it["song1"]?.state == DesktopDownloads.State.Done }
+            }
+            assertEquals(-6.5, downloads2.loudness("song1")!!, 1e-6)
+        } finally {
+            downloads2.stop()
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            root.deleteRecursively()
+        }
+    }
+
     /** Si vuelve a fallar el arranque: qué quedó en Prefs y si los hilos compartidos de corrutinas respondían. */
     private suspend fun diagnose(prefs: Prefs): String {
         suspend fun probe(block: suspend () -> Unit): String {

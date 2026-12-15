@@ -13,13 +13,19 @@ object RadioTempoOrder {
     const val FITS_KEY_CLASH = 1
     const val UNKNOWN = 2
     const val FAR = 3
+    const val OFF_VIBE = 4
 
     /** Rango de una candidata tras otra: encaja en tempo y tono, solo en tempo, sin saber o lejos. */
-    fun rankOf(verdict: DjTempoMatch.TempoVerdict, harmony: Double?): Int = when {
-        verdict.fit == DjTempoMatch.TempoFit.Fits && (harmony ?: 1.0) >= DjTempoMatch.MIN_BEAT_MATCH_HARMONY -> FITS
-        verdict.fit == DjTempoMatch.TempoFit.Fits -> FITS_KEY_CLASH
-        verdict.fit == DjTempoMatch.TempoFit.Unknown || verdict.fit == DjTempoMatch.TempoFit.NotApplicable -> UNKNOWN
-        else -> FAR
+    fun rankOf(verdict: DjTempoMatch.TempoVerdict, harmony: Double?): Int = rankOf(verdict, harmony, vibeCompatible = true)
+
+    fun rankOf(verdict: DjTempoMatch.TempoVerdict, harmony: Double?, vibeCompatible: Boolean): Int {
+        val base = when {
+            verdict.fit == DjTempoMatch.TempoFit.Fits && (harmony ?: 1.0) >= DjTempoMatch.MIN_BEAT_MATCH_HARMONY -> FITS
+            verdict.fit == DjTempoMatch.TempoFit.Fits -> FITS_KEY_CLASH
+            verdict.fit == DjTempoMatch.TempoFit.Unknown || verdict.fit == DjTempoMatch.TempoFit.NotApplicable -> UNKNOWN
+            else -> FAR
+        }
+        return if (vibeCompatible) base else OFF_VIBE + base
     }
 
     /**
@@ -27,13 +33,22 @@ object RadioTempoOrder {
      * respecto a la anterior; a igualdad, la que ya iba antes. Sin tempos medidos no cambia nada.
      */
     /**
-     * Lo mismo con lo que ya sabe [cache] (índice de tempo y tono del análisis): lo usan el PC y el móvil (Iago, 25/11:
-     * «para la radio del móvil aplica los mismos cambios que en el PC»).
+     * Lo mismo con lo que ya sabe [cache] (índice de tempo, tono y vibe del análisis): lo usan el PC y el móvil (Iago,
+     * 25/11: «para la radio del móvil aplica los mismos cambios que en el PC»).
      */
     fun reorder(cache: AudioAnalysisCache, prevId: String, ids: List<String>): List<String> = reorder(prevId, ids) { prev, id ->
+        val a = cache.get(prev)
+        val b = cache.get(id)
+        val vibeOk = if (a != null && b != null) VibeCompatibility.evaluate(a, b).isCompatible else true
         rankOf(
-            DjTempoMatch.tempoVerdict(cache.tempoProfile(prev), cache.tempoProfile(id)),
-            cache.get(prev)?.let { a -> cache.get(id)?.let { b -> DjHarmonic.harmonicCompatibility(a, b) } },
+            DjTempoMatch.tempoVerdict(
+                cache.tempoProfile(prev),
+                cache.tempoProfile(id),
+                maxStretchPct = DjTempoMatch.MAX_DUAL_STRETCH_VOCAL_PCT,
+                allowDualDeck = true,
+            ),
+            if (a != null && b != null) DjHarmonic.harmonicCompatibility(a, b) else null,
+            vibeCompatible = vibeOk,
         )
     }
 

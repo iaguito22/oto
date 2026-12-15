@@ -8,6 +8,7 @@ import io.github.iaguito22.oto.playback.InnerTubeXPlayer
 import io.github.iaguito22.oto.playback.Quality
 import io.github.iaguito22.oto.playback.Tier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +62,7 @@ class DesktopDownloads(
         val quality: String? = null,
         val itag: Int = 0,
         val bytes: Long = 0L,
+        val loudnessDb: Double? = null,
         val state: State = State.Queued,
         val progress: Float = 0f,
         val error: String? = null,
@@ -95,11 +97,19 @@ class DesktopDownloads(
     fun start() {
         if (started) return
         started = true
-        dir.mkdirs()
-        loadIndex()
+        val indexLoaded = CompletableDeferred<Unit>()
+        scope.launch(Dispatchers.IO) {
+            try {
+                dir.mkdirs()
+                loadIndex()
+            } finally {
+                indexLoaded.complete(Unit)
+            }
+        }
 
         repeat(PARALLEL) {
             workers += scope.launch(Dispatchers.IO) {
+                indexLoaded.await()
                 for (id in queue) {
                     val heard = _wanted.value[id] ?: continue
                     if (_entries.value[id]?.state == State.Done && localFile(id) != null) continue
@@ -115,6 +125,7 @@ class DesktopDownloads(
         }
 
         syncJob = scope.launch {
+            indexLoaded.await()
             combine(
                 prefs.downloadLists,
                 prefs.downloadSongs,
@@ -225,15 +236,18 @@ class DesktopDownloads(
                     finalFile.delete()
                 }
                 if (finalFile.exists() && finalFile.length() > 0L) {
-                    markDone(id, finalFile, stream.quality, stream.itag)
+                    markDone(id, finalFile, stream.quality, stream.itag, stream.loudnessDb)
                     return
                 }
 
                 var lastPct = -1
+                var lastEmitNs = 0L
                 val bytes = downloadChunked(stream.url, stream.headers, stream.contentLength, part) { done, total ->
                     val pct = if (total > 0L) ((done * 100L) / total).toInt() else 0
-                    if (pct != lastPct) {
+                    val nowNs = System.nanoTime()
+                    if (pct != lastPct && (pct >= 100 || pct == 0 || nowNs - lastEmitNs >= 250_000_000L)) {
                         lastPct = pct
+                        lastEmitNs = nowNs
                         update(id) { it.copy(progress = (pct / 100f).coerceIn(0f, 1f), bytes = done) }
                     }
                 }
@@ -244,7 +258,7 @@ class DesktopDownloads(
                     part.copyTo(finalFile, overwrite = true)
                     part.delete()
                 }
-                markDone(id, finalFile, stream.quality, stream.itag)
+                markDone(id, finalFile, stream.quality, stream.itag, stream.loudnessDb)
                 return
             } catch (t: CancellationException) {
                 throw t
@@ -260,7 +274,7 @@ class DesktopDownloads(
         }
     }
 
-    private suspend fun markDone(id: String, file: File, quality: Quality, itag: Int) {
+    private suspend fun markDone(id: String, file: File, quality: Quality, itag: Int, loudnessDb: Double?) {
         _entries.update { map ->
             val entry = map[id] ?: return@update map
             map + (id to entry.copy(
@@ -268,6 +282,7 @@ class DesktopDownloads(
                 quality = quality.encode(),
                 itag = itag,
                 bytes = file.length(),
+                loudnessDb = loudnessDb?.takeIf { it.isFinite() } ?: entry.loudnessDb,
                 state = State.Done,
                 progress = 1f,
                 error = null,
@@ -291,6 +306,8 @@ class DesktopDownloads(
     }
 
     fun quality(id: String): Quality? = _entries.value[id]?.quality?.let(Quality::decode)
+
+    fun loudness(id: String): Double? = _entries.value[id]?.loudnessDb?.takeIf { it.isFinite() }
 
     /** Lo que ocupan todas las descargas, en bytes. */
     fun bytes(): Long =
@@ -318,26 +335,33 @@ class DesktopDownloads(
     private fun loadIndex() {
         if (!indexFile.exists()) return
         runCatching {
+            // Una sola lectura de directorio en lugar de 3 syscalls stat() por canción.
+            val fileSizes = HashMap<String, Long>()
+            dir.listFiles()?.forEach { f -> if (f.isFile) fileSizes[f.name] = f.length() }
             val array = JSONArray(indexFile.readText())
-            val map = LinkedHashMap<String, Entry>()
+            val map = LinkedHashMap<String, Entry>(array.length() * 2)
             for (i in 0 until array.length()) {
                 val o = array.optJSONObject(i) ?: continue
                 val id = o.optString("id")
                 if (id.isEmpty()) continue
-                val entry = Entry(
+                val fileName = o.optString("file")
+                val len = fileSizes[fileName] ?: 0L
+                if (len <= 0L) continue
+                map[id] = Entry(
                     id = id,
                     title = o.optString("title"),
                     artist = o.optString("artist"),
                     artwork = o.optString("artwork").takeIf { it.isNotEmpty() },
-                    file = o.optString("file"),
+                    file = fileName,
                     quality = o.optString("quality").takeIf { it.isNotEmpty() },
                     itag = o.optInt("itag", 0),
+                    bytes = len,
+                    loudnessDb = if (o.has("loudnessDb") && !o.isNull("loudnessDb")) {
+                        o.optDouble("loudnessDb").takeIf { it.isFinite() }
+                    } else null,
                     state = State.Done,
                     progress = 1f,
                 )
-                val file = File(dir, entry.file)
-                if (!file.exists() || file.length() <= 0L) continue
-                map[id] = entry.copy(bytes = file.length())
             }
             _entries.value = map
         }.onFailure { Timber.w(it, "No se pudo leer el índice de descargas") }
@@ -357,6 +381,7 @@ class DesktopDownloads(
                         put("file", entry.file)
                         put("quality", entry.quality.orEmpty())
                         put("itag", entry.itag)
+                        entry.loudnessDb?.takeIf { it.isFinite() }?.let { put("loudnessDb", it) }
                     })
                 }
             dir.mkdirs()

@@ -2,6 +2,8 @@ package io.github.iaguito22.oto.remote
 
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import io.github.iaguito22.oto.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,6 +17,8 @@ import org.json.JSONObject
 
 class MobileConnection(private val app: OtoApp) {
     private val prefs = app.getSharedPreferences("oto_local_link", Context.MODE_PRIVATE)
+    private val audioManager by lazy { app.getSystemService(AudioManager::class.java) }
+    private val connectivityManager by lazy { app.getSystemService(ConnectivityManager::class.java) }
     var enabled = false
         private set
     private val player get() = app.player
@@ -27,12 +31,13 @@ class MobileConnection(private val app: OtoApp) {
     val adapter = object : LinkPlayer {
         override fun snapshot(): JSONObject {
             val s = player.localState.value
-            val audio=app.getSystemService(AudioManager::class.java)
+            val audio = audioManager
             val position = player.here { player.position() }
             val queue = player.sessionQueue.value
             return JSONObject().put("name", "Oto móvil").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
                 .put("playing", s.playing).put("buffering", s.buffering).put("duration", s.durationMs).put("position", position)
                 .put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()/audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)).put("index", queue.indexOfFirst { it.index == s.index }).put("shuffle", player.localShuffleEnabled()).put("loop", player.localLoopMode.value != LoopMode.Off)
+                .put("wholeTracks", player.localWholeTracks.value.takeIf { it || player.listMixAvailable.value })
                 .put("queue", queueJson(queue))
                 .put("radioSeed", player.localRadioSeed())
                 .put("sourceKind", player.localSource.value?.kind).put("sourceTitle", player.localSource.value?.title).put("sourceLocal", player.localSource.value?.local)
@@ -42,6 +47,9 @@ class MobileConnection(private val app: OtoApp) {
         override fun next() = player.here { player.next() }
         override fun previous() = player.here { player.previous() }
         override fun seek(ms: Long) = player.here { player.seekTo(ms) }
+        override fun queueShuffle(on: Boolean) = player.here { player.setShuffle(on, null, temporary = true) }
+        override fun queueLoop(on: Boolean) = player.here { player.setLoop(if (on) LoopMode.All else LoopMode.Off, temporary = true) }
+        override fun wholeTracks(on: Boolean) = player.here { player.setWholeTracks(on) }
         override fun shuffle(on: Boolean) = player.here { player.setShuffle(on) }
         override fun loop(on: Boolean) = player.here { player.setLoop(if(on) LoopMode.All else LoopMode.Off) }
         override fun skip(index: Int) {
@@ -60,7 +68,7 @@ class MobileConnection(private val app: OtoApp) {
         }
         override fun setPlaying(on: Boolean) = player.setLocalPlaying(on)
         override fun volume(value: Float) {
-            val audio = app.getSystemService(AudioManager::class.java)
+            val audio = audioManager
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, (audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)*value).toInt(), 0)
         }
         override fun replace(state: JSONObject) {
@@ -125,10 +133,20 @@ class MobileConnection(private val app: OtoApp) {
         app.scope.launch(Dispatchers.Main) {
             kotlinx.coroutines.flow.combine(link.remote, player.localState) { state, _ -> state }.collect { followRemote(it); keepOnePlaying(it) }
         }
-        app.scope.launch { link.remote.collect { state ->
-            if(state!=null && state.optString("libraryHash")!=replica.digest()) runCatching { replica.merge(link.command(JSONObject().put("action","library"))) }
-                .onSuccess { syncIssueMutable.value = null }.onFailure { syncIssueMutable.value = "No se pudo sincronizar: ${it.message}"; timber.log.Timber.w(it,"No se pudo sincronizar la biblioteca local") }
-        } }
+        app.scope.launch(Dispatchers.IO) {
+            var lastCheckedHash: String? = null
+            link.remote.collect { state ->
+                val remoteHash = state?.optString("libraryHash")?.takeIf { it.isNotEmpty() } ?: return@collect
+                if (remoteHash == lastCheckedHash) return@collect
+                if (remoteHash != replica.digest()) {
+                    runCatching { replica.merge(link.command(JSONObject().put("action","library"))) }
+                        .onSuccess { lastCheckedHash = remoteHash; syncIssueMutable.value = null }
+                        .onFailure { syncIssueMutable.value = "No se pudo sincronizar: ${it.message}"; timber.log.Timber.w(it,"No se pudo sincronizar la biblioteca local") }
+                } else {
+                    lastCheckedHash = remoteHash
+                }
+            }
+        }
     }
     val canResume get() = prefs.contains("pair")
     /** El puerto del ordenador según el último QR (para la pista del cortafuegos). */
@@ -139,7 +157,7 @@ class MobileConnection(private val app: OtoApp) {
         require(json.getInt("port") in 1..65535)
         require(java.util.Base64.getUrlDecoder().decode(json.getString("secret")).size == 32)
         val host = json.getString("host")
-        require(host.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")))
+        require(HOST_REGEX.matches(host))
         prefs.edit().putString("pair", text).apply()
         androidx.core.content.ContextCompat.startForegroundService(app, android.content.Intent(app, ConnectionService::class.java))
     }
@@ -150,13 +168,35 @@ class MobileConnection(private val app: OtoApp) {
         enabled = true; player.connect()
         link.connect(json.getString("host"),json.getInt("port"),json.getString("secret"))
         discoveryJob?.cancel()
-        discoveryJob = app.scope.launch {
-            val discovery=LocalDiscovery(app.scope)
-            while(isActive) {
-                delay(5000)
-                if(link.remote.value==null && json.has("identity")) discovery.find(json.getString("identity"))?.let { (host,port) -> link.connect(host,port,json.getString("secret")) }
+        discoveryJob = app.scope.launch(Dispatchers.IO) {
+            val discovery = LocalDiscovery(app.scope)
+            var backoffMs = 5_000L
+            while (isActive) {
+                delay(backoffMs)
+                if (link.remote.value != null) {
+                    backoffMs = 5_000L
+                    continue
+                }
+                if (!json.has("identity") || !isOnWifi()) {
+                    backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
+                    continue
+                }
+                val found = discovery.find(json.getString("identity"))
+                if (found != null) {
+                    link.connect(found.first, found.second, json.getString("secret"))
+                    backoffMs = 5_000L
+                } else {
+                    backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
+                }
             }
         }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = connectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
     fun disconnect() {
         enabled=false; discoveryJob?.cancel(); prefs.edit().remove("pair").apply(); link.close()
@@ -190,5 +230,9 @@ class MobileConnection(private val app: OtoApp) {
         adopt = false; followingMutable.value = null; player.hideRemote()
         // Que el ordenador pase a mostrar lo de aquí aunque esté en pausa (uno antiguo no lo entiende).
         runCatching { link.command(JSONObject().put("action","follow")) }
+    }
+
+    private companion object {
+        val HOST_REGEX = Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
     }
 }

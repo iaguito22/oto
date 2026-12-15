@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Lo que se ve en Android Auto (y en cualquier otro navegador de medios): Tu música (el DJ, Me gusta, tus carpetas y
- * listas, en el orden de la app) y lo oído hace poco. Una canción tocada dentro de una lista lleva la lista en su id
+ * listas, en el orden de la app) y las canciones recientes. Una canción tocada dentro de una lista lleva la lista en su id
  * ([inList]), para que suene la lista entera desde ella y no solo esa.
  */
 class Library(
@@ -30,28 +30,29 @@ class Library(
     suspend fun children(parent: String): List<MediaItem> = when {
         parent == ROOT -> listOf(
             browsable(MUSIC, "Tu música", grid = true),
-            browsable(RECENT, "Oído hace poco"),
+            browsable(RECENT, "Recientes"),
         )
         parent == MUSIC -> buildList {
             // El DJ, como en la app: una carpeta con sus modos y tus géneros.
             add(browsable(DJ_MENU, "DJ", "Modos y géneros"))
             val liked = prefs.liked.first()
-            add(browsable(LIST + LIKED_ID, "Me gusta", count(liked.size), liked.firstOrNull { it.artwork != null }?.artwork))
+            add(browsable(LIST + LIKED_ID, "Me gusta", count(liked.size)))
             val lists = prefs.playlists.first()
             val pinned = prefs.pinned.first()
             // Como en la app: lo fijado delante; una carpeta va donde su primera lista.
             val shelf = lists.groupBy { it.folder ?: "\u0000" + it.id }.values.map { g ->
                 val f = g.first().folder
                 if (f == null) g.first().id to list(g.first())
-                else "d:$f" to browsable(FOLDER + f, f, "Carpeta", g.firstNotNullOfOrNull { l -> l.songs.firstOrNull { it.artwork != null }?.artwork })
+                else "d:$f" to browsable(FOLDER + f, f, if (g.size == 1) "1 lista" else "${g.size} listas", grid = true)
             }
             val (top, rest) = shelf.partition { it.first in pinned }
             addAll((top + rest).map { it.second })
         }
         parent == DJ_MENU -> buildList {
-            add(djItem(DJ, "Mezcla para ti", "Lo tuyo, por tandas, canciones enteras"))
-            add(djItem(DJ_ADHD, "DJ rápido", "Minuto y medio de cada canción"))
-            djGenres().forEach { g -> add(djItem(DJ_GENRE + g, g, "DJ de $g")) }
+            add(djItem(DJ, "Mezcla para ti", "Temas completos por tandas"))
+            add(djItem(DJ_ADHD, "DJ ADHD", "Unos 50 s por canción"))
+            add(djItem(DJ_CLUB, "DJ Club", "Temas completos y mezclas largas"))
+            djGenres().forEach { g -> add(djItem(DJ_GENRE + g, g, "Mezcla por género")) }
         }
         parent == RECENT -> prefs.history.first().map { song(it, RECENT_ID) }
         parent.startsWith(FOLDER) -> prefs.playlists.first().filter { it.folder == parent.removePrefix(FOLDER) }.map(::list)
@@ -86,17 +87,37 @@ class Library(
 
     private fun song(h: Heard, listId: String): MediaItem {
         val base = h.toSong().toMediaItem()
-        return base.buildUpon().setMediaId(IN + listId + SEP + h.id).build()
+        // Solo el navegador usa la URI local. Al reproducir, expand() recupera la portada original.
+        val cover = h.artwork?.takeIf { it.isNotBlank() }?.let { CarArtworkProvider.uri(context, it) }
+            ?: CarArtworkProvider.tileUri(context, CarTile.Track)
+        val metadata = base.mediaMetadata.buildUpon()
+            .setSubtitle(base.mediaMetadata.artist)
+            .setArtworkUri(cover)
+            .build()
+        return base.buildUpon().setMediaId(IN + listId + SEP + h.id).setMediaMetadata(metadata).build()
     }
 
-    private fun djItem(id: String, title: String, subtitle: String) = MediaItem.Builder().setMediaId(id).setMediaMetadata(
-        MediaMetadata.Builder().setTitle(title).setSubtitle(subtitle).setIsPlayable(true).setIsBrowsable(false)
-            .setArtworkUri(CarArtworkProvider.djUri(context)).setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build(),
-    ).build()
+    private fun djItem(id: String, title: String, subtitle: String): MediaItem {
+        val tile = when (id) {
+            DJ -> CarTile.Mix
+            DJ_ADHD -> CarTile.ShortMix
+            DJ_CLUB -> CarTile.Club
+            else -> CarTile.Genre
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title).setSubtitle(subtitle).setIsPlayable(true).setIsBrowsable(false)
+            .setArtworkUri(CarArtworkProvider.tileUri(context, tile))
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+            .setExtras(Bundle().apply {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, if (tile == CarTile.Genre) "Tus géneros" else "Modos DJ")
+            }).build()
+        return MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata).build()
+    }
 
     private fun action(id: String, shuffle: Boolean) = MediaItem.Builder()
         .setMediaId((if (shuffle) SHUFFLE else PLAY) + id)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(if (shuffle) "Reproducir en aleatorio" else "Reproducir")
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(if (shuffle) "Aleatorio" else "Reproducir")
+            .setArtworkUri(CarArtworkProvider.tileUri(context, if (shuffle) CarTile.Shuffle else CarTile.Play))
             .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build())
         .build()
 
@@ -106,15 +127,23 @@ class Library(
             MediaMetadata.Builder()
                 .setTitle(title)
                 .setSubtitle(subtitle)
-                .setArtworkUri(if (id == DJ_MENU) CarArtworkProvider.djUri(context) else art?.let { CarArtworkProvider.uri(context, it) })
+                .setArtworkUri(when {
+                    id == ROOT -> null
+                    id == MUSIC -> CarArtworkProvider.tileUri(context, CarTile.Library)
+                    id == RECENT -> CarArtworkProvider.tileUri(context, CarTile.Recent)
+                    id == DJ_MENU -> CarArtworkProvider.tileUri(context, CarTile.Dj)
+                    id == LIST + LIKED_ID -> CarArtworkProvider.tileUri(context, CarTile.Likes)
+                    id.startsWith(FOLDER) -> CarArtworkProvider.tileUri(context, CarTile.Folder)
+                    !art.isNullOrBlank() -> CarArtworkProvider.uri(context, art)
+                    else -> CarArtworkProvider.tileUri(context, CarTile.Playlist)
+                })
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .setMediaType(if (id.startsWith(FOLDER) || id == MUSIC || id == RECENT || id == ROOT) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED else MediaMetadata.MEDIA_TYPE_PLAYLIST)
-                .apply {
-                    if (grid) setExtras(Bundle().apply {
-                        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
-                    })
-                }
+                .setExtras(Bundle().apply {
+                    if (grid) putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+                    putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+                })
                 .build(),
         )
         .build()
@@ -128,6 +157,7 @@ class Library(
         const val DJ = "dj"
         private const val DJ_MENU = "djmenu"
         private const val DJ_ADHD = "dj|adhd"
+        private const val DJ_CLUB = "dj|club"
         private const val DJ_GENRE = "dj|g|"
         private const val LIST = "list:"
         private const val FOLDER = "folder:"
@@ -138,11 +168,13 @@ class Library(
         private const val RECENT_ID = "recent"
         private const val SEARCH_MAX = 30
 
-        /** Lo que pide una entrada del DJ: rápido o no, y el género (null: todo). null si no es del DJ. */
-        fun djRequest(mediaId: String): Pair<Boolean, String?>? = when {
-            mediaId == DJ -> false to null
-            mediaId == DJ_ADHD -> true to null
-            mediaId.startsWith(DJ_GENRE) && mediaId.length > DJ_GENRE.length -> false to mediaId.removePrefix(DJ_GENRE)
+        /** Lo que pide una entrada del DJ: modo y género (null: todo). null si no es del DJ. */
+        fun djRequest(mediaId: String): Pair<io.github.iaguito22.oto.dj.DjMode, String?>? = when {
+            mediaId == DJ -> io.github.iaguito22.oto.dj.DjMode.Normal to null
+            mediaId == DJ_ADHD -> io.github.iaguito22.oto.dj.DjMode.Adhd to null
+            mediaId == DJ_CLUB -> io.github.iaguito22.oto.dj.DjMode.Club to null
+            mediaId.startsWith(DJ_GENRE) && mediaId.length > DJ_GENRE.length ->
+                io.github.iaguito22.oto.dj.DjMode.Normal to mediaId.removePrefix(DJ_GENRE)
             else -> null
         }
 

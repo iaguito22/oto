@@ -15,7 +15,10 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef.HICON
 import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.EventQueue
@@ -47,10 +50,10 @@ internal fun TaskbarTransport(window: Window, visible: Boolean, playback: Taskba
         if (visible) {
             // Compose puede llegar después de TaskbarButtonCreated, o antes de que Explorer termine.
             repeat(10) {
-                if (toolbar.refresh()) return@LaunchedEffect
+                if (toolbar.refreshAsync()) return@LaunchedEffect
                 delay(150)
             }
-        } else toolbar.refresh()
+        } else toolbar.refreshAsync()
     }
 }
 
@@ -81,6 +84,30 @@ internal class PlaybackThumbnail(private val window: Window, private val playbac
     private var installed = false
     private var images: Pointer? = null
     var visible = true
+
+    suspend fun refreshAsync(): Boolean {
+        if (!window.isShowing || (!visible && target == null)) return false
+        val prepared = runCatching {
+            val hwnd = Native.getWindowPointer(window)
+            if (hwnd != target) {
+                if (!installTaskbarMessageHook(window)) return false
+                target?.let { thumbnails.remove(it, this) }
+                target = hwnd
+                installed = false
+                thumbnails[hwnd] = this
+            }
+            val state = playback()
+            val flags = if (!visible) 0x8 else if (!state.hasSong) 0x1 else 0
+            val imageList = images ?: createThumbnailImages()?.also { images = it } ?: return false
+            Triple(hwnd, imageList, Pair(state.playing, flags))
+        }.getOrNull() ?: return false
+        val wasInstalled = installed
+        val ok = withContext(taskbarDispatcher) {
+            runCatching { thumbButtons(prepared.first, prepared.second, prepared.third.first, prepared.third.second, wasInstalled) }.getOrDefault(false)
+        }
+        installed = ok
+        return ok
+    }
 
     fun refresh(): Boolean {
         if (!window.isShowing || (!visible && target == null)) return false
@@ -154,6 +181,10 @@ internal fun thumbnailButtons(playing: Boolean, flags: Int): Array<Structure> {
             button.write()
         }
     }
+}
+
+private val taskbarDispatcher by lazy {
+    Executors.newSingleThreadExecutor { r -> Thread(r, "oto-taskbar-com").apply { isDaemon = true } }.asCoroutineDispatcher()
 }
 
 private fun thumbButtons(hwnd: Pointer, images: Pointer, playing: Boolean, flags: Int, installed: Boolean): Boolean {

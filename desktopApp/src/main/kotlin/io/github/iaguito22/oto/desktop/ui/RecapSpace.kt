@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,7 +112,8 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
                             Text(recapHours(a.minutes), style = OtoType.rowSub, color = Color.White.copy(alpha = .45f))
                         }
                         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color.White.copy(alpha = .06f))) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth((a.minutes.toFloat() / most * grow.value).coerceIn(0f, 1f))
+                            Box(Modifier.fillMaxHeight().fillMaxWidth((a.minutes.toFloat() / most).coerceIn(0f, 1f))
+                                .graphicsLayer { scaleX = grow.value.coerceIn(0f, 1f); transformOrigin = TransformOrigin(0f, 0.5f) }
                                 .clip(CircleShape).background(if (i == 0) palette.primary else Color.White.copy(alpha = .35f)))
                         }
                     }
@@ -126,7 +128,8 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
                     recap.months.takeLast(12).forEach { m ->
                         Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
                             Text(recapHours(m.minutes), style = OtoType.rowSub, color = Color.White.copy(alpha = .45f), maxLines = 1)
-                            Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().fillMaxHeight((.75f * m.minutes / most * grow.value).coerceIn(.02f, .8f))
+                            Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().fillMaxHeight((.75f * m.minutes / most).coerceIn(.02f, .8f))
+                                .graphicsLayer { scaleY = grow.value.coerceIn(0.02f, 1f); transformOrigin = TransformOrigin(0.5f, 1f) }
                                 .clip(RoundedCornerShape(8.dp)).background(if (m.minutes == most) palette.primary else Color.White.copy(alpha = .2f)))
                             Text(m.month.month.getDisplayName(TextStyle.SHORT, es), style = OtoType.rowSub, color = Color.White.copy(alpha = .6f))
                         }

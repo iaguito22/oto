@@ -19,7 +19,7 @@ Reproductor de música (YouTube Music) para Android, Windows y Linux. Un solo re
 - **Matar procesos a ciegas.** No matar todos los `java.exe` (daemons de Gradle) ni Oto a la fuerza. Cerrar Oto con «Salir de Oto» o WM_CLOSE a la ventana «Oto · Sesión» (hwnd por proceso; `FindWindow` con «·» falla en PowerShell 5.1). Las X lo dejan en bandeja.
 - **Tocar el perfil real.** `%APPDATA%\oto` (Linux: `$XDG_DATA_HOME/oto`, por defecto `~/.local/share/oto`) es el de Iago y puede estar abierto. Probar con perfiles aislados; no escribir en un DataStore abierto.
 - **Probar contra el móvil real.** Nada de `connectedAndroidTest` ni builds `debug` contra él: usar la APK `.linktest` (`docs/agents/android-movil.md`).
-- **Compilar a la vez que otro agente.** Comparten `*/build` en el mismo checkout y se pisan (pruebas que fallan al azar, `core/build` borrado). Usar `tools\check.ps1 -BuildDir ..\build-<tarea>` o un worktree propio.
+- **Compilar a la vez que otro agente.** En el mismo checkout se pisan aunque cada uno use su `-BuildDir` (probablemente por el `.gradle/` compartido): salen pruebas que fallan al azar o clases compiladas borradas (12/12: `NoClassDefFoundError` en masa). Si otro agente compila en el mismo checkout, compilar y probar en un worktree o una copia propia (se puede editar en `main` y sincronizar la copia antes de probar).
 - **Confundir firmas.** `phone` (`.debug`, firma 717d8f…) y pública (`io.github.iaguito22.oto`, firma 4043c8…) son apps distintas. Verificar con apksigner antes de instalar.
 
 ## Verificar

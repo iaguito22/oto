@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.remote
 
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
@@ -14,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.iaguito22.oto.playback.ARTWORK_PX
 import io.github.iaguito22.oto.playback.resize
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -27,24 +29,75 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
     private var window = 0..-1
     private var current = 0
 
+    // Overrides optimistas sin clonar todo el JSON de la cola.
+    private var overridePlaying: Boolean? = null
+    private var overridePositionMs: Long? = null
+    private var overrideVolume: Double? = null
+    private var lastBasePositionMs = 0L
+    private var lastBaseElapsedMs = 0L
+    private var lastRunning = false
+
     // Lo último que se pidió con las teclas: hasta que el ordenador lo confirma (su estado llega cada medio segundo), manda
     // esto, para que pulsar varias veces seguidas no salte atrás.
     private var asked: Pair<Double, Long>? = null
 
+    private fun effectiveVolume(s: JSONObject): Double =
+        overrideVolume
+            ?: asked?.takeIf { System.currentTimeMillis() - it.second < VOLUME_HOLD_MS }?.first
+            ?: s.optDouble("volume", .5)
+
+    private fun effectivePlaying(s: JSONObject): Boolean = overridePlaying ?: s.optBoolean("playing")
+
+    private fun effectivePosition(s: JSONObject): Long = (overridePositionMs ?: s.optLong("position")).coerceAtLeast(0L)
+
     fun show(state: JSONObject?) {
-        val hold = asked?.takeIf { System.currentTimeMillis() - it.second < VOLUME_HOLD_MS }
-        remote = if (state != null && hold != null) JSONObject(state.toString()).put("volume", hold.first) else state
+        val prev = remote
+        val hold = asked?.takeIf { System.currentTimeMillis() - it.second < VOLUME_HOLD_MS }?.first
+        val hadOverrides = overridePlaying != null || overridePositionMs != null || overrideVolume != null
+        overridePlaying = null
+        overridePositionMs = null
+        overrideVolume = hold
+        remote = state
+        if (prev != null && state != null && !hadOverrides && !needsInvalidate(prev, state, hold)) {
+            return
+        }
+        val playing = state?.optBoolean("playing") == true
+        val buffering = state?.optBoolean("buffering") == true
+        lastBasePositionMs = state?.optLong("position")?.coerceAtLeast(0L) ?: 0L
+        lastBaseElapsedMs = SystemClock.elapsedRealtime()
+        lastRunning = playing && !buffering
         invalidateState()
     }
 
+    private fun needsInvalidate(prev: JSONObject, next: JSONObject, holdVol: Double?): Boolean {
+        if (prev.optString("id") != next.optString("id")) return true
+        if (prev.optString("title") != next.optString("title")) return true
+        if (prev.optString("artist") != next.optString("artist")) return true
+        if (prev.optString("artwork") != next.optString("artwork")) return true
+        if (prev.optBoolean("playing") != next.optBoolean("playing")) return true
+        if (prev.optBoolean("buffering") != next.optBoolean("buffering")) return true
+        if (prev.optBoolean("loop") != next.optBoolean("loop")) return true
+        if (prev.optLong("duration") != next.optLong("duration")) return true
+        if (prev.optInt("index") != next.optInt("index")) return true
+        val prevVol = (holdVol ?: prev.optDouble("volume", .5)).coerceIn(0.0, 1.0)
+        val nextVol = (holdVol ?: next.optDouble("volume", .5)).coerceIn(0.0, 1.0)
+        if ((prevVol * VOLUME_STEPS).roundToInt() != (nextVol * VOLUME_STEPS).roundToInt()) return true
+        val pq = prev.optJSONArray("queue")
+        val nq = next.optJSONArray("queue")
+        val ps = pq?.length() ?: 0
+        val ns = nq?.length() ?: 0
+        if (ps != ns) return true
+        val idx = next.optInt("index").coerceAtLeast(0)
+        if (idx > 0 && pq?.optJSONObject(idx - 1)?.optString("id") != nq?.optJSONObject(idx - 1)?.optString("id")) return true
+        if (idx + 1 < ns && pq?.optJSONObject(idx + 1)?.optString("id") != nq?.optJSONObject(idx + 1)?.optString("id")) return true
+        val elapsed = if (lastRunning) (SystemClock.elapsedRealtime() - lastBaseElapsedMs).coerceAtLeast(0L) else 0L
+        val expectedPos = lastBasePositionMs + elapsed
+        val actualPos = next.optLong("position").coerceAtLeast(0L)
+        return abs(actualPos - expectedPos) > POSITION_DRIFT_MS
+    }
+
     override fun getState(): State {
-        val commands = Player.Commands.Builder().addAll(
-            COMMAND_PLAY_PAUSE, COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_METADATA, COMMAND_GET_TIMELINE,
-            COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-            COMMAND_GET_DEVICE_VOLUME, COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
-        ).build()
-        val s = remote ?: return State.Builder().setAvailableCommands(commands).setPlaybackState(STATE_IDLE).build()
+        val s = remote ?: return State.Builder().setAvailableCommands(COMMANDS).setPlaybackState(STATE_IDLE).build()
         fun JSONObject.text(key: String) = optString(key).takeUnless { it == "null" }.orEmpty()
         val queue = s.optJSONArray("queue")
         val index = s.optInt("index").coerceAtLeast(0)
@@ -61,21 +114,22 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
             val art = (if (now) s.text("artwork") else e!!.text("artwork")).ifBlank { null }
             val meta = MediaMetadata.Builder().setTitle(title)
                 // La pantalla de bloqueo solo enseña título y artista: ahí se dice dónde suena.
-                .setArtist(listOf(artist, "en el ordenador").filter { it.isNotBlank() }.joinToString(" · "))
+                .setArtist(if (artist.isNotBlank()) "$artist · en el ordenador" else "en el ordenador")
                 .setArtworkUri(art?.resize(ARTWORK_PX)?.toUri()).build()
             val id = if (now) s.text("id") else e!!.text("id")
             MediaItemData.Builder("$i:$id").setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(meta).build())
                 .setMediaMetadata(meta).setIsSeekable(true)
                 .setDurationUs(if (now) s.optLong("duration").takeIf { it > 0 }?.let { it * 1000 } ?: C.TIME_UNSET else C.TIME_UNSET).build()
         }
-        val playing = s.optBoolean("playing")
+        val playing = effectivePlaying(s)
         val buffering = s.optBoolean("buffering")
-        return State.Builder().setAvailableCommands(commands).setPlaylist(items).setCurrentMediaItemIndex(current)
+        val pos = effectivePosition(s)
+        return State.Builder().setAvailableCommands(COMMANDS).setPlaylist(items).setCurrentMediaItemIndex(current)
             .setDeviceInfo(PC_DEVICE).setDeviceVolume(steps(s))
             .setRepeatMode(if (loop) REPEAT_MODE_ALL else REPEAT_MODE_OFF)
             .setPlayWhenReady(playing, PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
             .setPlaybackState(if (buffering) STATE_BUFFERING else STATE_READY)
-            .setContentPositionMs(PositionSupplier.getExtrapolating(s.optLong("position").coerceAtLeast(0), if (playing && !buffering) 1f else 0f))
+            .setContentPositionMs(PositionSupplier.getExtrapolating(pos, if (playing && !buffering) 1f else 0f))
             .build()
     }
 
@@ -86,9 +140,9 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         val s = remote ?: return Futures.immediateVoidFuture()
-        if (s.optBoolean("playing") == playWhenReady) return Futures.immediateVoidFuture()
+        if (effectivePlaying(s) == playWhenReady) return Futures.immediateVoidFuture()
         // Se ve al instante; la siguiente actualización del ordenador confirma.
-        remote = JSONObject(s.toString()).put("playing", playWhenReady)
+        overridePlaying = playWhenReady
         return order("toggle")
     }
 
@@ -97,19 +151,19 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
         seekCommand == COMMAND_SEEK_TO_PREVIOUS || seekCommand == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM || mediaItemIndex in 0 until current -> order("previous")
         else -> {
             val ms = positionMs.coerceAtLeast(0)
-            remote = remote?.let { JSONObject(it.toString()).put("position", ms) }
+            overridePositionMs = ms
             order("seek") { it.put("position", ms) }
         }
     }
 
     // El volumen del ordenador, en pasos del 4 % (como Ctrl+flechas allí): con la sesión «remota», Android manda aquí
     // las teclas de volumen del móvil mientras suena en el ordenador (como Spotify Connect).
-    private fun steps(s: JSONObject) = (s.optDouble("volume", .5).coerceIn(0.0, 1.0) * VOLUME_STEPS).roundToInt()
+    private fun steps(s: JSONObject) = (effectiveVolume(s).coerceIn(0.0, 1.0) * VOLUME_STEPS).roundToInt()
 
     private fun setVolume(step: Int): ListenableFuture<*> {
-        val s = remote ?: return Futures.immediateVoidFuture()
+        if (remote == null) return Futures.immediateVoidFuture()
         val value = step.coerceIn(0, VOLUME_STEPS).toDouble() / VOLUME_STEPS
-        remote = JSONObject(s.toString()).put("volume", value)
+        overrideVolume = value
         asked = value to System.currentTimeMillis()
         return order("volume") { it.put("value", value) }
     }
@@ -121,6 +175,13 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
     private companion object {
         const val VOLUME_STEPS = 25
         const val VOLUME_HOLD_MS = 1_500L
+        const val POSITION_DRIFT_MS = 1_500L
+        val COMMANDS: Player.Commands = Player.Commands.Builder().addAll(
+            COMMAND_PLAY_PAUSE, COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_METADATA, COMMAND_GET_TIMELINE,
+            COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            COMMAND_GET_DEVICE_VOLUME, COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
+        ).build()
         val PC_DEVICE: DeviceInfo = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMinVolume(0).setMaxVolume(VOLUME_STEPS).build()
     }
 }

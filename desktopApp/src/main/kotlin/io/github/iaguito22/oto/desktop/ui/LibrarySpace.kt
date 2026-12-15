@@ -143,7 +143,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
     val source by player.source.collectAsState()
     val flipped by prefs.sortFlipped.collectAsState(initial=emptySet())
     val coverBeat by prefs.coverBeat.collectAsState(initial=true)
-    val pulse=if(embedded) remember { mutableFloatStateOf(0f) } else rememberCoverPulse(np.playing,coverBeat,player::beat)
+    val pulse=if(embedded || playerVisible) remember { mutableFloatStateOf(0f) } else rememberCoverPulse(np.playing,coverBeat,player::beat)
     val qualityPlaying by player.currentQuality.collectAsState()
     val session by account.session.collectAsState()
     val cloudState by cloud.state.collectAsState()
@@ -636,7 +636,12 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 when {
                                     e.special=="dj" -> PlaylistCard(
                                         "DJ",
-                                        when { djActive && djMode==DjMode.Adhd -> "DJ rápido"; djActive -> "Pinchando"; else -> "Modos y géneros" },
+                                        when {
+                                            djActive && djMode == DjMode.Adhd -> "DJ ADHD"
+                                            djActive && djMode == DjMode.Club -> "DJ Club"
+                                            djActive -> "Pinchando"
+                                            else -> "Modos y géneros"
+                                        },
                                         null,
                                         modifier,
                                         special="dj",
@@ -903,15 +908,15 @@ private fun KickAction(icon:androidx.compose.ui.graphics.vector.ImageVector,labe
 private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vector.ImageVector,wide:Boolean,selected:Boolean,onClick:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val highlight by animateFloatAsState(if(selected).09f else if(hovered).05f else 0f,tween(180),label="navHighlight")
+    val highlight by animateFloatAsState(if(selected).135f else if(hovered).06f else 0f,tween(180),label="navHighlight")
     val iconScale by animateFloatAsState(if(selected)1.08f else if(hovered)1.04f else 1f,tween(180),label="navIcon")
     val content: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha=highlight)).hoverable(interaction)
+            .background((if(selected) MaterialTheme.colorScheme.primary else Color.White).copy(alpha=highlight)).hoverable(interaction)
             .clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=if(wide)12.dp else 8.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=if(wide)Arrangement.spacedBy(12.dp)else Arrangement.Center) {
-            Icon(icon,name,Modifier.size(18.dp).graphicsLayer { scaleX=iconScale;scaleY=iconScale },tint=Color.White.copy(alpha=if(selected).95f else .42f))
-            if(wide)Text(name,style=OtoType.rowSub,color=Color.White.copy(alpha=if(selected).95f else .52f))
+            Icon(icon,name,Modifier.size(18.dp).graphicsLayer { scaleX=iconScale;scaleY=iconScale },tint=if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(.6f))
+            if(wide)Text(name,style=OtoType.rowSub,color=Color.White.copy(alpha=if(selected).98f else .68f))
         }
     }
     if(wide) content() else key(LocalWindowTooltipEpoch.current) { TooltipArea(tooltip={
@@ -924,7 +929,7 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
 @Composable internal fun LibraryArt(url:String?,modifier:Modifier=Modifier,rounded:Boolean=true,alignment:Alignment=Alignment.Center) {
     var pixels by remember { mutableIntStateOf(0) }
     val previous=remember(url) { object { var value:ImageBitmap?=null } }
-    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0)pixels=artworkSize(maxOf(it.width,it.height)) }.then(if(rounded) Modifier.clip(RoundedCornerShape(12.dp)) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
+    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0)pixels=artworkSize(maxOf(it.width,it.height)) }.then(if(rounded) Modifier.clip(RoundedCornerShape(13.dp)) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
         if(pixels==0) LibraryArtPlaceholder()
         else key(url,pixels) {
             // La primera composición de una imagen en caché ya contiene la imagen:
@@ -959,7 +964,7 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
     val hovered by interaction.collectIsHoveredAsState()
     val grow by animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="cardHover")
     Column(modifier.cascadeIn().hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        val cardShape=RoundedCornerShape(12.dp)
+        val cardShape=RoundedCornerShape(15.dp)
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             LibraryArt(url,Modifier.fillMaxSize().graphicsLayer {
                 val s=.97f+.03f*grow;scaleX=s;scaleY=s
@@ -970,7 +975,7 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
             if (onPlay != null) CollectionCardPlay(title, playback, hovered, onPlay)
         }
         Text(title,Modifier.fillMaxWidth().padding(start=2.dp),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
-        Text(sub,Modifier.fillMaxWidth().padding(start=2.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.38f),maxLines=1,overflow=TextOverflow.Ellipsis)
+        Text(sub,Modifier.fillMaxWidth().padding(start=2.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.61f),maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $n listas"
@@ -983,7 +988,7 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
     Column(modifier.cascadeIn().graphicsLayer { alpha=1f-.08f*elevation }.hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,enabled=!lifted,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f),contentAlignment=Alignment.Center) {
             // Se eleva con sombra y un pequeño rebote; solo capa gráfica, sin volver a medir la cuadrícula.
-            val cardShape=RoundedCornerShape(12.dp)
+            val cardShape=RoundedCornerShape(15.dp)
             Box(Modifier.fillMaxSize().graphicsLayer {
                 val s=.955f+.045f*grow
                 scaleX=s;scaleY=s

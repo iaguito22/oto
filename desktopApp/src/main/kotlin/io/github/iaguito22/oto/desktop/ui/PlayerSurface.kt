@@ -50,13 +50,15 @@ internal fun FineSlider(value:Float, onChange:(Float)->Unit, modifier:Modifier=M
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
-    val emphasis by animateFloatAsState(if(expanded || hovered || dragging) 1f else 0f,tween(160),label="sliderHover")
+    val emphasis = animateFloatAsState(if(expanded || hovered || dragging) 1f else 0f,tween(160),label="sliderHover")
     // La mezcla entra sin saltos en cuanto se sabe dónde va a ser, y se queda dibujada mientras se desvanece.
     var lastMix by remember { mutableStateOf(mix) }
     if(mix != null) lastMix = mix
-    val mixAlpha by animateFloatAsState(if(mix != null) 1f else 0f,tween(220),label="mixMark")
-    // Capa propia: la muesca de la mezcla se recorta de la barra y deja ver el fondo.
-    Canvas(modifier.height(22.dp).fillMaxWidth().graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.hoverable(interaction).semantics {
+    val mixAlpha = animateFloatAsState(if(mix != null) 1f else 0f,tween(220),label="mixMark")
+    // Capa Offscreen solo cuando hay muesca activa (BlendMode.DstOut); evita reservar FBO en sliders de volumen y reproducción normal.
+    Canvas(modifier.height(22.dp).fillMaxWidth().graphicsLayer {
+        compositingStrategy = if (lastMix != null && mixAlpha.value > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }.hoverable(interaction).semantics {
         contentDescription=label;progressBarRangeInfo=ProgressBarRangeInfo(fraction,0f..1f)
         setProgress { current(it.coerceIn(0f,1f));finish();true }
     }.pointerInput(Unit) {
@@ -64,26 +66,28 @@ internal fun FineSlider(value:Float, onChange:(Float)->Unit, modifier:Modifier=M
     }.pointerInput(Unit) {
         detectDragGestures(onDragStart={dragging=true},onDragEnd={dragging=false;finish()},onDragCancel={dragging=false;finish()}) { change,_ -> change.consume();current((change.position.x/size.width).coerceIn(0f,1f)) }
     }) {
-        val y=if(bottomAligned)size.height-(1.dp + 1.dp * emphasis).toPx() else size.height/2
-        drawLine(Color.White.copy(alpha=if(bottomAligned).25f else .13f),Offset(0f,y),Offset(size.width,y),(2.dp + 2.dp * emphasis).toPx(),StrokeCap.Round)
-        if(fraction>0)drawLine(activeColor,Offset(0f,y),Offset(size.width*fraction,y),(2.dp + 2.dp * emphasis).toPx(),StrokeCap.Round)
+        val emph = emphasis.value
+        val ma = mixAlpha.value
+        val y=if(bottomAligned)size.height-(1.dp + 1.dp * emph).toPx() else size.height/2
+        drawLine(Color.White.copy(alpha=if(bottomAligned).29f else .19f),Offset(0f,y),Offset(size.width,y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
+        if(fraction>0)drawLine(activeColor,Offset(0f,y),Offset(size.width*fraction,y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
         val m=lastMix
-        if(m != null && mixAlpha>0f) {
+        if(m != null && ma>0f) {
             // Dentro de la barra y sin sobresalir: un tramo apenas más claro hasta que pasa a oírse la siguiente y
             // una muesca fina donde empieza la mezcla.
-            val stroke=(2.dp + 2.dp * emphasis).toPx()
+            val stroke=(2.dp + 2.dp * emph).toPx()
             val mx=size.width*m.start.coerceIn(0f,1f)
             val sx=size.width*m.switch.coerceIn(0f,1f)
-            if(sx>mx) drawLine(Color.White.copy(alpha=.16f*mixAlpha*(if(m.ready) 1f else .6f)),Offset(mx,y),Offset(sx,y),stroke)
+            if(sx>mx) drawLine(Color.White.copy(alpha=.16f*ma*(if(m.ready) 1f else .6f)),Offset(mx,y),Offset(sx,y),stroke)
             val gap=1.5.dp.toPx()
-            drawRect(Color.Black.copy(alpha=mixAlpha),Offset(mx-gap/2f,y-stroke),Size(gap,stroke*2f),blendMode=BlendMode.DstOut)
+            drawRect(Color.Black.copy(alpha=ma),Offset(mx-gap/2f,y-stroke),Size(gap,stroke*2f),blendMode=BlendMode.DstOut)
         }
-        if (emphasis > 0f) {
-            val radius = (4.dp * emphasis).toPx()
+        if (emph > 0f) {
+            val radius = (4.5.dp * emph).toPx()
             val x = size.width * fraction
             // La capa de la muesca recorta el dibujo. Deja el pomo dentro sin acortar la pista.
             val inset = if (bottomAligned) 0f else min(radius, size.width / 2f)
-            drawCircle(Color.White.copy(alpha = emphasis), radius, Offset(x.coerceIn(inset, size.width - inset), y))
+            drawCircle(Color.White.copy(alpha = emph), radius, Offset(x.coerceIn(inset, size.width - inset), y))
         }
     }
 }
@@ -109,22 +113,35 @@ internal data class MixMark(val start:Float, val switch:Float, val ready:Boolean
 
 @Composable
 internal fun MinimalPlayback(playing:Boolean, toggle:()->Unit, modifier:Modifier=Modifier, controlSize:Dp=42.dp) {
-    val phase by animateFloatAsState(if(playing)1f else 0f,tween(240,easing=Motion.Standard),label="playPause")
+    val phase = animateFloatAsState(if(playing)1f else 0f,tween(240,easing=Motion.Standard),label="playPause")
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if(hovered)1.22f else 1f,Motion.hover(),label="playHover")
-    val press by animateFloatAsState(if(pressed) .84f else 1f,if(pressed) Motion.press() else Motion.release(),label="playPress")
-    val halo by animateFloatAsState(if(pressed) .16f else if(hovered) .10f else 0f,tween(180,easing=Motion.Standard),label="playHalo")
-    Box(modifier.size(controlSize).graphicsLayer { scaleX=press;scaleY=press }.clip(CircleShape).background(Color.White.copy(alpha=halo)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClickLabel=if(playing)"Pausar" else "Reproducir",onClick=toggle).semantics {contentDescription=if(playing)"Pausar" else "Reproducir"},contentAlignment=Alignment.Center) {
+    val scale = animateFloatAsState(if(hovered)1.22f else 1f,Motion.hover(),label="playHover")
+    val press = animateFloatAsState(if(pressed) .84f else 1f,if(pressed) Motion.press() else Motion.release(),label="playPress")
+    val halo = animateFloatAsState(if(pressed) .16f else if(hovered) .10f else 0f,tween(180,easing=Motion.Standard),label="playHalo")
+    val playPath = remember { Path() }
+    Box(modifier.size(controlSize).graphicsLayer { scaleX=press.value;scaleY=press.value }.clip(CircleShape).drawBehind {
+        val h = halo.value
+        if (h > 0f) drawCircle(Color.White.copy(alpha = h))
+    }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClickLabel=if(playing)"Pausar" else "Reproducir",onClick=toggle).semantics {contentDescription=if(playing)"Pausar" else "Reproducir"},contentAlignment=Alignment.Center) {
         // Escala en la capa gráfica: el hover no vuelve a medir los controles vecinos.
-        Canvas(Modifier.size(19.dp).graphicsLayer { scaleX=scale;scaleY=scale }) {
-            val c=Color.White.copy(alpha=.95f)
-            if(phase<1f) {
-                val p=Path().apply {moveTo(size.width*.32f,size.height*.16f);lineTo(size.width*.82f,size.height*.5f);lineTo(size.width*.32f,size.height*.84f);close()}
-                drawPath(p,c.copy(alpha=(1-phase)*.95f),style=Stroke(1.8.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round))
+        Canvas(Modifier.size(19.dp).graphicsLayer { scaleX=scale.value;scaleY=scale.value }) {
+            val ph = phase.value
+            val sw = 1.8.dp.toPx()
+            if(ph<1f) {
+                playPath.reset()
+                playPath.moveTo(size.width*.32f,size.height*.16f)
+                playPath.lineTo(size.width*.82f,size.height*.5f)
+                playPath.lineTo(size.width*.32f,size.height*.84f)
+                playPath.close()
+                drawPath(playPath,Color.White.copy(alpha=(1-ph)*.95f),style=Stroke(sw,cap=StrokeCap.Round,join=StrokeJoin.Round))
             }
-            if(phase>0f)for(x in listOf(.34f,.68f))drawLine(c.copy(alpha=phase*.95f),Offset(size.width*x,size.height*.18f),Offset(size.width*x,size.height*.82f),1.8.dp.toPx(),StrokeCap.Round)
+            if(ph>0f) {
+                val c = Color.White.copy(alpha=ph*.95f)
+                drawLine(c,Offset(size.width*.34f,size.height*.18f),Offset(size.width*.34f,size.height*.82f),sw,StrokeCap.Round)
+                drawLine(c,Offset(size.width*.68f,size.height*.18f),Offset(size.width*.68f,size.height*.82f),sw,StrokeCap.Round)
+            }
         }
     }
 }
@@ -134,19 +151,25 @@ internal fun rememberCoverPulse(playing: Boolean, enabled: Boolean, beat: () -> 
     val pulse = remember { mutableFloatStateOf(0f) }
     val currentBeat by rememberUpdatedState(beat)
     LaunchedEffect(playing, enabled) {
-        var last=0L
+        var last = 0L
         while (playing && enabled || pulse.floatValue > .001f) {
+            var active = false
             withFrameNanos { now ->
-                val dt=if(last==0L) 1f/60 else ((now-last)/1e9f).coerceIn(0f,.1f); last=now
-                val target=if(playing && enabled) currentBeat() else 0f
+                val dt = if (last == 0L) 1f / 30f else ((now - last) / 1e9f).coerceIn(0f, .1f)
+                last = now
+                val target = if (playing && enabled) currentBeat() else 0f
                 val current = pulse.floatValue
-                pulse.floatValue=if(target>current) current+(target-current)*min(1f,dt/.025f) else current*exp(-dt/.16f)
+                val next = if (target > current) current + (target - current) * min(1f, dt / .025f) else current * exp(-dt / .16f)
+                val snapped = if (target == 0f && next < .004f) 0f else next
+                active = target > 0f || snapped > 0f
+                if (kotlin.math.abs(snapped - current) >= .002f || (snapped == 0f && current != 0f)) {
+                    pulse.floatValue = snapped
+                }
             }
-            // El latido no necesita despertar toda una ventana en cada refresco de
-            // una pantalla de 120/144 Hz. El tiempo real mantiene la curva del pulso.
-            delay(10)
+            // Sin despertar Skiko a 120 Hz por un pulso suave: ~30 fps activos, ~15 fps en silencio.
+            delay(if (active) 28 else 64)
         }
-        if (!playing || !enabled) pulse.floatValue=0f
+        if (!playing || !enabled) pulse.floatValue = 0f
     }
     return pulse
 }
@@ -164,7 +187,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     djFullOnce:Boolean=false, mixing:Boolean=false, mix:MixMark?=null,
     onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null) {
     val pulse = rememberCoverPulse(np.playing,beatEnabled,beat)
-    val controls by animateFloatAsState(if(chrome)1f else 0f,tween(180),label="playerChrome")
+    val controls = animateFloatAsState(if(chrome)1f else 0f,tween(180),label="playerChrome")
     // Sentido del último salto: «Anterior» desliza hacia la derecha; el resto, hacia la izquierda.
     // Vuelve a «adelante» poco después, por si «Anterior» solo reinició la canción.
     var direction by remember { mutableIntStateOf(1) }
@@ -172,6 +195,11 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     LaunchedEffect(directionStamp) { if(direction != 1) { delay(1500); direction=1 } }
     val previous:()->Unit = { direction=-1; directionStamp++; onPrev() }
     val next:()->Unit = { direction=1; directionStamp++; onNext() }
+    val coverShape = RoundedCornerShape(when (form) {
+        PlayerForm.Horizontal -> 11.dp
+        PlayerForm.Vertical -> 13.dp
+        PlayerForm.Full -> 20.dp
+    })
     @Composable fun Cover(modifier:Modifier) {
         AnimatedContent(artwork, transitionSpec={
             val d=direction
@@ -180,7 +208,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                     scaleOut(tween(320,easing=Motion.Standard),targetScale=.9f) + fadeOut(tween(280)))
         },label="artwork",modifier=modifier.clipToBounds()) { image ->
             Box(Modifier.fillMaxSize(), contentAlignment=Alignment.Center) {
-            Box(Modifier.fillMaxSize(.975f).graphicsLayer { val s=1f+.022f*pulse.value;scaleX=s;scaleY=s }.clip(RoundedCornerShape(14.dp)).combinedClickable(onDoubleClick=onLike,onClick=onPlay),contentAlignment=Alignment.Center) {
+            Box(Modifier.fillMaxSize(.975f).graphicsLayer { val s=1f+.022f*pulse.value;scaleX=s;scaleY=s }.clip(coverShape).background(Color.White.copy(.045f)).border(1.dp, Color.White.copy(.095f), coverShape).combinedClickable(onDoubleClick=onLike,onClick=onPlay),contentAlignment=Alignment.Center) {
                 if(image!=null)Image(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Text("音",style=OtoType.display,color=Color.White.copy(alpha=.2f))
             }
             }
@@ -191,12 +219,12 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             val accent=MaterialTheme.colorScheme.primary
             if(modes && onShuffle!=null) {
                 HoverAction(MobileIcons.shuffle,if(shuffle)"Desactivar aleatorio" else "Activar aleatorio",chrome,onShuffle,
-                    Modifier.graphicsLayer { alpha=controls },tint=if(shuffle) accent else Color.White.copy(alpha=.45f))
+                    Modifier.graphicsLayer { alpha=controls.value },tint=if(shuffle) accent else Color.White.copy(alpha=.45f))
                 Spacer(Modifier.width(10.dp))
             }
-            HoverAction(MobileIcons.skipPrevious,"Anterior",!reveal||chrome,previous,Modifier.graphicsLayer{alpha=if(reveal)controls else 1f},size=if(compact)26.dp else 36.dp)
+            HoverAction(MobileIcons.skipPrevious,"Anterior",!reveal||chrome,previous,Modifier.graphicsLayer{alpha=if(reveal)controls.value else 1f},size=if(compact)26.dp else 36.dp)
             MinimalPlayback(np.playing,onPlay,controlSize=if(compact)28.dp else 42.dp)
-            HoverAction(MobileIcons.skipNext,"Siguiente",!reveal||chrome,next,Modifier.graphicsLayer{alpha=if(reveal)controls else 1f},size=if(compact)26.dp else 36.dp)
+            HoverAction(MobileIcons.skipNext,"Siguiente",!reveal||chrome,next,Modifier.graphicsLayer{alpha=if(reveal)controls.value else 1f},size=if(compact)26.dp else 36.dp)
             if(modes && onLoop!=null) {
                 Spacer(Modifier.width(10.dp))
                 HoverAction(if(loopMode==io.github.iaguito22.oto.LoopMode.One) MobileIcons.repeatOne else MobileIcons.repeat,
@@ -204,7 +232,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                         io.github.iaguito22.oto.LoopMode.Off -> "Repetir la lista"
                         io.github.iaguito22.oto.LoopMode.All -> "Repitiendo la lista · repetir esta canción"
                         io.github.iaguito22.oto.LoopMode.One -> "Repitiendo esta canción · quitar bucle"
-                    },chrome,onLoop,Modifier.graphicsLayer { alpha=controls },
+                    },chrome,onLoop,Modifier.graphicsLayer { alpha=controls.value },
                     tint=if(loopMode!=io.github.iaguito22.oto.LoopMode.Off) accent else Color.White.copy(alpha=.45f))
             }
         }
@@ -232,17 +260,18 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
         }
     }
     @Composable fun Modules() {
-        Row(Modifier.graphicsLayer {alpha=controls},horizontalArrangement=Arrangement.spacedBy(20.dp)) {
-            listOf(Triple(MobileIcons.libraryMusic,"Biblioteca",libraryOpen),Triple(MobileIcons.lyrics,"Letra",lyricsOpen),Triple(MobileIcons.queueMusic,"Cola",queueOpen)).forEachIndexed { i,(icon,title,selected) ->
-                HoverAction(icon,title,chrome,listOf(onLibrary,onLyrics,onQueue)[i],tint=Color.White.copy(alpha=if(selected).95f else .55f))
-            }
+        val buttonSize = if (form == PlayerForm.Horizontal) 26.dp else 36.dp
+        Row(Modifier.graphicsLayer {alpha=controls.value},horizontalArrangement=Arrangement.spacedBy(if (form == PlayerForm.Horizontal) 2.dp else 18.dp)) {
+            HoverAction(MobileIcons.libraryMusic,"Biblioteca",chrome,onLibrary,size=buttonSize,tint=if (libraryOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
+            HoverAction(MobileIcons.lyrics,"Letra",chrome,onLyrics,size=buttonSize,tint=if (lyricsOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
+            HoverAction(MobileIcons.queueMusic,"Cola",chrome,onQueue,size=buttonSize,tint=if (queueOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
         }
     }
     @Composable fun VerticalModules() {
-        Row(Modifier.graphicsLayer { alpha=controls },horizontalArrangement=Arrangement.Center) {
-            listOf(Triple(MobileIcons.libraryMusic,"Biblioteca",libraryOpen),Triple(MobileIcons.lyrics,"Letra",lyricsOpen),Triple(MobileIcons.queueMusic,"Cola",queueOpen)).forEachIndexed { i,(icon,title,selected) ->
-                HoverAction(icon,title,chrome,listOf(onLibrary,onLyrics,onQueue)[i],tint=Color.White.copy(alpha=if(selected).95f else .55f),size=26.dp)
-            }
+        Row(Modifier.graphicsLayer { alpha=controls.value },horizontalArrangement=Arrangement.Center) {
+            HoverAction(MobileIcons.libraryMusic,"Biblioteca",chrome,onLibrary,tint=if (libraryOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f),size=26.dp)
+            HoverAction(MobileIcons.lyrics,"Letra",chrome,onLyrics,tint=if (lyricsOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f),size=26.dp)
+            HoverAction(MobileIcons.queueMusic,"Cola",chrome,onQueue,tint=if (queueOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f),size=26.dp)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -254,10 +283,10 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             if(source != null && np.id != null) {
                 val interaction=remember { MutableInteractionSource() }
                 val hovered by interaction.collectIsHoveredAsState()
-                val scale by animateFloatAsState(if(hovered && source.kind != "DJ") 1.08f else 1f,tween(160),label="sourceHover")
-                Column(Modifier.fillMaxWidth().height(38.dp).hoverable(interaction,source.kind != "DJ").clickable(interactionSource=interaction,indication=null,enabled=source.kind != "DJ",onClick=onSource),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    Text(source.kind.uppercase(),style=OtoType.rowSub.copy(fontSize=OtoType.rowSub.fontSize * scale),color=Color.White.copy(alpha=.45f),maxLines=1)
-                    Text(source.title,style=OtoType.rowTitle.copy(fontSize=OtoType.rowTitle.fontSize * scale),maxLines=1,overflow=TextOverflow.Ellipsis)
+                val scale = animateFloatAsState(if(hovered && source.kind != "DJ") 1.08f else 1f,tween(160),label="sourceHover")
+                Column(Modifier.fillMaxWidth().height(38.dp).hoverable(interaction,source.kind != "DJ").clickable(interactionSource=interaction,indication=null,enabled=source.kind != "DJ",onClick=onSource).graphicsLayer { val s=scale.value; scaleX=s; scaleY=s },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                    Text(source.kind.uppercase(),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1)
+                    Text(source.title,style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }
             // El DJ rápido se cambia en la cola; aquí solo el ambiente que suena (tocarlo lo salta).
@@ -323,17 +352,18 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             Box(Modifier.fillMaxWidth().height(34.dp),contentAlignment=Alignment.Center){Modules()}
             Spacer(Modifier.weight(1f))
         }
-        PlayerForm.Horizontal -> Box(Modifier.fillMaxSize().padding(12.dp)) {
+        PlayerForm.Horizontal -> BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+            val narrow = maxWidth < 292.dp
             Row(Modifier.fillMaxSize().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                Cover(Modifier.size(58.dp))
+                Cover(Modifier.size(if (narrow) 54.dp else 60.dp))
                 Column(Modifier.weight(1f)) {
                     Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Box(Modifier.height(30.dp)) {
-                        Text(np.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.45f*(1-controls)),maxLines=1)
+                        Text(np.artist,Modifier.graphicsLayer { alpha = 1f - controls.value },style=OtoType.rowSub,color=Color.White.copy(alpha=.66f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         Modules()
                     }
                 }
-                Transport(reveal=true)
+                Transport(reveal=true, compact=narrow)
             }
             PlayerProgress(np.id,position,np.durationMs,showRemaining,onSeek,Modifier.align(Alignment.BottomCenter),compact=true,mixing=mixing,mix=mix)
         }
@@ -341,14 +371,14 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
                 Cover(Modifier.sizeIn(maxWidth=verticalArtLimit,maxHeight=verticalArtLimit).fillMaxWidth().aspectRatio(1f))
             }
-            Text(np.title.ifBlank{"Oto"},style=OtoType.rowSub,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
             Transport(reveal=true,compact=true)
             VerticalModules()
             Spacer(Modifier.weight(1f))
         }
     }
     }
-    if(form==PlayerForm.Vertical && verticalPin!=null) Box(Modifier.align(Alignment.BottomStart).padding(start=3.dp,bottom=3.dp).graphicsLayer { alpha=controls }) { verticalPin() }
+    if(form==PlayerForm.Vertical && verticalPin!=null) Box(Modifier.align(Alignment.BottomStart).padding(start=3.dp,bottom=3.dp).graphicsLayer { alpha=controls.value }) { verticalPin() }
     }
 }
 
@@ -397,9 +427,10 @@ internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,la
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if(hovered && enabled) 1.22f else 1f,Motion.hover(),label="hover")
+    val scale by animateFloatAsState(if(hovered && enabled) 1.12f else 1f,Motion.hover(),label="hover")
     val press by animateFloatAsState(if(pressed && enabled) .82f else 1f,if(pressed) Motion.press() else Motion.release(),label="press")
-    Box(modifier.size(size).hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
+    val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(145), label = "actionHover")
+    Box(modifier.size(size).drawBehind { drawCircle(tint.copy(alpha = highlight.value)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
         Icon(icon,label,Modifier.size(18.dp).graphicsLayer { scaleX=scale*press;scaleY=scale*press },tint=tint)
     }
 }

@@ -45,20 +45,29 @@ suspend fun blurredArtwork(context: Context, artwork: String): ImageBitmap? {
     blurs.get(artwork)?.let { return it }
     return withContext(Dispatchers.IO) {
         val request = ImageRequest.Builder(context).data(smallArtwork(artwork)).allowHardware(false).build()
-        val bitmap = context.imageLoader.execute(request).image?.toBitmap() ?: return@withContext null
-        val w = bitmap.width
-        val h = bitmap.height
+        val raw = context.imageLoader.execute(request).image?.toBitmap() ?: return@withContext null
+        // 80×80 con radios (3, 3, 4) da la misma suavidad que 240×240 con (9, 9, 10) estirado a pantalla completa,
+        // pero con 9× menos CPU y 9× menos RAM.
+        val scaled = if (raw.width > BLUR_DIM || raw.height > BLUR_DIM) {
+            Bitmap.createScaledBitmap(raw, BLUR_DIM, BLUR_DIM, true)
+        } else raw
+        val w = scaled.width
+        val h = scaled.height
         val px = IntArray(w * h)
-        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        scaled.getPixels(px, 0, w, 0, 0, w, h)
+        if (scaled !== raw) scaled.recycle()
         blur(px, w, h)
         Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap().also { blurs.put(artwork, it) }
     }
 }
 
+private const val BLUR_DIM = 80
+
 /** Desenfoca [px] (ARGB, [w]×[h]) en su sitio. */
 internal fun blur(px: IntArray, w: Int, h: Int) {
     val tmp = IntArray(px.size)
-    for (r in BLUR_PASSES) {
+    val passes = if (w <= 120 && h <= 120) BLUR_PASSES_SMALL else BLUR_PASSES
+    for (r in passes) {
         box(px, tmp, w, h, r, horizontal = true)
         box(tmp, px, w, h, r, horizontal = false)
     }
@@ -89,8 +98,9 @@ private fun box(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal
     }
 }
 
-/** σ ≈ 9,8 px de la carátula de [SMALL_ART]: lo que eran 64 dp de BlurEffect sobre ella estirada a la pantalla. */
+/** σ ≈ 9,8 px en 240×240, equivalente a (3, 3, 4) en 80×80. */
 private val BLUR_PASSES = intArrayOf(9, 9, 10)
+private val BLUR_PASSES_SMALL = intArrayOf(3, 3, 4)
 
 /** El acento de la carátula que suena, como en el tema de Spotify: cambia despacio de una canción a otra. */
 @Composable

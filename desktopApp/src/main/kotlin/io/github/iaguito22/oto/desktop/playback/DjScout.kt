@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.AudioMetrics
+
 /**
  * Qué canción de la cola del DJ analizar por adelantado. El PC no precarga la cola (el móvil sí): sin esto el DJ solo
  * conocía el tempo, el tono y el volumen de lo ya sonado y elegía a ciegas (noche del 23/11). Con la cola analizada, la
@@ -23,4 +25,12 @@ internal object DjScout {
     ): String? = upcoming.firstOrNull { id ->
         id !in skip && !known(id) && (networkBudgetLeft > 0 || local(id))
     }
+
+    /**
+     * Si ya está analizada con el análisis de ahora. Uno anterior ([AudioMetrics.VERSION], sin la rejilla de la IA) se
+     * vuelve a analizar: la caché del PC de Iago tenía 683 análisis v5 y ninguno v8 (13/12), y con ellos el DJ mezclaba
+     * Animals a 126 BPM en vez de 95. Sin análisis, basta el tempo del índice.
+     */
+    fun known(analysisVersion: Int?, hasTempoProfile: Boolean): Boolean =
+        if (analysisVersion != null) analysisVersion >= AudioMetrics.VERSION else hasTempoProfile
 }

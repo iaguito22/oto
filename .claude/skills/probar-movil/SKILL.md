@@ -26,6 +26,7 @@ Con `apksigner` y `aapt2`: paquete `io.github.iaguito22.oto.debug`, certificado 
 
 - Buscar el dispositivo con `adb devices` o `adb mdns services` (IP y puerto cambian). `adb -s <dispositivo> install -r` y comparar el SHA-256 local con `sha256sum $(pm path io.github.iaguito22.oto.debug)` en el móvil. Nunca desinstalar la app habitual para arreglar una firma.
 - La cola en memoria se pierde al reinstalar. Si importa, guardarla antes con la APK `.linktest` (`capture-habitual` / `restore-habitual`).
+- **Compilar antes de abrir** (09/12): tras `adb install -r` la app queda en `status=verify` y todo su código corre interpretado (tirones al hacer scroll, DJ Club bloquea la UI ~1,5 s al arrancar). Ejecutar `adb shell cmd package compile -m speed -f io.github.iaguito22.oto.debug` (3 s, no toca datos) y comprobar `adb shell dumpsys package io.github.iaguito22.oto.debug | grep -A2 "Dexopt state"` → `status=speed`. Cada instalación nueva lo deshace. Revertir: `cmd package compile --reset <paquete>`.
 - Tras instalar, abrir primero la `MainActivity` habitual.
 
 ## Probar sin tocar datos reales

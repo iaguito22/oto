@@ -15,17 +15,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import io.github.iaguito22.oto.playback.QueueEntry
+
+private val QueuePanelShape = RoundedCornerShape(Radius.xl)
+private val QueueHandleShape = RoundedCornerShape(2.dp)
+private val QueueAmbientShadow = Color.Black.copy(alpha = 0.7f)
+private val QueuePanelBorder = Color.White.copy(alpha = 0.10f)
+private val QueuePanelBg = Brush.verticalGradient(listOf(Color(0xFA1E1E1E), Color(0xFF0D0D0D)))
 
 /**
  * La cola como panel inferior que se superpone al escenario (no una subvista del menú).
@@ -50,7 +58,7 @@ fun DesktopQueuePanel(
     onSkipTo: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
-    val progress by animateFloatAsState(
+    val progress = animateFloatAsState(
         targetValue = if (open) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (open) Motion.SPATIAL_FAST else Motion.EFFECTS,
@@ -58,7 +66,8 @@ fun DesktopQueuePanel(
         ),
         label = "queuePanel",
     )
-    if (progress <= 0.001f) return
+    val visible by remember { derivedStateOf { progress.value > 0.001f } }
+    if (!visible) return
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panelW = (maxWidth - 48.dp).coerceAtMost(980.dp).coerceAtLeast(320.dp)
@@ -68,7 +77,7 @@ fun DesktopQueuePanel(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.46f * progress))
+                .drawBehind { drawRect(Color.Black, alpha = 0.46f * progress.value) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -83,17 +92,14 @@ fun DesktopQueuePanel(
                 .width(panelW)
                 .height(panelH)
                 .graphicsLayer {
-                    alpha = progress
-                    translationY = (1f - progress) * 420f
+                    val p = progress.value
+                    alpha = p
+                    translationY = (1f - p) * 420f
                 }
-                .shadow(28.dp, RoundedCornerShape(Radius.xl), ambientColor = Color.Black.copy(alpha = 0.7f))
-                .clip(RoundedCornerShape(Radius.xl))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFA1E1E1E), Color(0xFF0D0D0D)),
-                    ),
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(Radius.xl))
+                .shadow(28.dp, QueuePanelShape, ambientColor = QueueAmbientShadow)
+                .clip(QueuePanelShape)
+                .background(QueuePanelBg)
+                .border(1.dp, QueuePanelBorder, QueuePanelShape)
                 .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 18.dp),
         ) {
             // Asa de la hoja, como la del móvil.
@@ -103,7 +109,7 @@ fun DesktopQueuePanel(
                     .padding(bottom = 10.dp)
                     .width(40.dp)
                     .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(QueueHandleShape)
                     .background(Color.White.copy(alpha = 0.22f)),
             )
             QueuePane(

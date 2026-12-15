@@ -24,7 +24,12 @@ object ArtistTracks {
                 }.orEmpty()
             }
             val records=albums.distinctBy{it.browseId}.take(4).map { album -> async {
-                withTimeoutOrNull(8_000) { YouTube.album(album.browseId).getOrNull()?.songs.orEmpty() }.orEmpty()
+                withTimeoutOrNull(8_000) {
+                    val direct = if (album.playlistId.isNotBlank() && !album.browseId.contains("FEmusic_library_privately_owned_release_detail")) {
+                        YouTube.albumSongs(album.playlistId, album).getOrNull()?.takeIf { it.isNotEmpty() }
+                    } else null
+                    direct ?: YouTube.album(album.browseId).getOrNull()?.songs.orEmpty()
+                }.orEmpty()
             } }
             val existing=featured.mapTo(HashSet()){it.id}
             (selection.await()+records.awaitAll().flatten()).filter { existing.add(it.id) }.take(75)

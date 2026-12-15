@@ -19,9 +19,22 @@ object ChorusSafety {
      * hasta el corte y nada después: solo importa dónde corta ([cutAllowed]). Mirar todo su arranque impedía el corte con
      * eco al acabar un estribillo (su último beat es estribillo) y la mezcla nunca empezaba.
      */
-    fun allowsLive(plan: DjTransitionPlan, sourcePositionMs: Long, sourceSpeed: Double, outgoing: List<SongSection>): Boolean =
-        if (plan.bridgeSpec?.style == DjBridgeStyle.EnergyDropCut) cutAllowed(sourcePositionMs + outgoingSpanMs(plan), outgoing)
+    private fun isCutStyle(style: DjBridgeStyle?): Boolean =
+        style == DjBridgeStyle.EnergyDropCut || style == DjBridgeStyle.DropSwap || style == DjBridgeStyle.BrakeCut
+
+    fun allowsLive(plan: DjTransitionPlan, sourcePositionMs: Long, sourceSpeed: Double, outgoing: List<SongSection>): Boolean {
+        val spec = plan.bridgeSpec
+        // El relevo en el cierre de la frase acaba con el estribillo final de A a propósito (el plan ya lo comprobó): solo
+        // no vale si, al arrancar tarde, A fuera a sonar más allá del final planeado.
+        if (spec?.phraseHandoff == true || (spec?.style == DjBridgeStyle.OutroTail && spec.allowOutroChorusOverlap)) {
+            return sourcePositionMs + (outgoingSpanMs(plan) * sourceSpeed).roundToLong() <= spec.cueOutEndMs + HANDOFF_LATE_MS
+        }
+        return if (isCutStyle(spec?.style)) cutAllowed(sourcePositionMs + outgoingSpanMs(plan), outgoing)
         else allowsLive(sourcePositionMs, outgoingSpanMs(plan), sourceSpeed, outgoing)
+    }
+
+    /** Retraso al arrancar el relevo en el cierre de la frase que aún vale (el bucle de mezclas mira cada 100 ms). */
+    private const val HANDOFF_LATE_MS = 400L
 
     /**
      * Un corte en [cutMs] no interrumpe ningún estribillo: o antes de que empiece (ni un ms dentro: se oiría su golpe) o
@@ -36,14 +49,16 @@ object ChorusSafety {
     fun allows(spec: DjBridgeSpec, outgoing: List<SongSection>, incoming: List<SongSection>): Boolean {
         if (spec.transitionDurationMs <= 0L) return true
         val entry = spec.entryInMs + spec.kickShiftMs.roundToLong()
-        if (spec.style == DjBridgeStyle.EnergyDropCut) {
+        if (isCutStyle(spec.style)) {
             return cutAllowed(spec.cueOutEndMs, outgoing) && incoming.none { it.isChorus && entry > it.startMs && entry < it.endMs }
         }
         val overlapStart = if (spec.style == DjBridgeStyle.OutroTail) {
             spec.outroIncomingOffsetMs?.let { spec.cueOutStartMs + it } ?: spec.cueOutEndMs
         } else spec.cueOutStartMs
-        return (overlapStart == spec.cueOutEndMs ||
-            !SongSections.overlapsChorus(overlapStart, spec.cueOutEndMs, outgoing)) &&
+        val outgoingOk = spec.allowOutroChorusOverlap ||
+            overlapStart == spec.cueOutEndMs ||
+            !SongSections.overlapsChorus(overlapStart, spec.cueOutEndMs, outgoing)
+        return outgoingOk &&
             incoming.none { it.isChorus && entry > it.startMs && entry < it.endMs }
     }
 

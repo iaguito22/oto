@@ -4,6 +4,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
@@ -34,6 +36,7 @@ internal class StateOutbox {
     private var lastQueue: Any? = null
     private var lastAt = Long.MIN_VALUE / 2
 
+    @Synchronized
     fun next(state: JSONObject, nowMs: Long): JSONObject? {
         val queue = state.opt("queue")
         // Sonando, la posición avanza sola y no cuenta como cambio; en pausa, moverla sí.
@@ -44,6 +47,20 @@ internal class StateOutbox {
         val changed = key != lastKey || !sameQueue
         val every = if (state.optBoolean("playing")) 1_000L else 10_000L
         if (!changed && nowMs - lastAt < every) return null
+        lastKey = key; lastQueue = queue; lastAt = nowMs
+        if (position != null) state.put("position", position)
+        if (sameQueue) state.put("queueSame", true) else if (queue != null) state.put("queue", queue)
+        return state
+    }
+
+    /** Envío inmediato (tras una orden remota), reutilizando `queueSame` si la cola no ha cambiado. */
+    @Synchronized
+    fun force(state: JSONObject, nowMs: Long): JSONObject {
+        val queue = state.opt("queue")
+        val position = if (state.optBoolean("playing")) state.remove("position") else null
+        state.remove("queue")
+        val key = state.toString()
+        val sameQueue = queue != null && queue === lastQueue
         lastKey = key; lastQueue = queue; lastAt = nowMs
         if (position != null) state.put("position", position)
         if (sameQueue) state.put("queueSame", true) else if (queue != null) state.put("queue", queue)
@@ -124,7 +141,8 @@ class LocalLink(
         var channel: Channel? = null
         try {
             socket.soTimeout = 30_000; socket.tcpNoDelay = true
-            val input = DataInputStream(socket.getInputStream()); val output = DataOutputStream(socket.getOutputStream())
+            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))
+            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
             val own = ByteArray(32).also(random::nextBytes)
             output.writeInt(2); output.write(own); output.flush()
             require(input.readInt() == 2) { "Versión incompatible" }
@@ -139,12 +157,14 @@ class LocalLink(
             connection?.close(); connection = channel
             statusMutable.value = "Conectado en la red local"
             val active = channel
+            val outbox = StateOutbox()
             val ticker = launch(Dispatchers.IO) {
                 try {
-                    val outbox = StateOutbox()
                     while (isActive) {
-                        outbox.next(withContext(Dispatchers.Main) { snapshot() }, System.nanoTime() / 1_000_000)?.let { active.send(JSONObject().put("type", "state").put("body", it)) }
-                        delay(500)
+                        val snap = withContext(Dispatchers.Main) { snapshot() }
+                        val playing = snap.optBoolean("playing")
+                        outbox.next(snap, System.nanoTime() / 1_000_000)?.let { active.send(JSONObject().put("type", "state").put("body", it)) }
+                        delay(if (playing) 500 else 1500)
                     }
                 } catch(cancelled: CancellationException) { throw cancelled } catch(error:Exception) { active.close() }
             }
@@ -161,7 +181,8 @@ class LocalLink(
                             }
                         // Publicar el resultado antes de confirmar: un salto seguido de una
                         // transferencia no debe usar la posición de la actualización anterior.
-                        active.send(JSONObject().put("type", "state").put("body", withContext(Dispatchers.Main) { snapshot() }))
+                        val forced = outbox.force(withContext(Dispatchers.Main) { snapshot() }, System.nanoTime() / 1_000_000)
+                        active.send(JSONObject().put("type", "state").put("body", forced))
                         active.send(JSONObject().put("type", "reply").put("id", msg.getLong("id")).put("body", result))
                     }
                 } catch (e: CancellationException) { throw e }
@@ -198,36 +219,62 @@ class LocalLink(
     private class Channel(val socket: Socket, val input: DataInputStream, val output: DataOutputStream, key: ByteArray, val server: Boolean) {
         val key = SecretKeySpec(key, "AES")
         private var sent = 0L; private var received = 0L
+        private val sendCipher = Cipher.getInstance("AES/GCM/NoPadding")
+        private val recvCipher = Cipher.getInstance("AES/GCM/NoPadding")
+        private val sendNonce = ByteArray(12).also { writeIntBE(it, 0, if (server) 1 else 0) }
+        private val recvNonce = ByteArray(12).also { writeIntBE(it, 0, if (server) 0 else 1) }
+
         @Synchronized fun send(body: JSONObject) {
-            val nonce = java.nio.ByteBuffer.allocate(12).putInt(if (server) 1 else 0).putLong(sent++).array()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)) }
+            writeLongBE(sendNonce, 4, sent++)
+            sendCipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, sendNonce))
             val json = body.toString().toByteArray(Charsets.UTF_8)
             require(json.size <= MAX_DECODED)
-            val payload = if(json.size > 2048) ByteArrayOutputStream().apply { write(1);GZIPOutputStream(this).use { it.write(json) } }.toByteArray() else byteArrayOf(0) + json
-            val bytes = cipher.doFinal(payload)
+            val bytes = if (json.size > 2048) {
+                val baos = ByteArrayOutputStream(minOf(json.size, 16384))
+                baos.write(1)
+                GZIPOutputStream(baos).use { it.write(json) }
+                sendCipher.doFinal(baos.toByteArray())
+            } else {
+                sendCipher.update(UNCOMPRESSED_PREFIX)
+                sendCipher.doFinal(json)
+            }
             require(bytes.size <= MAX_FRAME)
             output.writeInt(bytes.size); output.write(bytes); output.flush()
         }
         fun receive(): JSONObject {
             val length = input.readInt(); require(length in 16..MAX_FRAME)
             val bytes = ByteArray(length).also(input::readFully)
-            val nonce = java.nio.ByteBuffer.allocate(12).putInt(if (server) 0 else 1).putLong(received++).array()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce)) }
-            val payload = cipher.doFinal(bytes)
+            writeLongBE(recvNonce, 4, received++)
+            recvCipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, recvNonce))
+            val payload = recvCipher.doFinal(bytes)
             require(payload.isNotEmpty())
-            val json = when(payload[0].toInt()) {
-                0 -> payload.copyOfRange(1,payload.size)
-                1 -> GZIPInputStream(ByteArrayInputStream(payload,1,payload.size-1)).use { it.readNBytes(MAX_DECODED+1) }
+            val text = when (payload[0].toInt()) {
+                0 -> {
+                    require(payload.size - 1 <= MAX_DECODED)
+                    String(payload, 1, payload.size - 1, Charsets.UTF_8)
+                }
+                1 -> {
+                    val json = GZIPInputStream(ByteArrayInputStream(payload, 1, payload.size - 1)).use { it.readNBytes(MAX_DECODED + 1) }
+                    require(json.size <= MAX_DECODED)
+                    String(json, Charsets.UTF_8)
+                }
                 else -> error("Formato de mensaje no compatible")
             }
-            require(json.size <= MAX_DECODED)
-            return JSONObject(String(json, Charsets.UTF_8))
+            return JSONObject(text)
         }
         fun close() { runCatching { socket.close() } }
     }
     companion object {
+        private val UNCOMPRESSED_PREFIX = byteArrayOf(0)
         private const val MAX_FRAME = 8 * 1024 * 1024
         private const val MAX_DECODED = 32 * 1024 * 1024
+        private fun writeIntBE(b: ByteArray, off: Int, v: Int) {
+            b[off] = (v ushr 24).toByte(); b[off + 1] = (v ushr 16).toByte(); b[off + 2] = (v ushr 8).toByte(); b[off + 3] = v.toByte()
+        }
+        private fun writeLongBE(b: ByteArray, off: Int, v: Long) {
+            b[off] = (v ushr 56).toByte(); b[off + 1] = (v ushr 48).toByte(); b[off + 2] = (v ushr 40).toByte(); b[off + 3] = (v ushr 32).toByte()
+            b[off + 4] = (v ushr 24).toByte(); b[off + 5] = (v ushr 16).toByte(); b[off + 6] = (v ushr 8).toByte(); b[off + 7] = v.toByte()
+        }
         fun newSecret(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
     }
 }

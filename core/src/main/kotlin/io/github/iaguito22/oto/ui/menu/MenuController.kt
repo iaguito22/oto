@@ -144,13 +144,17 @@ open class MenuController(protected val scope: CoroutineScope) {
 
     fun open(item: YTItem) {
         _state.update { it.copy(pages = it.pages + Page.Remote(item)) }
-        scope.launch {
+        val job = scope.launch {
             val loaded = withContext(Dispatchers.IO) { load(item) }
             _state.update { s ->
                 s.copy(pages = s.pages.map { p -> if (p is Page.Remote && p.item == item && p.songs == null && p.error == null) loaded else p })
             }
         }
+        openJobs[item] = job
+        job.invokeOnCompletion { openJobs.remove(item, job) }
     }
+
+    private val openJobs = java.util.concurrent.ConcurrentHashMap<YTItem, Job>()
 
     /**
      * Sin [id] (canciones guardadas sin él, p. ej. algunos Me gusta de Ariana Grande), se busca el
@@ -192,13 +196,33 @@ open class MenuController(protected val scope: CoroutineScope) {
     }
 
     /** Atrás: la página anterior. */
-    fun closeDetail() = _state.update { it.copy(pages = it.pages.dropLast(1)) }
+    fun closeDetail() {
+        var popped: Page? = null
+        _state.update {
+            popped = it.pages.lastOrNull()
+            it.copy(pages = it.pages.dropLast(1))
+        }
+        (popped as? Page.Remote)?.let { openJobs.remove(it.item)?.cancel() }
+    }
 
-    fun closeAll() = _state.update { it.copy(pages = emptyList()) }
+    fun closeAll() {
+        openJobs.values.forEach { it.cancel() }
+        openJobs.clear()
+        _state.update { it.copy(pages = emptyList()) }
+    }
 
     private suspend fun load(item: YTItem): Page.Remote {
         val r: Result<Page.Remote> = when (item) {
-            is AlbumItem -> YouTube.album(item.browseId).map { Page.Remote(item, it.songs) }
+            is AlbumItem -> {
+                val direct = if (item.playlistId.isNotBlank() && !item.browseId.contains("FEmusic_library_privately_owned_release_detail")) {
+                    YouTube.albumSongs(item.playlistId, item).mapCatching { songs ->
+                        check(songs.isNotEmpty())
+                        Page.Remote(item, songs)
+                    }
+                } else null
+                if (direct != null && direct.isSuccess) direct
+                else YouTube.album(item.browseId).map { Page.Remote(item, it.songs) }
+            }
             is PlaylistItem -> if (item.artistSongsEndpoint == null) {
                 YouTube.playlist(item.id).map { Page.Remote(item, it.songs) }
             } else {

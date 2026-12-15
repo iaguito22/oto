@@ -11,15 +11,18 @@ class LocalDiscovery(private val scope: CoroutineScope) : AutoCloseable {
         val udp = runCatching { DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(PORT)); soTimeout = 1000 } }.getOrNull() ?: return
         socket = udp
         job = scope.launch(Dispatchers.IO) {
+            val expected = "OTO1:$id"
+            val reply = "OTO1:$id:$port".toByteArray(Charsets.UTF_8)
+            val bytes = ByteArray(512)
+            val packet = DatagramPacket(bytes, bytes.size)
             while (isActive) {
-                val bytes = ByteArray(512);val packet = DatagramPacket(bytes, bytes.size)
+                packet.length = bytes.size
                 try {
                     udp.receive(packet)
-                    if(String(bytes,0,packet.length,Charsets.UTF_8)=="OTO1:$id") {
-                        val reply="OTO1:$id:$port".toByteArray()
-                        udp.send(DatagramPacket(reply,reply.size,packet.address,packet.port))
+                    if (String(bytes, 0, packet.length, Charsets.UTF_8) == expected) {
+                        udp.send(DatagramPacket(reply, reply.size, packet.address, packet.port))
                     }
-                } catch (_:SocketTimeoutException) {} catch (_:Exception) { break }
+                } catch (_: SocketTimeoutException) {} catch (_: Exception) { break }
             }
         }
     }

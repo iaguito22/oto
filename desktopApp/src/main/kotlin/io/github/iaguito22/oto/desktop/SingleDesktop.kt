@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.positionInParent
@@ -170,12 +172,18 @@ private fun restoredSingleBounds(kv: KeyValueFile): Pair<WindowPosition, DpSize>
 }
 
 /** Tinte y borde de las islas sobre el fondo de carátula. */
-private val Border = Color(0x1CE5E5E5)
-private val IslandRadius = 28.dp
+private val Border = Color.White.copy(alpha = .085f)
+// En el panel, el cristal y la carátula cada curva resta su margen al radio exterior.
+private val IslandRadius = 32.dp
+private val DockInset = Gap
+private val DockRadius = IslandRadius - DockInset
+private val MiniRadius = 18.dp
+private val ArtInset = 8.dp
 private val IslandShape = RoundedCornerShape(IslandRadius)
-private val PanelColor = Color(0xBF1A1A1A)
+private val PanelColor = Brush.verticalGradient(listOf(Color(0xC619191B), Color(0xBC101012)))
+private val PanelRim = Brush.verticalGradient(listOf(Color.White.copy(.115f), Color.White.copy(.045f), Border))
 
-private fun Modifier.island() = clip(IslandShape).background(PanelColor).border(1.dp, Border, IslandShape)
+private fun Modifier.island() = clip(IslandShape).background(PanelColor).border(1.dp, PanelRim, IslandShape)
 
 /** Sube al salir el puntero de la ventana o al perder el foco: los hovers se reinician y no se quedan encendidos. */
 internal val LocalHoverEpoch = compositionLocalOf { 0 }
@@ -222,6 +230,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val now = mirrored?.now ?: localNow
     val queue by player.queue.collectAsState()
     val source by player.source.collectAsState()
+    val wholeTracks by player.wholeTracks.collectAsState()
+    val listMixAvailable by player.listMixAvailable.collectAsState()
     val shuffle by player.shuffle.collectAsState()
     val loop by player.loop.collectAsState()
     val loopMode by player.loopMode.collectAsState()
@@ -239,6 +249,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val notices = remember { SnackbarHostState() }
     val recentSongs by prefs.history.collectAsState(initial = emptyList())
     val likedIds by prefs.likedIds.collectAsState(initial = emptySet())
+    val listedIds by prefs.listedIds.collectAsState(initial = emptySet())
     val likedList by prefs.likedList.collectAsState(initial = LocalPlaylist(LIKED_ID, "Me gusta", emptyList()))
     val playlists by prefs.playlists.collectAsState(initial = emptyList())
     val folders by prefs.folders.collectAsState(initial = emptySet())
@@ -246,13 +257,16 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val session by account.session.collectAsState()
     val menuState by menu.state.collectAsState()
     val isLiked = now.id != null && now.id in likedIds
-    val saved = isLiked || now.id != null && playlists.any { list -> list.songs.any { it.id == now.id } }
+    val saved = isLiked || (now.id != null && now.id in listedIds)
     var shown by remember { mutableStateOf(true) }
     val drawing = shown && !state.isMinimized
     val ramSaver by prefs.ramSaver.collectAsState(initial = false)
     LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
     val extrasOnScreen = rememberExtrasOnScreen()
-    LaunchedEffect(ramSaver, drawing, extrasOnScreen) { if (RamSaverRules.trimWhileHidden(ramSaver, !drawing, extrasOnScreen)) RamSaver.whileHidden() }
+    LaunchedEffect(ramSaver, drawing, extrasOnScreen) {
+        if (RamSaverRules.trimWhileHidden(ramSaver, !drawing, extrasOnScreen)) RamSaver.whileHidden()
+        else if (!ramSaver && !drawing && !extrasOnScreen) RamSaver.whileHiddenGentle()
+    }
     var artworkBackground by remember { mutableStateOf(kv.getString("artwork_background") != "false") }
     var backdropOpacity by remember { mutableFloatStateOf(kv.getString("artwork_opacity")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f) }
     var lyricsScale by remember { mutableFloatStateOf(kv.getString("lyrics_scale")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(.8f, 2f) ?: 1.2f) }
@@ -520,13 +534,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     io.github.iaguito22.oto.desktop.wallpaper.LiveWallpaperWindows(player, isLiked) { on ->   // fondo de escritorio vivo (Ajustes → Extras)
         now.id?.let { id -> uiScope.launch { prefs.setLiked(Heard(id, now.title, now.artist, now.artwork, now.artists.firstOrNull()?.second), on) }; if (on) player.reportDjReaction(id, io.github.iaguito22.oto.dj.DjReaction.Like) }
     }
-    OtoTray(toggle = { toggleShown() }, player = { show() }, library = { show(); goSection(0) },
-        lyrics = { show(); expandMini(); devicesOpen = false; saving = null; lyricsOpen = true },
-        queue = {
-            show(); expandMini(); devicesOpen = false; saving = null; lyricsOpen = false
-            rightOpen = true
-            saveRight()
-        }, quit = quit,
+    // «Una ventana»: el menú no lleva las entradas de ventanas (Tu música, Letra, Cola); la tarjeta y el clic en el icono abren Oto.
+    OtoTray(toggle = { toggleShown() }, player = { show() }, library = null, lyrics = null, queue = null, quit = quit,
         playing = now.playing, hasSong = now.id != null, previous = ::previous, playPause = ::playPause, next = ::next,
         volume = level, setVolume = ::setVolume, title = now.title, artist = now.artist, artwork = now.artwork)
     Window(onCloseRequest = { if (shouldQuitWhenNoTray(java.awt.SystemTray.isSupported(), supportsDesktopShortcut, shortcutIssue)) quit() else shown = false },
@@ -570,7 +579,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             if (!nativeFrame || !shown) return@LaunchedEffect
             val rounded = !isZoomed(window) && !isArranged(window) && state.placement == WindowPlacement.Floating
             // Los radios comparten centro con el panel interior cuando hay un margen completo.
-            val radius = if (mini) 18.dp else IslandRadius + Gap
+            val radius = if (mini) MiniRadius else IslandRadius + Gap
             setSingleWindowRounded(window, if (rounded) (radius.value * SingleScale * windowScale(window)).roundToInt() else null)
         }
         fun maximized() = isZoomed(window) || state.placement == WindowPlacement.Maximized
@@ -715,18 +724,18 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                         false
                     }
                     .onPointerEvent(PointerEventType.Exit) { hoverEpoch++ }) {
-                    val backgroundLayer = rememberGraphicsLayer()
-                    Box(Modifier.matchParentSize().drawWithContent {
-                        backgroundLayer.record {
+                    Box(Modifier.matchParentSize().drawWithCache {
+                        val g1 = Brush.radialGradient(listOf(accent.copy(alpha = .16f), Color.Transparent), center = Offset(size.width * .14f, size.height * .18f), radius = size.maxDimension * .55f)
+                        val g2 = Brush.radialGradient(listOf(accent.copy(alpha = .10f), Color.Transparent), center = Offset(size.width * .86f, size.height * .82f), radius = size.maxDimension * .6f)
+                        onDrawWithContent {
                             drawRect(Color(0xFF060607))
-                            this@drawWithContent.drawContent()
+                            drawContent()
                             if (backdrop == null) {
                                 // Resplandor de reserva sin carátula (como .Root__top-container::before del tema).
-                                drawRect(Brush.radialGradient(listOf(accent.copy(alpha = .16f), Color.Transparent), center = Offset(size.width * .14f, size.height * .18f), radius = size.maxDimension * .55f))
-                                drawRect(Brush.radialGradient(listOf(accent.copy(alpha = .10f), Color.Transparent), center = Offset(size.width * .86f, size.height * .82f), radius = size.maxDimension * .6f))
+                                drawRect(g1)
+                                drawRect(g2)
                             }
                         }
-                        drawLayer(backgroundLayer)
                     }) {
                         if (drawing) Crossfade(backdrop, animationSpec = tween(560), label = "carátula", modifier = Modifier.graphicsLayer { alpha = backdropOpacity }) { image ->
                             if (image != null) Box(Modifier.fillMaxSize()) {
@@ -761,27 +770,61 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                         // El dock va centrado sobre el panel central con su ancho. Si no cabe entero, ocupa solo
                         // el mínimo que necesita (sin esconder nada) y se sale por los lados lo justo.
                         val centerWidth = totalWidth - animatedLib - animatedRight - Gap * 2
-                        val regularDockWidth = maxOf(centerWidth - 24.dp, DockFitWidth).coerceAtMost(totalWidth)
+                        val regularDockWidth = maxOf(centerWidth - DockInset * 2, DockFitWidth).coerceAtMost(totalWidth)
                         val dockWidth = if (mini) totalWidth else regularDockWidth
                         val centerMiddle = animatedLib + Gap + centerWidth / 2
                         val regularDockX = (centerMiddle - regularDockWidth / 2).coerceIn(0.dp, (totalWidth - regularDockWidth).coerceAtLeast(0.dp))
                         val dockX = if (mini) 0.dp else regularDockX
-                        val dockLift = if (mini) 0.dp else 12.dp
+                        val dockLift = if (mini) 0.dp else DockInset
                         SideEffect {
                             if (!mini) dockAnchor.setLocation(
                                 ((dockX + dockWidth / 2 + inset).value * SingleScale).roundToInt(),
                                 ((maxHeight - dockLift + inset).value * SingleScale).roundToInt())
                         }
-                        val dockBackdrop = with(LocalDensity.current) { Offset(dockX.toPx(), (maxHeight - DockHeight - dockLift).toPx()) }
-                        // Lo que hay detrás del dock se graba para su cristal desenfocado.
-                        val workspaceLayer = rememberGraphicsLayer()
+                        val dockDensity = LocalDensity.current
+                        val dockBackdrop = with(dockDensity) { Offset(dockX.toPx(), (maxHeight - DockHeight - dockLift).toPx()) }
+                        val dockSizePx = with(dockDensity) { androidx.compose.ui.geometry.Size(dockWidth.toPx(), DockHeight.toPx()) }
+                        val dockBlurEffect = remember(dockDensity) {
+                            val r = with(dockDensity) { (45.dp / 4f).toPx() }
+                            BlurEffect(r, r, TileMode.Clamp)
+                        }
+                        // Solo se graba la franja detrás del dock a 0,25× (~16 KB en vez de dos FBO 1080p completos).
+                        val dockBlurLayer = rememberGraphicsLayer()
                         Column(Modifier.fillMaxSize().drawWithContent {
-                            val backgroundInset = inset.toPx()
-                            workspaceLayer.record {
-                                translate(-backgroundInset, -backgroundInset) { drawLayer(backgroundLayer) }
-                                this@drawWithContent.drawContent()
+                            this@drawWithContent.drawContent()
+                            if (!mini) {
+                                val sw = (dockSizePx.width * 0.25f).roundToInt().coerceAtLeast(1)
+                                val sh = (dockSizePx.height * 0.25f).roundToInt().coerceAtLeast(1)
+                                val bgInset = inset.toPx()
+                                val fullW = size.width + bgInset * 2f
+                                val fullH = size.height + bgInset * 2f
+                                val curBackdrop = backdrop
+                                dockBlurLayer.colorFilter = DockBackdropColorFilter
+                                dockBlurLayer.renderEffect = dockBlurEffect
+                                dockBlurLayer.record(size = androidx.compose.ui.unit.IntSize(sw, sh)) {
+                                    scale(0.25f, 0.25f, Offset.Zero) {
+                                        translate(-dockBackdrop.x, -dockBackdrop.y) {
+                                            drawRect(Color(0xFF060607), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
+                                            if (curBackdrop != null && drawing) {
+                                                val scaleCrop = maxOf(fullW / curBackdrop.width, fullH / curBackdrop.height)
+                                                val drawW = (curBackdrop.width * scaleCrop).roundToInt().coerceAtLeast(1)
+                                                val drawH = (curBackdrop.height * scaleCrop).roundToInt().coerceAtLeast(1)
+                                                val ox = (-bgInset + (fullW - drawW) * 0.5f).roundToInt()
+                                                val oy = (-bgInset + (fullH - drawH) * 0.5f).roundToInt()
+                                                drawImage(
+                                                    curBackdrop,
+                                                    dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy),
+                                                    dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
+                                                    alpha = backdropOpacity,
+                                                    colorFilter = BackdropFilter,
+                                                )
+                                                drawRect(Color(0x5A0E0E0E), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
+                                            }
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                                }
                             }
-                            drawLayer(workspaceLayer)
                         }, verticalArrangement = Arrangement.spacedBy(Gap)) {
                             // Ambos extremos reservan el mismo ancho para mantener centrado el buscador.
                             if (!mini) Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -964,18 +1007,21 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                 }
                                             }
                                         }
-                                    } else QueuePane(queue, localNow.id, shuffle, loop, palette, { player.setShuffle(!shuffle) }, { player.cycleLoop() },
+                                    } else QueuePane(queue, localNow.id, shuffle, loop, palette, { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
                                         player::move, player::remove, player::clearQueue, player::skipTo,
+                                        wholeTracks = wholeTracks,
+                                        onWholeTracks = if ((listMixAvailable || wholeTracks) && localNow.id != null && source?.kind != "Radio" && source?.kind != "DJ") player::setWholeTracks else null,
                                         currentIndex = localNow.index, loopMode = loopMode, djActive = djActive, djMode = djMode, djTanda = djTanda,
                                         djFullOnce = djFullOnce, djNextUp = djNextUp, onPlayDjFullOnce = player::playDjFullOnce,
                                         onVetoDjNextUp = player::vetoDjNextUp, nextMix = nextMix,
-                                        onToggleAdhd = { player.setDjMode(if (djMode == io.github.iaguito22.oto.dj.DjMode.Adhd) io.github.iaguito22.oto.dj.DjMode.Normal else io.github.iaguito22.oto.dj.DjMode.Adhd) }, refined = true, bottomInset = 16.dp + FloatingScrollEnd, onSkipDjTanda = player::skipDjTanda, onArtist = ::openArtist,
+                                        onSelectDjMode = { player.setDjMode(it, temporary = true) },
+                                        refined = true, bottomInset = 16.dp + FloatingScrollEnd, onSkipDjTanda = player::skipDjTanda, onArtist = ::openArtist,
                                         listState = listState, panelHeader = nowPlayingHeader)
                                 }
                             }
                         }
                             Dock(Modifier.align(Alignment.BottomStart).offset(x = dockX, y = -dockLift).width(dockWidth).height(DockHeight).zIndex(5f),
-                                mini, customFrame, workspaceLayer, dockBackdrop,
+                                mini, customFrame, dockBlurLayer, backdrop, backdropOpacity,
                                 now, if (mirrored == null) player.positionMs else devices.mirror.position, drawing, accent, saved,
                                 mirrored?.shuffle ?: shuffle, mirrored?.let { if (it.loop) LoopMode.All else LoopMode.Off } ?: loopMode,
                                 lyricsOpen, nextMix.takeIf { mirrored == null },
@@ -993,7 +1039,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 onCover = (::openSource).takeIf { canOpenSource }, onArtist = ::openArtist,
                                 pinned = miniPinned, onPin = { miniPinned = !miniPinned; kv.putString("mini_pin", miniPinned.toString()) })
 
-                        if (devicesOpen) SingleSheet("Dispositivos", { devicesOpen = false }) {
+                        if (devicesOpen) SingleSheet("Dispositivos", { devicesOpen = false }, fitContent = true) {
                             DevicesPane(devices) {
                                 devices.close()
                                 OtoDirs.keyValue("local_link").putString("secret", null)
@@ -1150,15 +1196,15 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
                         Box(Modifier.size(coverSize).graphicsLayer {
                             val scale = 1f + .012f * pulse.value
                             scaleX = scale; scaleY = scale
-                        }.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(.05f)).trackLink(onTrack)) {
+                        }.clip(RoundedCornerShape(19.dp)).background(Color.White.copy(.05f)).border(1.dp, PanelRim, RoundedCornerShape(19.dp)).trackLink(onTrack)) {
                             LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 10.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(now.title, style = OtoType.title,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TrackArtists(now, Color.White.copy(.62f), onArtist)
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            TrackArtists(now, Color.White.copy(.7f), onArtist)
                             // Calidad del audio y, si está mezclando, el estilo de la mezcla.
                             if (remoteWhere != null || (showDetails && (quality != null || mixing))) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (remoteWhere != null) Row(Modifier.clip(CircleShape).background(accent.copy(.18f)).padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1168,10 +1214,10 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
                                 }
                                 if (mixing) {
                                     val beat = rememberInfiniteTransition(label = "mezclando")
-                                    val dot by beat.animateFloat(.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "puntoMezcla")
+                                    val dotState = beat.animateFloat(.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "puntoMezcla")
                                     Row(Modifier.clip(CircleShape).background(accent.copy(.18f)).padding(horizontal = 10.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Box(Modifier.size(6.dp).graphicsLayer { alpha = dot }.clip(CircleShape).background(accent))
+                                        Box(Modifier.size(6.dp).graphicsLayer { alpha = dotState.value }.clip(CircleShape).background(accent))
                                         Text(mixStyle?.let { "Mezclando · $it" } ?: "Mezclando", style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
                                     }
                                 }
@@ -1218,7 +1264,7 @@ private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, t
     val hovered by source.collectIsHoveredAsState()
     val focused by source.collectIsFocusedAsState()
     val keyboard = LocalKeyboardNav.current
-    val bg by animateColorAsState(if (active) Color.White.copy(.11f) else if (focused && keyboard) Color.White.copy(.06f) else Color.Transparent, tween(150))
+    val bg by animateColorAsState(if (active) accent.copy(if (hovered) .19f else .135f) else if (focused && keyboard) accent.copy(.105f) else if (hovered) Color.White.copy(.055f) else Color.Transparent, tween(150))
     val label = Modifier.semantics {
         if (!wide) contentDescription = title
         if (onPlay != null) customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(playback.label(title)) { onPlay(); true })
@@ -1226,11 +1272,11 @@ private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, t
         // Con la fila enfocada, P o Mayús+Intro reproduce la lista.
         if (e.type == KeyEventType.KeyDown && (e.key == Key.P || e.key == Key.Enter && e.isShiftPressed)) { onPlay(); true } else false
     })
-    Row(Modifier.fillMaxWidth().then(label).clip(RoundedCornerShape(10.dp)).background(bg).hoverable(source)
-        .pointerHoverIcon(PointerIcon.Hand).clickable(source, null, onClick = onClick).subtleHoverScale(source, 1.02f)
-        .padding(horizontal = 4.dp, vertical = 6.dp),
+    Row(Modifier.fillMaxWidth().then(label).clip(RoundedCornerShape(14.dp)).background(bg).hoverable(source)
+        .pointerHoverIcon(PointerIcon.Hand).clickable(source, null, onClick = onClick).subtleHoverScale(source, 1.012f)
+        .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(if (special) 10.dp else 6.dp))
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
             .background(if (special) Brush.linearGradient(listOf(accent.copy(.75f), accent.copy(.25f))) else SolidColor(Color.White.copy(.07f))),
             contentAlignment = Alignment.Center) {
             if (folderLists != null) FolderArt(folderLists, Modifier.fillMaxSize())
@@ -1362,7 +1408,7 @@ private fun MiniArtwork(url: String?, size: Dp, onToggle: () -> Unit, onPrev: ()
             settling.animateTo(0f, spring(.72f, 480f))
         }
     }
-    Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(.07f))
+    Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand).clip(RoundedCornerShape(MiniRadius - (DockHeight - size) / 2)).background(Color.White.copy(.07f))
         .pointerInput(Unit) {
             // Una sola secuencia decide entre clic y gesto. El clic accesible y de teclado sigue en clickable.
             awaitEachGesture {
@@ -1434,7 +1480,8 @@ private fun DockButton(icon: ImageVector, label: String, tint: Color, size: Dp =
     val scale by animateFloatAsState(if (pressed) .9f else if (hovered) 1.06f else 1f, spring(.55f, 700f))
     val keyboard = LocalKeyboardNav.current
     val ink by animateColorAsState(if ((hovered || focused && keyboard) && enabled && tint.alpha < 1f) tint.copy(alpha = 1f) else tint, tween(120))
-    Box(Modifier.size(size).clip(CircleShape).background(if (focused && keyboard) Color.White.copy(.10f) else Color.Transparent)
+    val wash by animateFloatAsState(if (enabled && (hovered || focused && keyboard)) .095f else 0f, tween(145), label = "dockHover")
+    Box(Modifier.size(size).clip(CircleShape).background(ink.copy(alpha = wash))
         .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         .clickable(source, null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = ink, modifier = Modifier.size(size * .56f).graphicsLayer { scaleX = scale; scaleY = scale })
@@ -1455,8 +1502,15 @@ private fun ToggleDockButton(icon: ImageVector, label: String, on: Boolean, acce
  * Dock flotante de cristal: muestrea lo que tiene detrás (desenfocado) y deja los controles centrados en él.
  * Con la ventana normal no se esconde nada; en el mini se van quitando cosas según el ancho.
  */
+private val DockBackdropColorFilter: ColorFilter = run {
+    val saturation = ColorMatrix().apply { setToSaturation(1.9f) }
+    val light = ColorMatrix(floatArrayOf(1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
+    saturation.timesAssign(light)
+    ColorFilter.colorMatrix(saturation)
+}
+
 @Composable
-private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, workspaceLayer: GraphicsLayer, backdropOffset: Offset,
+private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBlurLayer: GraphicsLayer, backdropImage: ImageBitmap?, backdropOpacity: Float,
     now: io.github.iaguito22.oto.playback.NowPlaying, position: StateFlow<Long>, drawing: Boolean,
     accent: Color, saved: Boolean, shuffle: Boolean, loopMode: LoopMode, lyricsOpen: Boolean,
     nextMix: DesktopPlayerConnection.NextMix?,
@@ -1467,10 +1521,9 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, worksp
     onCover: (() -> Unit)?, onArtist: (String, String?) -> Unit,
     pinned: Boolean, onPin: () -> Unit) {
     val dim = Color.White.copy(.68f)
-    val shape = RoundedCornerShape(16.dp)
-    // --cs-glass = acento 55 % con #1a1a1a; --cs-rim = acento 62 % con blanco.
-    val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .55f)
-    val rim = androidx.compose.ui.graphics.lerp(Color.White, accent, .62f)
+    val shape = RoundedCornerShape(if (mini) MiniRadius else DockRadius)
+    val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .42f)
+    val rim = androidx.compose.ui.graphics.lerp(Color.White, accent, .48f)
     val hover = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val currentDrag by rememberUpdatedState(onDragWindow)
@@ -1479,30 +1532,49 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, worksp
     BoxWithConstraints(modifier
         .hoverable(hover).onFocusChanged { dockFocused = it.hasFocus }
         .shadow(if (mini) 0.dp else 18.dp, shape, clip = false, ambientColor = Color.Black.copy(.4f), spotColor = Color.Black.copy(.4f)).clip(shape)
-        .border(1.dp, Brush.linearGradient(listOf(rim.copy(.34f), rim.copy(.10f), rim.copy(.24f))), shape)) {
-        // Cristal: lo de detrás, desenfocado y algo más saturado, con un velo del acento.
-        Canvas(Modifier.fillMaxSize().graphicsLayer {
-            renderEffect = BlurEffect(45.dp.toPx(), 45.dp.toPx(), TileMode.Clamp)
-        }) {
-            val saturation = ColorMatrix().apply { setToSaturation(1.9f) }
-            val light = ColorMatrix(floatArrayOf(1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
-            saturation.timesAssign(light)
-            drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, size),
-                androidx.compose.ui.graphics.Paint().apply { colorFilter = ColorFilter.colorMatrix(saturation) })
-            translate(-backdropOffset.x, -backdropOffset.y) { drawLayer(workspaceLayer) }
-            drawContext.canvas.restore()
+        .border(1.dp, Brush.linearGradient(listOf(rim.copy(.28f), rim.copy(.075f), rim.copy(.17f))), shape)) {
+        // Cristal: reutiliza la franja 0,25× ya desenfocada (0 FBOs extra al avanzar el progreso).
+        Canvas(Modifier.fillMaxSize()) {
+            if (mini) {
+                drawRect(Color(0xFF060607))
+                if (backdropImage != null && drawing) {
+                    val scaleCrop = maxOf(size.width / backdropImage.width, size.height / backdropImage.height)
+                    val drawW = (backdropImage.width * scaleCrop).roundToInt().coerceAtLeast(1)
+                    val drawH = (backdropImage.height * scaleCrop).roundToInt().coerceAtLeast(1)
+                    val ox = ((size.width - drawW) * 0.5f).roundToInt()
+                    val oy = ((size.height - drawH) * 0.5f).roundToInt()
+                    drawImage(
+                        backdropImage,
+                        dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy),
+                        dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
+                        alpha = backdropOpacity,
+                        colorFilter = DockBackdropColorFilter,
+                    )
+                }
+            } else {
+                scale(4f, 4f, Offset.Zero) { drawLayer(dockBlurLayer) }
+            }
         }
-        Box(Modifier.matchParentSize().background(Color(0x571A1A1A))
-            .background(Brush.linearGradient(0f to glass.copy(.34f), .4f to glass.copy(.08f), 1f to glass.copy(.20f))))
-        Box(Modifier.matchParentSize().drawWithContent {
+        Box(Modifier.matchParentSize().background(Color(0x79111113))
+            .background(Brush.linearGradient(0f to glass.copy(.28f), .4f to glass.copy(.08f), 1f to glass.copy(.20f))))
+        Box(Modifier.matchParentSize().drawWithCache {
             // Brillo interior del acento y filos: luz arriba (30 %) y rebote abajo (9 %).
-            val glow = 22.dp.toPx()
-            drawRect(Brush.verticalGradient(listOf(accent.copy(.18f), Color.Transparent), endY = glow))
-            drawRect(Brush.verticalGradient(listOf(Color.Transparent, accent.copy(.12f)), startY = size.height - glow))
-            drawRect(Brush.horizontalGradient(listOf(accent.copy(.12f), Color.Transparent), endX = glow))
-            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(.12f)), startX = size.width - glow))
-            drawRect(rim.copy(.30f), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
-            drawRect(rim.copy(.09f), topLeft = Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
+            val glow = 17.dp.toPx()
+            val topB = Brush.verticalGradient(listOf(accent.copy(.125f), Color.Transparent), endY = glow)
+            val botB = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(.12f)), startY = size.height - glow)
+            val leftB = Brush.horizontalGradient(listOf(accent.copy(.12f), Color.Transparent), endX = glow)
+            val rightB = Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(.12f)), startX = size.width - glow)
+            val topLine = rim.copy(.30f)
+            val botLine = rim.copy(.055f)
+            val oneDp = 1.dp.toPx()
+            onDrawBehind {
+                drawRect(topB)
+                drawRect(botB)
+                drawRect(leftB)
+                drawRect(rightB)
+                drawRect(topLine, size = androidx.compose.ui.geometry.Size(size.width, oneDp))
+                drawRect(botLine, topLeft = Offset(0f, size.height - oneDp), size = androidx.compose.ui.geometry.Size(size.width, oneDp))
+            }
         })
         // Solo el cristal libre arrastra la ventana. La carátula y los controles conservan sus gestos.
         if (mini) Box(Modifier.matchParentSize()
@@ -1525,7 +1597,7 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, worksp
             val showMiniText = width >= 396.dp
             val playCenter = maxOf(width / 2, 96.dp).coerceAtMost((width - 52.dp).coerceAtLeast(0.dp))
             val groupWidth = if (showMiniModes) 218.dp else if (transport) 138.dp else 50.dp
-            Row(Modifier.align(Alignment.TopStart).padding(start = 9.dp, top = 8.dp).height(60.dp)
+            Row(Modifier.align(Alignment.TopStart).padding(start = if (coverOnly) (DockHeight - 50.dp) / 2 else ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2)
                 .width((playCenter - groupWidth / 2 - 15.dp).coerceAtLeast(60.dp)),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 MiniArtwork(now.artwork, if (coverOnly) 50.dp else 60.dp, onToggle, onSwipePrev, onNext)
@@ -1557,9 +1629,9 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, worksp
                     VolumePercentage(shownVolume, Modifier.padding(start = 4.dp).width(40.dp))
                 }
             }
-        } else Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp).height(60.dp), verticalAlignment = Alignment.CenterVertically) {
+        } else Row(Modifier.fillMaxWidth().padding(start = ArtInset, end = ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(minOf(60.dp, side)).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(.07f)).trackLink(onCover, "Abrir origen de la reproducción")) {
+                Box(Modifier.size(minOf(DockHeight - ArtInset * 2, side)).clip(RoundedCornerShape(DockRadius - ArtInset)).background(Color.White.copy(.07f)).trackLink(onCover, "Abrir origen de la reproducción")) {
                     LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
                 }
                 if (showText) Column(Modifier.weight(1f, fill = false)) {
@@ -1696,7 +1768,7 @@ private fun DockSlider(value: Float, modifier: Modifier, label: String, preview:
 @Composable
 private fun DockTime(seconds: Long) {
     Text(remember(seconds) { "%d:%02d".format(seconds / 60, seconds % 60) },
-        style = OtoType.rowSub.copy(fontSize = 12.sp), color = Color.White.copy(.68f), maxLines = 1)
+        style = OtoType.rowSub.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(.75f), maxLines = 1)
 }
 
 @Composable
@@ -1760,10 +1832,11 @@ private fun BoxScope.SingleScrim(label: String, dismiss: () -> Unit) {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun BoxScope.SingleSheet(title: String, dismiss: () -> Unit, body: @Composable () -> Unit) {
+private fun BoxScope.SingleSheet(title: String, dismiss: () -> Unit, fitContent: Boolean = false, body: @Composable () -> Unit) {
     SingleScrim("Cerrar " + title, dismiss)
     val focus = remember { FocusRequester() }
     Surface(Modifier.align(Alignment.Center).zIndex(11f).widthIn(max = 450.dp).fillMaxWidth(.92f).fillMaxHeight(.88f)
+        .then(if (fitContent) Modifier.wrapContentHeight() else Modifier)
         .focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
         .pointerInput(Unit) { detectTapGestures { } },
         shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, Border)) {
@@ -1773,7 +1846,7 @@ private fun BoxScope.SingleSheet(title: String, dismiss: () -> Unit, body: @Comp
                 Text(title, style = OtoType.rowTitle, modifier = Modifier.weight(1f))
                 IconButton(onClick = dismiss, modifier = Modifier.focusRequester(focus)) { Icon(Icons.Rounded.Close, "Cerrar " + title) }
             }
-            Box(Modifier.weight(1f)) { body() }
+            Box(Modifier.weight(1f, fill = !fitContent)) { body() }
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }

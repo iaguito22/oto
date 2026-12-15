@@ -325,4 +325,67 @@ class SmartMixAndAdhdTest {
         }
         return sqrt(sumSq / count)
     }
+
+    @Test
+    fun bassSwapAndEchoOutPcm16RemoveTruncationBiasAndSoftClipCleanly() {
+        val sr = 48_000
+        val frames = 4_800
+
+        // 1. BassSwapFilter: señal positiva de baja amplitud (2) con recorte moderado (1 - g ~ 0.7..0.85).
+        // Con truncamiento a entero caerían todas a 1; con dither TPDF promedian ~1.4..1.7.
+        val bass = BassSwapFilter().apply {
+            configure(sr, 1)
+            targetCut = 0.30f
+            resetState()
+        }
+        val bassSrc = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val bassDst = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames) { bassSrc.putShort(2) }
+        bassSrc.flip()
+        bass.processPcm16(bassSrc, bassDst)
+        bassDst.flip()
+        var bassSum = 0.0
+        var bassCount = 0
+        for (f in 0 until frames) {
+            val v = bassDst.getShort().toDouble()
+            if (f >= 1_200) {
+                bassSum += v
+                bassCount++
+            }
+        }
+        val bassAvg = bassSum / bassCount
+        assertTrue("BassSwapFilter no debe truncar hacia cero (avg=$bassAvg)", bassAvg in 1.3..1.85)
+
+        // 2. EchoOutFilterSweepFilter: onda cuadrada de 4.8 kHz a amplitud 3 con dry=0.5f.
+        // Sin dither TPDF cada muestra (+1.5 / -1.5) se trunca a +1 / -1; con TPDF mantiene correlación 1.5.
+        val echo = EchoOutFilterSweepFilter().apply {
+            configure(sr, 1)
+            targetCutoffHz = 20f
+            targetDry = 0.5f
+            targetWet = 0f
+            targetFeed = 0f
+            resetState()
+        }
+        val echoSrc = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val echoDst = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (f in 0 until frames) {
+            val sign = if ((f % 10) < 5) 1 else -1
+            echoSrc.putShort((3 * sign).toShort())
+        }
+        echoSrc.flip()
+        echo.processPcm16(echoSrc, echoDst)
+        echoDst.flip()
+        var corrSum = 0.0
+        var corrCount = 0
+        for (f in 0 until frames) {
+            val sign = if ((f % 10) < 5) 1 else -1
+            val v = echoDst.getShort().toDouble()
+            if (f >= 800) {
+                corrSum += v * sign
+                corrCount++
+            }
+        }
+        val echoAvg = corrSum / corrCount
+        assertTrue("EchoOutFilterSweepFilter no debe truncar hacia cero (avg=$echoAvg)", echoAvg in 1.3..1.7)
+    }
 }

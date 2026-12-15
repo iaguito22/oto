@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,10 +75,10 @@ internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270,
                     PlayerForm.entries.forEach {f->
                         val interaction=remember { MutableInteractionSource() }
                         val hovered by interaction.collectIsHoveredAsState()
-                        val scale by animateFloatAsState(if(hovered)1.1f else 1f,tween(160),label="formHover")
+                        val scale = animateFloatAsState(if(hovered)1.1f else 1f,tween(160),label="formHover")
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if(f==form)Color.White.copy(alpha=.12f)else Color.White.copy(alpha=.035f)).hoverable(interaction).clickable(interactionSource=interaction,indication=null){choose(f);dismiss()}.padding(vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Box(Modifier.size(38.dp,28.dp),contentAlignment=Alignment.Center){Box(Modifier.size((when(f){PlayerForm.Full->20.dp;PlayerForm.Horizontal->32.dp;PlayerForm.Vertical->12.dp})*scale,(when(f){PlayerForm.Full->26.dp;PlayerForm.Horizontal->12.dp;PlayerForm.Vertical->28.dp})*scale).border(1.dp,Color.White.copy(alpha=if(f==form).9f else .35f),RoundedCornerShape(4.dp)))}
-                            Text(f.label,style=OtoType.rowSub.copy(fontSize=11.sp*scale),color=Color.White.copy(alpha=if(f==form).95f else .5f),maxLines=1)
+                            Box(Modifier.size(38.dp,28.dp),contentAlignment=Alignment.Center){Box(Modifier.size(when(f){PlayerForm.Full->20.dp;PlayerForm.Horizontal->32.dp;PlayerForm.Vertical->12.dp},when(f){PlayerForm.Full->26.dp;PlayerForm.Horizontal->12.dp;PlayerForm.Vertical->28.dp}).graphicsLayer { val s=scale.value; scaleX=s; scaleY=s }.border(1.dp,Color.White.copy(alpha=if(f==form).9f else .35f),RoundedCornerShape(4.dp)))}
+                            Text(f.label,Modifier.graphicsLayer { val s=scale.value; scaleX=s; scaleY=s },style=OtoType.rowSub.copy(fontSize=11.sp),color=Color.White.copy(alpha=if(f==form).95f else .5f),maxLines=1)
                         }
                     }
                 }
@@ -140,9 +142,9 @@ internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270,
 @Composable private fun OptionLine(icon:ImageVector,label:String,enabled:Boolean=true,tint:Color?=null,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if(hovered && enabled)1.1f else 1f,tween(160),label="optionHover")
+    val scale = animateFloatAsState(if(hovered && enabled)1.1f else 1f,tween(160),label="optionHover")
     Row(Modifier.fillMaxWidth().hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=click).padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(19.dp),contentAlignment=Alignment.Center) { Icon(icon,null,Modifier.size(17.dp*scale),tint=tint ?: Color.White.copy(alpha=.4f)) }
-        Text(label,style=OtoType.rowSub.copy(fontSize=OtoType.rowSub.fontSize*scale),color=tint ?: Color.White.copy(alpha=.8f),maxLines=1)
+        Box(Modifier.size(19.dp),contentAlignment=Alignment.Center) { Icon(icon,null,Modifier.size(17.dp).graphicsLayer { val s=scale.value; scaleX=s; scaleY=s },tint=tint ?: Color.White.copy(alpha=.4f)) }
+        Text(label,Modifier.graphicsLayer { val s=scale.value; scaleX=s; scaleY=s; transformOrigin=TransformOrigin(0f, 0.5f) },style=OtoType.rowSub,color=tint ?: Color.White.copy(alpha=.8f),maxLines=1)
     }
 }

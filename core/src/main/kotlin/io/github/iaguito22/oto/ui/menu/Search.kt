@@ -71,28 +71,38 @@ object Search {
         val audio = (all.filterIsInstance<SongItem>().filter { !it.isVideoSong } + more).distinctBy { it.id }
         val clips = all.filterIsInstance<SongItem>().filter { it.isVideoSong && it.musicVideoType != MUSIC_VIDEO_TYPE_UGC }
         val seen = HashSet<String>()
-        var songs = (audio + clips).filter { seen.add(keyOf(it)) }
+        val keyCache = HashMap<String, String>((audio.size + clips.size) * 2)
+        fun cachedKey(s: SongItem): String = keyCache.getOrPut(s.id) { keyOf(s) }
+        var songs = (audio + clips).filter { seen.add(cachedKey(it)) }
         if (songs.isEmpty()) songs = all.filterIsInstance<SongItem>()
 
         // Lo tuyo sube, pero solo entre lo que de verdad responde a la búsqueda.
         // Responde si el título tiene lo que se buscó quitando el artista (la última palabra puede estar a medias).
         // Buscar solo un artista no adelanta nada: ahí manda lo más oído.
         val words = Matcher.norm(q).split(' ').filter { it.isNotEmpty() }
+        val lastWord = words.lastOrNull()
         fun answers(s: SongItem): Boolean {
-            val artist = s.artists.flatMap { Matcher.norm(it.name).split(' ') }.toSet()
+            if (words.isEmpty()) return false
+            val artist = HashSet<String>(s.artists.size * 3)
+            for (a in s.artists) {
+                for (w in Matcher.norm(a.name).split(' ')) if (w.isNotEmpty()) artist.add(w)
+            }
             val need = words.filter { it !in artist }
             if (need.isEmpty()) return false
             val title = Matcher.norm(s.title).split(' ')
-            val hit = need.count { w -> w in title || (w == words.last() && title.any { it.startsWith(w) }) }
+            val hit = need.count { w -> w in title || (w == lastWord && title.any { it.startsWith(w) }) }
             return hit * 3 >= need.size * 2
         }
-        fun boost(s: SongItem): Int = when {
-            !answers(s) -> 0
-            keyOf(s) in taste.songs -> 6
-            s.artists.any { Matcher.norm(it.name) in taste.artists } -> 3
-            else -> 0
+        val boostCache = HashMap<String, Int>(songs.size * 2)
+        fun cachedBoost(s: SongItem): Int = boostCache.getOrPut(s.id) {
+            when {
+                !answers(s) -> 0
+                cachedKey(s) in taste.songs -> 6
+                s.artists.any { Matcher.norm(it.name) in taste.artists } -> 3
+                else -> 0
+            }
         }
-        songs = songs.mapIndexed { i, song -> (i - boost(song)) to song }
+        songs = songs.mapIndexed { i, song -> (i - cachedBoost(song)) to song }
             .sortedBy { it.first }
             .map { it.second }
 
@@ -100,7 +110,10 @@ object Search {
         // tienes y también responde).
         val head = all.firstOrNull { !(it is SongItem && it.musicVideoType == MUSIC_VIDEO_TYPE_UGC) && (it !is ArtistItem || !it.isProfile) }
         val top: YTItem? = when (head) {
-            is SongItem -> songs.firstOrNull { boost(it) > 0 } ?: songs.firstOrNull { keyOf(it) == keyOf(head) } ?: head
+            is SongItem -> {
+                val headKey = cachedKey(head)
+                songs.firstOrNull { cachedBoost(it) > 0 } ?: songs.firstOrNull { cachedKey(it) == headKey } ?: head
+            }
             is AlbumItem, is ArtistItem, is PlaylistItem -> head
             else -> songs.firstOrNull()
         }

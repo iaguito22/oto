@@ -32,6 +32,10 @@ class LyricsStore(private val dir: File) {
 
     fun peekRomanized(id: String): Map<String, String>? = romMemory.get(id)
 
+    /** Lo que ya está en memoria o guardado en disco, sin pedir nada por red. */
+    suspend fun cached(id: String): Lyrics? =
+        memory.get(id) ?: read(id)?.lyrics?.also { memory.put(id, it) }
+
     suspend fun get(q: LyricsQuery): LyricsSource.Fetched {
         memory.get(q.id)?.let { return LyricsSource.Fetched(it, true) }
         read(q.id)?.lyrics?.let { memory.put(q.id, it); return LyricsSource.Fetched(it, true) }
@@ -123,7 +127,10 @@ class LyricsStore(private val dir: File) {
                 if (retry > 0) o.put("retrySpacingAt", retry)
             }
             file.writeText(o.toString())
-            trim()
+            if (writesSinceTrim.incrementAndGet() >= TRIM_EVERY_WRITES) {
+                writesSinceTrim.set(0)
+                trim()
+            }
         }.onFailure { Timber.w(it, "No se pudo guardar la letra") }
     }
 
@@ -160,11 +167,16 @@ class LyricsStore(private val dir: File) {
         o.keys().asSequence().associateWith { o.getLong(it) }
     }.getOrDefault(emptyMap())
 
+    private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** Las más viejas fuera cuando pasan de [MAX_FILES]: unos pocos MB como mucho. Los desfases no se tocan. */
     private fun trim() {
-        val files = dir.listFiles()?.filter { it.name != OFFSETS_FILE }?.toTypedArray() ?: return
+        val files = dir.listFiles()?.filter { it.name != OFFSETS_FILE } ?: return
         if (files.size <= MAX_FILES) return
-        files.sortedBy { it.lastModified() }.take(files.size - MAX_FILES).forEach { it.delete() }
+        files.map { it to it.lastModified() }
+            .sortedBy { it.second }
+            .take(files.size - MAX_FILES)
+            .forEach { it.first.delete() }
     }
 
     private fun json(l: Line) = JSONObject()
@@ -193,6 +205,7 @@ class LyricsStore(private val dir: File) {
         const val SPACING_RETRY_MS = 24 * 3600_000L
         const val MATCH_VERSION = 3
         const val MAX_FILES = 1500
+        const val TRIM_EVERY_WRITES = 25
         const val OFFSETS_FILE = "desfases.json"
     }
 }

@@ -53,13 +53,16 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
         fun bandHz(x: Double) = K * (kotlin.math.exp(S0 + x / NBAND * (S1 - S0)) - 1)
         fun bandOf(hz: Double) = (NBAND * (scale(hz) - S0) / (S1 - S0)).roundToInt().coerceIn(0, NBAND)
         val BASS_BANDS = bandOf(140.0)
+        private const val LONG_DEC = 8
     }
 
     val samples = FloatArray(NL)
-    private val re = FloatArray(NL)
-    private val im = FloatArray(NL)
     private val window = FloatArray(N) { i -> val a = 2 * PI * i / (N - 1); (.42 - .5 * cos(a) + .08 * cos(2 * a)).toFloat() }
     private val windowLong = FloatArray(NL) { i -> (.5 - .5 * cos(2 * PI * i / (NL - 1))).toFloat() }
+    private val shortFft = RealFft(N)
+    // 8x decimation (8192 -> 1024): misma resolución de 5,86 Hz/bin y Nyquist de 3000 Hz (>> 400 Hz) con ~20x menos CPU.
+    private val decLong = FloatArray(NL / LONG_DEC)
+    private val longFft = RealFft(NL / LONG_DEC)
     private val smoothMag = FloatArray(N / 2)
     private val bytes = FloatArray(N / 2)               // 0…1, como getByteFrequencyData / 255
     private val longBins = (LONG_HZ * 1.25 * NL / sampleRate).toInt() + 4
@@ -177,7 +180,11 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
     }
 
 
-    private fun eDb(r: IntRange): Float { var s = 0.0; for (k in r) s += pw[k]; return (10 * log10(s + 1e-10)).toFloat() }
+    private fun eDb(r: IntRange): Float {
+        var s = 0.0
+        for (k in r.first..r.last) s += pw[k]
+        return (10 * log10(s + 1e-10)).toFloat()
+    }
 
     /**
      * Bombo, caja y platos: cuánto ha SUBIDO la energía de su rango en los últimos ~30 ms (en dB), y solo si ese rango
@@ -186,7 +193,11 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
      * no es caja. Bajo y voz: nivel. Energía: el volumen de verdad respecto a las partes fuertes de la canción.
      */
     private fun instruments(dt: Float, hasAudio: Boolean) {
-        fun level(r: IntRange, a: FloatArray): Float { var s = 0f; for (i in r) s += a[i]; return s / max(1, r.count()) }
+        fun level(from: Int, until: Int, a: FloatArray): Float {
+            var s = 0f
+            for (i in from until until) s += a[i]
+            return s / max(1, until - from)
+        }
         clock += dt; sinceKick += dt; sinceDrop += dt
         val aDb = if (hasAudio) eDb(aBins) else -100f; val lDb = if (hasAudio) eDb(lBins) else -100f
         // lo más fuerte de lo que ha sonado hace poco: lo que está 30-40 dB por debajo es eco del filtro, no un instrumento
@@ -221,8 +232,8 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
         if (kStr > .55f && sinceKick >= .12f) sinceKick = 0f
         snare = max(snare * exp(-dt / .12f), sStr)
         hat = max(hat * exp(-dt / .07f), hStr)
-        bass += ((level(0 until BASS_BANDS, cur) * 1.25f).coerceIn(0f, 1f) - bass) * (1 - exp(-dt / .06f))
-        voice += ((level(voiceRange, cur) * 1.6f).coerceIn(0f, 1f) - voice) * (1 - exp(-dt / .08f))
+        bass += ((level(0, BASS_BANDS, cur) * 1.25f).coerceIn(0f, 1f) - bass) * (1 - exp(-dt / .06f))
+        voice += ((level(voiceRange.first, voiceRange.last + 1, cur) * 1.6f).coerceIn(0f, 1f) - voice) * (1 - exp(-dt / .08f))
 
         // volumen (dBFS de lo que suena) frente a lo más fuerte de la canción, que se olvida despacio (0,25 dB/s). La música
         // de ahora está muy comprimida: estrofa y estribillo se separan 2-4 dB (medido con pop y reguetón), de ahí la escala.
@@ -249,11 +260,13 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
 
     /** La ventana corta: medios, agudos y la potencia que usan los golpes. */
     private fun fft() {
-        val from = SHORT_END - N
-        for (i in 0 until N) { re[i] = samples[from + i] * window[i]; im[i] = 0f }
-        transform(N)
+        shortFft.forwardWindowed(samples, SHORT_END - N, window)
+        val re = shortFft.outRe
+        val im = shortFft.outIm
+        val invN2 = 1f / (N.toFloat() * N)
         for (k in 0 until N / 2) {
-            val p2 = (re[k] * re[k] + im[k] * im[k]) / (N.toFloat() * N); pw[k] = p2
+            val rk = re[k]; val ik = im[k]
+            val p2 = (rk * rk + ik * ik) * invN2; pw[k] = p2
             val mag = sqrt(p2)
             smoothMag[k] = .5f * smoothMag[k] + .5f * mag
             val db = 20 * log10(max(1e-12f, smoothMag[k])) + tiltShort[k]
@@ -263,41 +276,135 @@ internal class Spectrum(private val sampleRate: Int = 48_000) {
 
     /** La ventana larga, solo para las bandas de graves. Misma escala que la corta: un seno da el mismo nivel en las dos. */
     private fun fftLong() {
-        for (i in 0 until NL) { re[i] = samples[i] * windowLong[i]; im[i] = 0f }
-        transform(NL)
-        val gain = .42f / .5f   // ganancia de un seno con Blackman frente a Hann
+        val m = decLong.size
+        var idx = 0
+        for (i in 0 until m) {
+            var sum = 0f
+            for (d in 0 until LONG_DEC) {
+                sum += samples[idx] * windowLong[idx]
+                idx++
+            }
+            decLong[i] = sum * (1f / LONG_DEC)
+        }
+        longFft.forward(decLong)
+        val re = longFft.outRe
+        val im = longFft.outIm
+        val invM = (.42f / .5f) / m   // ganancia de un seno con Blackman frente a Hann
         for (k in 0 until longBins) {
-            val mag = sqrt(re[k] * re[k] + im[k] * im[k]) / NL * gain
+            val rk = re[k]; val ik = im[k]
+            val mag = sqrt(rk * rk + ik * ik) * invM
             smoothMagLong[k] = .5f * smoothMagLong[k] + .5f * mag
             val db = 20 * log10(max(1e-12f, smoothMagLong[k])) + tiltLong[k]
             bytesLong[k] = ((db + 90f) / 68f).coerceIn(0f, 1f)
         }
     }
 
-    /** FFT radix 2 in situ sobre las [n] primeras posiciones de [re] e [im]. */
-    private fun transform(n: Int) {
-        var j = 0
-        for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-            j = j xor bit
-            if (i < j) { val tr = re[i]; re[i] = re[j]; re[j] = tr; val ti = im[i]; im[i] = im[j]; im[j] = ti }
-        }
-        var len = 2
-        while (len <= n) {
-            val ang = -2 * PI / len; val wr = cos(ang).toFloat(); val wi = sin(ang).toFloat()
-            var s = 0
-            while (s < n) {
-                var cr = 1f; var ci = 0f
-                for (k in 0 until len / 2) {
-                    val a = s + k; val b = a + len / 2
-                    val xr = re[b] * cr - im[b] * ci; val xi = re[b] * ci + im[b] * cr
-                    re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi
-                    val ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr
-                }
-                s += len
+    /**
+     * FFT real de tamaño [n] (potencia de 2) implementada sobre una FFT compleja de tamaño n/2 con tablas
+     * precalculadas de bit-reversal y twiddle factors (~2x más rápida que una FFT compleja de tamaño n).
+     */
+    private class RealFft(private val n: Int) {
+        private val m = n ushr 1
+        private val halfM = m ushr 1
+        private val cRe = FloatArray(m)
+        private val cIm = FloatArray(m)
+        val outRe = FloatArray(m + 1)
+        val outIm = FloatArray(m + 1)
+        private val bitRev = IntArray(m)
+        private val stageCos: Array<FloatArray>
+        private val stageSin: Array<FloatArray>
+        private val unpackCos = FloatArray(halfM + 1) { k -> cos(-2.0 * PI * k / n).toFloat() }
+        private val unpackSin = FloatArray(halfM + 1) { k -> sin(-2.0 * PI * k / n).toFloat() }
+
+        init {
+            var j = 0
+            for (i in 1 until m) {
+                var bit = m ushr 1
+                while (j and bit != 0) { j = j xor bit; bit = bit ushr 1 }
+                j = j xor bit
+                bitRev[i] = j
             }
-            len = len shl 1
+            val stages = Integer.numberOfTrailingZeros(m)
+            stageCos = Array(stages) { s ->
+                val half = 1 shl s
+                val len = half shl 1
+                FloatArray(half) { k -> cos(-2.0 * PI * k / len).toFloat() }
+            }
+            stageSin = Array(stages) { s ->
+                val half = 1 shl s
+                val len = half shl 1
+                FloatArray(half) { k -> sin(-2.0 * PI * k / len).toFloat() }
+            }
+        }
+
+        fun forwardWindowed(src: FloatArray, from: Int, win: FloatArray) {
+            for (k in 0 until m) {
+                val i2 = k shl 1
+                val dst = bitRev[k]
+                cRe[dst] = src[from + i2] * win[i2]
+                cIm[dst] = src[from + i2 + 1] * win[i2 + 1]
+            }
+            runComplexAndUnpack()
+        }
+
+        fun forward(src: FloatArray) {
+            for (k in 0 until m) {
+                val i2 = k shl 1
+                val dst = bitRev[k]
+                cRe[dst] = src[i2]
+                cIm[dst] = src[i2 + 1]
+            }
+            runComplexAndUnpack()
+        }
+
+        private fun runComplexAndUnpack() {
+            var len = 2
+            var stage = 0
+            while (len <= m) {
+                val half = len ushr 1
+                val cosT = stageCos[stage]
+                val sinT = stageSin[stage]
+                var s = 0
+                while (s < m) {
+                    for (k in 0 until half) {
+                        val a = s + k
+                        val b = a + half
+                        val wr = cosT[k]
+                        val wi = sinT[k]
+                        val br = cRe[b]; val bi = cIm[b]
+                        val xr = br * wr - bi * wi
+                        val xi = br * wi + bi * wr
+                        val ar = cRe[a]; val ai = cIm[a]
+                        cRe[b] = ar - xr; cIm[b] = ai - xi
+                        cRe[a] = ar + xr; cIm[a] = ai + xi
+                    }
+                    s += len
+                }
+                len = len shl 1
+                stage++
+            }
+            // Desempaquetado de FFT compleja M -> espectro real [0..M]
+            outRe[0] = cRe[0] + cIm[0]
+            outIm[0] = 0f
+            outRe[m] = cRe[0] - cIm[0]
+            outIm[m] = 0f
+            for (k in 1..halfM) {
+                val mk = m - k
+                val r1 = cRe[k]; val i1 = cIm[k]
+                val r2 = cRe[mk]; val i2 = cIm[mk]
+                val eRe = 0.5f * (r1 + r2)
+                val eIm = 0.5f * (i1 - i2)
+                val oRe = 0.5f * (i1 + i2)
+                val oIm = 0.5f * (r2 - r1)
+                val wr = unpackCos[k]
+                val wi = unpackSin[k]
+                val tRe = wr * oRe - wi * oIm
+                val tIm = wr * oIm + wi * oRe
+                outRe[k] = eRe + tRe
+                outIm[k] = eIm + tIm
+                outRe[mk] = eRe - tRe
+                outIm[mk] = -eIm + tIm
+            }
         }
     }
 }

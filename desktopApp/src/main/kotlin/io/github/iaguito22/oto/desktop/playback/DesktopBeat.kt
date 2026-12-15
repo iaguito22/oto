@@ -50,14 +50,18 @@ internal object DesktopBeat {
         cancelled: () -> Boolean,
         onChunk: ((samples: FloatArray, count: Int) -> Unit)? = null,
     ): FloatArray {
-        val values = ArrayList<Float>()
-        val detector = Detector { values.add(it) }
+        var values = FloatArray(4096)
+        var valueCount = 0
+        val detector = Detector { v ->
+            if (valueCount == values.size) values = values.copyOf(values.size * 2)
+            values[valueCount++] = v
+        }
         val process = ProcessBuilder(
             DesktopTools.require("ffmpeg"),
             "-v", "error",
             "-i", file.absolutePath,
             "-vn",
-            "-ac", "1",
+            "-ac", "2",
             "-ar", "48000",
             "-f", "s16le",
             "pipe:1",
@@ -65,32 +69,32 @@ internal object DesktopBeat {
         try {
             val raw = ByteArray(8192)
             val floats = FloatArray(4096)
+            var carry = 0
             BufferedInputStream(process.inputStream).use { input ->
                 while (!cancelled()) {
-                    val bytesRead = input.read(raw, 0, raw.size)
+                    val bytesRead = input.read(raw, carry, raw.size - carry)
                     if (bytesRead <= 0) break
-                    var usable = bytesRead - (bytesRead % 2)
-                    if (bytesRead % 2 != 0) {
-                        val extra = input.read()
-                        if (extra >= 0) {
-                            raw[bytesRead] = extra.toByte()
-                            usable = bytesRead + 1
-                        }
+                    val totalBytes = carry + bytesRead
+                    val usable = totalBytes - (totalBytes % 4)
+                    val frames = usable / 4
+                    for (i in 0 until frames) {
+                        val b = i * 4
+                        val l = ((raw[b + 1].toInt() shl 8) or (raw[b].toInt() and 255)).toShort() / 32768f
+                        val r = ((raw[b + 3].toInt() shl 8) or (raw[b + 2].toInt() and 255)).toShort() / 32768f
+                        floats[i * 2] = l
+                        floats[i * 2 + 1] = r
+                        detector.sample(0.5f * (l + r))
                     }
-                    val samples = usable / 2
-                    for (i in 0 until samples) {
-                        val lo = raw[i * 2].toInt() and 255
-                        val hi = raw[i * 2 + 1].toInt()
-                        val s = ((hi shl 8) or lo).toShort() / 32768f
-                        floats[i] = s
-                        detector.sample(s)
+                    carry = totalBytes - usable
+                    for (c in 0 until carry) {
+                        raw[c] = raw[usable + c]
                     }
-                    if (samples > 0) onChunk?.invoke(floats, samples)
+                    if (frames > 0) onChunk?.invoke(floats, frames * 2)
                 }
             }
         } finally {
             process.destroyForcibly()
         }
-        return values.toFloatArray()
+        return values.copyOf(valueCount)
     }
 }

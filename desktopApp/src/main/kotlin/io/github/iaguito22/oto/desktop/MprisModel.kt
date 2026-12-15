@@ -311,7 +311,9 @@ internal object MprisHub : MprisSource {
     private val artwork by lazy { MprisArtwork.forOto() }
     private val worker: ScheduledExecutorService by lazy {
         Executors.newSingleThreadScheduledExecutor { Thread(it, "oto-mpris").apply { isDaemon = true } }.also { pool ->
-            pool.scheduleWithFixedDelay({ runCatching { publisher?.tick() } }, 500, 250, TimeUnit.MILLISECONDS)
+            pool.scheduleWithFixedDelay({
+                if (media?.playing == true) runCatching { publisher?.tick() }
+            }, 500, 250, TimeUnit.MILLISECONDS)
         }
     }
 

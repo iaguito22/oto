@@ -48,7 +48,7 @@ internal class RemoteMirror(remote: StateFlow<JSONObject?>, local: StateFlow<Now
                 if (stateMutable.value == null) stateMutable.first { it != null }
                 val c = clock
                 positionMutable.value = c.now()
-                delay(if (c.running) 100 else 250)
+                delay(if (c.running) 100 else 1000)
             }
         }
     }

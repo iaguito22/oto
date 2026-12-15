@@ -1,7 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
 /** LRU limitada por memoria estimada y por entradas; las vistas mantienen sus propias referencias. */
-internal class ArtworkCache<V>(private var maxBytes:Long,private val sizeOf:(V)->Long) {
+internal class ArtworkCache<V>(private var maxBytes:Long,private var maxEntries:Int=96,private val sizeOf:(V)->Long) {
     private val entries=LinkedHashMap<String,V>(16,.75f,true)
     private var bytes=0L
 
@@ -12,7 +12,6 @@ internal class ArtworkCache<V>(private var maxBytes:Long,private val sizeOf:(V)-
         if(weight<=maxBytes) { entries[key]=value;bytes+=weight }
         trim()
     }
-    private var maxEntries=96
     @Synchronized fun resize(limit:Long,entryLimit:Int=96) { require(limit>0 && entryLimit>0);maxBytes=limit;maxEntries=entryLimit;trim() }
     @Synchronized fun clear() { entries.clear();bytes=0L }
     private fun trim() {
@@ -30,5 +29,7 @@ internal fun artworkSize(pixels:Int):Int = when {
     else -> 544
 }
 
+private val SIZE_PARAM = Regex("=w\\d+-h\\d+")
+
 internal fun artworkUrl(url:String,size:Int):String =
-    url.replace(Regex("=w\\d+-h\\d+"),"=w$size-h$size")
+    url.replace(SIZE_PARAM,"=w$size-h$size")

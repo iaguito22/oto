@@ -86,6 +86,11 @@ class Downloads(private val app: OtoApp) {
     fun start(scope: CoroutineScope) {
         val prefs = app.prefs
         scope.launch(Dispatchers.Main) {
+            // Inicializa SQLite y el escaneo de SimpleCache en IO antes de tocar DownloadManager en el hilo principal.
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                app.database
+                cache
+            }
             manager // en el principal
             combine(prefs.downloadLists, prefs.downloadSongs, prefs.playlists, prefs.liked) { lists, songs, all, liked ->
                 val wanted = LinkedHashMap<String, Heard>()
@@ -134,6 +139,9 @@ class Downloads(private val app: OtoApp) {
         withContext(Dispatchers.Main) { manager.removeAllDownloads() }
     }
 
+    fun loudness(id: String): Double? =
+        cache.getContentMetadata(id).get(LOUDNESS_KEY, null as String?)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
     /** En el hilo de descarga, cada vez que se abre un trozo por bajar. */
     private fun resolve(spec: DataSpec): DataSpec {
         val id = spec.key ?: return spec
@@ -147,7 +155,9 @@ class Downloads(private val app: OtoApp) {
             throw IOException("$id: cambió el formato")
         }
         runCatching {
-            cache.applyContentMetadataMutations(id, ContentMetadataMutations().set(QUALITY_KEY, stream.quality.encode()).set(ITAG_KEY, stream.itag.toLong()))
+            val mutations = ContentMetadataMutations().set(QUALITY_KEY, stream.quality.encode()).set(ITAG_KEY, stream.itag.toLong())
+            stream.loudnessDb?.takeIf { it.isFinite() }?.let { mutations.set(LOUDNESS_KEY, it.toString()) }
+            cache.applyContentMetadataMutations(id, mutations)
         }
         val resolved = CachedStreamUrl(stream.url, stream.headers, stream.client)
         urls[id] = resolved to System.currentTimeMillis() + stream.expiresInSeconds * 1000L / 2

@@ -74,11 +74,11 @@ object OtoDirs {
     /** Lo del DJ: fuera lo caducado y, si aun así pasa del tope, lo más viejo. */
     fun trimDj(dir: File = File(cacheDir, "dj")) {
         val now = System.currentTimeMillis()
-        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
-        for (f in files) {
-            if (now - f.lastModified() < DJ_MAX_AGE_MS && total <= DJ_BYTES) break
-            total -= f.length()
+        val files = dir.listFiles()?.filter { it.isFile }?.map { Triple(it, it.lastModified(), it.length()) }?.sortedBy { it.second } ?: return
+        var total = files.sumOf { it.third }
+        for ((f, mtime, len) in files) {
+            if (now - mtime < DJ_MAX_AGE_MS && total <= DJ_BYTES) break
+            total -= len
             f.delete()
         }
     }
@@ -91,16 +91,30 @@ internal fun desktopCacheDirectory(os: String, base: File): File =
 /** Almacén ligero clave-valor en JSON para configuraciones como `oto_player_config`, `innertubex_player_config` y `oto_visitor`. */
 class KeyValueFile(private val file: File) {
     private val lock = Any()
+    private var cached: JSONObject? = null
+    private var loadedMtime: Long = Long.MIN_VALUE
 
-    private fun readObj(): JSONObject = synchronized(lock) {
-        if (!file.exists()) return JSONObject()
-        runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+    private fun readObj(): JSONObject {
+        val mtime = if (file.exists()) file.lastModified() else -1L
+        val current = cached
+        if (current != null && mtime == loadedMtime) return current
+        val loaded = if (mtime < 0L) JSONObject() else runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+        cached = loaded
+        loadedMtime = mtime
+        return loaded
     }
 
-    private fun writeObj(o: JSONObject): Unit = synchronized(lock) {
+    private fun writeObj(o: JSONObject) {
+        cached = o
         runCatching {
             file.parentFile?.mkdirs()
-            file.writeText(o.toString())
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(o.toString())
+                tmp.delete()
+            }
+            loadedMtime = if (file.exists()) file.lastModified() else -1L
         }
     }
 
@@ -127,6 +141,8 @@ class KeyValueFile(private val file: File) {
     }
 
     fun clear(): Unit = synchronized(lock) {
+        cached = JSONObject()
+        loadedMtime = -1L
         runCatching { if (file.exists()) file.delete() }
     }
 }

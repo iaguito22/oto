@@ -75,6 +75,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -90,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -132,12 +138,15 @@ import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.SmartMixMode
+import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.QualityMode
 import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.Storage
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.Smart
+import io.github.iaguito22.oto.dj.stems.StemModelManager
+import io.github.iaguito22.oto.dj.stems.StemModelState
 import io.github.iaguito22.oto.playback.PlayerConnection
 import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.collectionPlayback
@@ -195,6 +204,7 @@ fun MenuSheet(
     open: Boolean,
     onClose: () -> Unit,
     onTutorial: () -> Unit,
+    onDevices: () -> Unit,
     vm: MenuViewModel = viewModel(),
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
@@ -413,7 +423,7 @@ fun MenuSheet(
                 }
                 RoundIcon(R.drawable.ic_link_devices, description = "Dispositivos") {
                     focus.clearFocus()
-                    app.startActivity(android.content.Intent(app, io.github.iaguito22.oto.remote.DevicesActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    onDevices()
                 }
                 RoundIcon(R.drawable.ic_settings, selected = settings) { settings = !settings; importing = false; accounting = false; focus.clearFocus() }
             }
@@ -431,13 +441,15 @@ fun MenuSheet(
                 modifier = Modifier
                     .weight(1f)
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
+                    .drawWithCache {
                         val fade = 28.dp.toPx()
-                        drawRect(
-                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height),
-                            Offset(0f, size.height - fade), Size(size.width, fade), blendMode = BlendMode.DstOut,
-                        )
+                        val brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height)
+                        val topLeft = Offset(0f, size.height - fade)
+                        val rectSize = Size(size.width, fade)
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush, topLeft, rectSize, blendMode = BlendMode.DstOut)
+                        }
                     },
                 label = "menuView",
             ) { nav ->
@@ -572,7 +584,7 @@ fun MenuSheet(
                         )
                         null -> Unit
                     }
-                    View.Settings -> Settings(connection = connection, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importing = true }, onAccount = { accounting = true })
+                    View.Settings -> Settings(connection = connection, onDevices = onDevices, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importing = true }, onAccount = { accounting = true })
                     View.Account -> AccountView(onBack = { accounting = false }, onSignedIn = vm::loadHome)
                     View.Import -> Import(onBack = { importing = false }, onLists = {
                         importing = false; settings = false
@@ -663,7 +675,11 @@ fun MenuSheet(
             )
         }
         Floating(djMenu.takeIf { it }, onDismiss = { djMenu = false }) {
-            val djSub = if (djMode == DjMode.Adhd) "DJ rápido" else "Mezcla para ti"
+            val djSub = when (djMode) {
+                DjMode.Adhd -> "DJ ADHD"
+                DjMode.Club -> "DJ Club"
+                DjMode.Normal -> "Mezcla para ti"
+            }
             val startFromMenu: (DjMode) -> Unit = { mode ->
                 djMenu = false
                 if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
@@ -671,7 +687,8 @@ fun MenuSheet(
             }
             FloatHeader({ DjArt(48.dp, source?.kind == "DJ" && np.playing) }, "DJ", djSub)
             ActionRow(R.drawable.ic_play_arrow, "Iniciar DJ normal") { startFromMenu(DjMode.Normal) }
-            ActionRow(R.drawable.ic_timer, "Iniciar DJ rápido", trailing = { Text("~1:30", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Adhd) }
+            ActionRow(R.drawable.ic_timer, "Iniciar DJ ADHD", trailing = { Text("~50 s", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Adhd) }
+            ActionRow(R.drawable.ic_graphic_eq, "Iniciar DJ Club", trailing = { Text("Club", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Club) }
             ActionRow(R.drawable.ic_graphic_eq, "Modos y géneros") { djMenu = false; vm.openDj() }
             ActionRow(R.drawable.ic_swap_horiz, "Mover") { djMenu = false; arranging = true }
         }
@@ -815,11 +832,12 @@ private fun Tabs(pager: PagerState, dim: Boolean, onSelect: (Int) -> Unit) {
 @Composable
 fun RoundIcon(icon: Int, selected: Boolean = false, description: String? = null, onClick: () -> Unit) {
     val c = Oto.colors
+    val fill by animateColorAsState(if (selected) c.accent.copy(alpha = 0.18f) else Color.Transparent, tween(Motion.EFFECTS), label = "menuIcon")
     Box(
         Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .background(if (selected) c.accent.copy(alpha = 0.22f) else c.field.copy(alpha = 0f))
+            .background(fill)
             .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -837,6 +855,7 @@ private fun SearchField(query: String, searching: Boolean, onQuery: (String) -> 
             .height(50.dp)
             .clip(CircleShape)
             .background(c.field)
+            .border(1.dp, if (searching) c.accent.copy(.34f) else c.line.copy(alpha = .055f), CircleShape)
             .padding(start = 16.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1135,7 +1154,7 @@ fun ShuffleButton(listId: String? = null) {
     val modes by connection.modes.collectAsStateWithLifecycle()
     val defaultShuffle by connection.defaultShuffle.collectAsStateWithLifecycle()
     val on = if (listId != null) modes[listId]?.shuffle ?: defaultShuffle else current
-    RoundAction(R.drawable.ic_shuffle, "Aleatorio", on) { connection.setShuffle(!on, listId) }
+    RoundAction(R.drawable.ic_shuffle, "Aleatorio", on) { connection.setShuffle(!on, listId, temporary = listId == null) }
 }
 
 /** Bucle apagado, toda la lista o una canción. Tocarlo pasa al siguiente estado. */
@@ -1153,7 +1172,7 @@ fun LoopButton(radio: Boolean = false) {
         LoopMode.All -> "Repetir en bucle"
         LoopMode.One -> "Repetir esta canción"
     }
-    RoundAction(icon, desc, on = loop != LoopMode.Off) { connection.cycleLoop() }
+    RoundAction(icon, desc, on = loop != LoopMode.Off) { connection.cycleLoop(temporary = true) }
 }
 
 /** La cabecera de una página: atrás, la carátula, el nombre, una línea de datos y los botones. */
@@ -1413,6 +1432,7 @@ private fun PlaybackSettings(prefs: Prefs) {
         scope.launch { prefs.setShuffle(!s) }
     }
     val l = loop ?: return
+    SettingsDivider()
     ToggleRow(
         R.drawable.ic_repeat, "Repetir la lista",
         if (l) "Al acabar una lista nueva, vuelve a empezar." else "Al acabar una lista nueva, siguen canciones parecidas.",
@@ -1435,14 +1455,17 @@ private fun ScreenSettings(prefs: Prefs) {
         listOf("Aro", "Líquida"), DropStyle.entries.indexOf(s), 86.dp,
     ) { scope.launch { prefs.setDropStyle(DropStyle.entries[it]) } }
     val b = beat ?: return
+    SettingsDivider()
     ToggleRow(R.drawable.ic_graphic_eq, "Carátula al ritmo", "La carátula late un poco con los graves de lo que suena.", b) {
         scope.launch { prefs.setCoverBeat(!b) }
     }
     val r = remaining ?: return
+    SettingsDivider()
     ToggleRow(R.drawable.ic_timer, "Tiempo que falta", if (r) "A la derecha de la barra, lo que falta (-1:23)." else "A la derecha de la barra, lo que dura (3:45).", r) {
         scope.launch { prefs.setShowRemaining(!r) }
     }
     val rom = romanize ?: return
+    SettingsDivider()
     ToggleRow(R.drawable.ic_translate, "Romanización", "La letra en japonés, coreano o chino lleva debajo cómo se lee. También manteniendo la letra.", rom) {
         scope.launch { prefs.setRomanize(!rom) }
     }
@@ -1457,23 +1480,23 @@ private fun ToggleRow(icon: Int, title: String, body: String, on: Boolean, onTog
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.lg))
-            .clickable(remember { MutableInteractionSource() }, ripple(color = c.text)) {
+            .toggleable(value = on, role = Role.Switch) {
                 haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                 onToggle()
             }
-            .padding(horizontal = Space.md, vertical = Space.md),
+            .padding(horizontal = Space.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SettingIcon(icon)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = OtoType.rowTitle, color = c.text)
             AnimatedContent(body, transitionSpec = { fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) togetherWith fadeOut(tween(Motion.EFFECTS_FAST)) }, label = "toggleBody") {
                 Text(it, style = OtoType.rowSub, color = c.textMuted)
             }
         }
-        Spacer(Modifier.width(Space.md))
-        Check(on)
+        Spacer(Modifier.width(10.dp))
+        SettingsSwitch(on)
     }
 }
 
@@ -1483,9 +1506,9 @@ private fun ChoiceRow(icon: Int, title: String, body: String, options: List<Stri
     val c = Oto.colors
     val haptics = LocalHapticFeedback.current
     val at by animateFloatAsState(selected.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "choice")
-    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
         SettingIcon(icon)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = OtoType.rowTitle, color = c.text)
             AnimatedContent(body, transitionSpec = { fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) togetherWith fadeOut(tween(Motion.EFFECTS_FAST)) }, label = "choiceBody") {
@@ -1523,42 +1546,79 @@ private fun ChoiceRow(icon: Int, title: String, body: String, options: List<Stri
 }
 
 @Composable
-private fun Settings(connection: PlayerConnection, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onAccount: () -> Unit) {
+private fun SettingsGroup(label: String, content: @Composable ColumnScope.() -> Unit) {
+    val c = Oto.colors
+    Text(label, style = OtoType.rowSub.copy(fontWeight = FontWeight.Medium), color = c.textMuted,
+        modifier = Modifier.padding(start = Space.md, top = Space.md, bottom = 6.dp))
+    val shape = RoundedCornerShape(20.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.field.copy(alpha = 0.055f))
+        .border(1.dp, c.line.copy(alpha = 0.045f), shape), content = content)
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(start = 54.dp, end = Space.md), thickness = 0.5.dp, color = Oto.colors.line)
+}
+
+@Composable
+private fun SettingsSwitch(on: Boolean) {
+    val c = Oto.colors
+    val position by animateFloatAsState(if (on) 1f else 0f, Motion.spatialFast(), label = "switch")
+    val track by animateColorAsState(if (on) c.accent else c.text.copy(alpha = 0.18f), tween(Motion.EFFECTS), label = "track")
+    Box(Modifier.size(38.dp, 23.dp).clip(CircleShape).background(track).drawBehind {
+        val r = size.height / 2f
+        drawCircle(if (on) c.onAccent else c.text, r - 3.dp.toPx(), Offset(r + (size.width - 2*r) * position, r))
+    })
+}
+
+@Composable
+private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onAccount: () -> Unit) {
     val c = Oto.colors
     Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(R.drawable.ic_arrow_back, onClick = onBack)
             Text("Ajustes", style = OtoType.title, color = c.text)
         }
-        Spacer(Modifier.height(Space.md))
         val app = LocalContext.current.applicationContext as OtoApp
         val state by app.importer.state.collectAsStateWithLifecycle()
         val session by app.account.session.collectAsStateWithLifecycle()
         // Con scroll: con el texto grande del sistema no cabe todo.
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            SettingRow(
-                R.drawable.ic_account_circle,
-                "Cuenta de YouTube Music",
-                session?.let { listOfNotNull(it.name.ifEmpty { null }, it.email).joinToString(" · ").ifEmpty { "Has entrado" } }
-                    ?: "Sin cuenta: recomendaciones de visitante",
-                onAccount,
-            )
-            SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onImport)
-            SettingRow(R.drawable.ic_account_circle, "Dispositivos", "Conectar con Oto Desktop en la red local") { app.startActivity(android.content.Intent(app, io.github.iaguito22.oto.remote.DevicesActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            if (io.github.iaguito22.oto.ui.isla.supportsAndroidUpdates) {
-                val checkUpdates by app.prefs.checkUpdates.collectAsStateWithLifecycle(initialValue = true)
-                val scope = rememberCoroutineScope()
-                ToggleRow(R.drawable.ic_download, "Buscar actualizaciones", "Avisa cuando hay una versión nueva de Oto.", checkUpdates) {
-                    scope.launch { app.prefs.setCheckUpdates(!checkUpdates) }
-                }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.xs)) {
+            SettingsGroup("Cuenta y conexión") {
+                SettingRow(
+                    R.drawable.ic_account_circle,
+                    "Cuenta de YouTube Music",
+                    session?.let { listOfNotNull(it.name.ifEmpty { null }, it.email).joinToString(" · ").ifEmpty { "Has entrado" } }
+                        ?: "Sin cuenta: recomendaciones de visitante",
+                    onClick = onAccount,
+                )
+                SettingsDivider()
+                SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onClick = onImport)
+                SettingsDivider()
+                SettingRow(R.drawable.ic_link_devices, "Dispositivos", "Conectar con Oto Desktop en la red local") { onDevices() }
             }
-            AudioSettings(app.prefs)
-            SmartMixRow(app.prefs)
-            CrossfadeRow(app.prefs)
-            PlaybackSettings(app.prefs)
-            ScreenSettings(app.prefs)
-            SpaceRow(app)
-            SettingRow(R.drawable.ic_swipe_up, "Ver los gestos otra vez", "El tutorial del principio", onTutorial)
+            SettingsGroup("Audio") { AudioSettings(app.prefs) }
+            SettingsGroup("Reproducción") {
+                SmartMixRow(app.prefs)
+                SettingsDivider()
+                CrossfadeRow(app.prefs)
+                SettingsDivider()
+                StemMixRow(app)
+                SettingsDivider()
+                PlaybackSettings(app.prefs)
+            }
+            SettingsGroup("Apariencia") { ScreenSettings(app.prefs) }
+            SettingsGroup("Almacenamiento") { SpaceRow(app) }
+            SettingsGroup("Oto") {
+                if (io.github.iaguito22.oto.ui.isla.supportsAndroidUpdates) {
+                    val checkUpdates by app.prefs.checkUpdates.collectAsStateWithLifecycle(initialValue = true)
+                    val scope = rememberCoroutineScope()
+                    ToggleRow(R.drawable.ic_download, "Buscar actualizaciones", "Avisa cuando hay una versión nueva de Oto.", checkUpdates) {
+                        scope.launch { app.prefs.setCheckUpdates(!checkUpdates) }
+                    }
+                }
+                SettingRow(R.drawable.ic_swipe_up, "Ver los gestos otra vez", "Tutorial de inicio", onClick = onTutorial)
+            }
             // Al final de todo, no fijo debajo de los ajustes.
             Text(
                 "Oto ${BuildConfig.VERSION_NAME} · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
@@ -1577,9 +1637,9 @@ private fun AudioSettings(prefs: Prefs) {
     val mode by prefs.quality.collectAsStateWithLifecycle(initialValue = null)
     val saver by prefs.dataSaver.collectAsStateWithLifecycle(initialValue = null)
     val m = mode ?: return
-    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
         SettingIcon(R.drawable.ic_high_quality)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Calidad del audio", style = OtoType.rowTitle, color = c.text, modifier = Modifier.weight(1f))
@@ -1619,33 +1679,34 @@ private fun AudioSettings(prefs: Prefs) {
                 label = "qualityBody",
             ) { q ->
                 Text(
-                    if (q == QualityMode.Auto) "La mejor calidad que aguante tu conexión. Se elige al empezar cada canción y nunca cambia a mitad de la canción."
-                    else "Siempre la mejor calidad. Si la conexión va justa, la canción tarda más en empezar, pero la calidad no baja.",
+                    if (q == QualityMode.Auto) "Se adapta a tu conexión al iniciar cada tema."
+                    else "Máxima calidad, aunque tarde más en empezar.",
                     style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = Space.xs),
                 )
             }
         }
     }
     val on = saver ?: return
+    SettingsDivider()
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.lg))
-            .clickable(remember { MutableInteractionSource() }, ripple(color = c.text)) {
+            .toggleable(value = on, role = Role.Switch) {
                 haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                 scope.launch { prefs.setDataSaver(!on) }
             }
-            .padding(horizontal = Space.md, vertical = Space.md),
+            .padding(horizontal = Space.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SettingIcon(R.drawable.ic_data_saver_on)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Ahorro de datos", style = OtoType.rowTitle, color = c.text)
-            Text("Con datos móviles, las canciones suenan en calidad baja (unos 48 kbps) y las descargas esperan al wifi.", style = OtoType.rowSub, color = c.textMuted)
+            Text("48 kbps con datos móviles. Descargas solo por wifi.", style = OtoType.rowSub, color = c.textMuted)
         }
-        Spacer(Modifier.width(Space.md))
-        Check(on)
+        Spacer(Modifier.width(10.dp))
+        SettingsSwitch(on)
     }
 }
 
@@ -1658,12 +1719,12 @@ private fun SmartMixRow(prefs: Prefs) {
     val mode by prefs.smartMixMode.collectAsStateWithLifecycle(initialValue = SmartMixMode.Always)
     val choices = SmartMixMode.entries
     val at by animateFloatAsState(mode.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "smartMix")
-    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
         SettingIcon(R.drawable.ic_graphic_eq)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Mezcla inteligente", style = OtoType.rowTitle, color = c.text)
-            Text("Transiciones al ritmo con filtros y cruce de graves. Cuando no se aplica, se usa el fundido de abajo.",
+            Text("Al ritmo de la música. Si no se aplica, se usa el fundido.",
                 style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = 2.dp, bottom = Space.sm))
             Row(Modifier.fillMaxWidth().height(36.dp).clip(CircleShape).background(c.field).drawBehind {
                 val width = size.width / choices.size
@@ -1683,6 +1744,118 @@ private fun SmartMixRow(prefs: Prefs) {
     }
 }
 
+/** Separación vocal local (ONNX MDX-Net): cuándo se usa y descarga bajo demanda del modelo. */
+@Composable
+private fun StemMixRow(app: OtoApp) {
+    val stemMode by app.player.stemMixMode.collectAsStateWithLifecycle()
+    val stemState by app.player.stemModelState.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val status = when (stemState) {
+        StemModelState.NotInstalled -> "Sin descargar"
+        is StemModelState.Downloading -> "Descargando…"
+        is StemModelState.Ready -> "Instalado"
+        is StemModelState.Error -> "Error de descarga"
+    }
+    SettingRow(R.drawable.ic_graphic_eq, "Separación vocal", "${stemMode.label} · $status", expanded) { expanded = !expanded }
+    AnimatedVisibility(expanded) {
+        StemMixDetails(app, stemMode, stemState)
+    }
+}
+
+@Composable
+private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemModelState) {
+    val c = Oto.colors
+    val haptics = LocalHapticFeedback.current
+    val choices = StemMixMode.entries
+    val at by animateFloatAsState(stemMode.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "stemMix")
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
+        Spacer(Modifier.width(42.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Modelo de IA local", style = OtoType.rowTitle, color = c.text)
+            Text(
+                when (stemMode) {
+                    StemMixMode.Off -> "Desactivada: mezclas clásicas con ecualizador, eco y filtros."
+                    StemMixMode.DjOnly -> "Aísla voz e instrumental en el móvil solo en el DJ; si no has bajado el modelo, mezcla normal."
+                    StemMixMode.Always -> "Aísla voz e instrumental en el DJ y en listas con mezcla inteligente."
+                },
+                style = OtoType.rowSub,
+                color = c.textMuted,
+                modifier = Modifier.padding(top = 2.dp, bottom = Space.sm),
+            )
+            Row(Modifier.fillMaxWidth().height(36.dp).clip(CircleShape).background(c.field).drawBehind {
+                val width = size.width / choices.size
+                drawRoundRect(c.accent.copy(alpha = 0.22f), Offset(width * at + 3.dp.toPx(), 3.dp.toPx()), Size(width - 6.dp.toPx(), size.height - 6.dp.toPx()), CornerRadius(size.height))
+            }) {
+                choices.forEach { choice ->
+                    Box(Modifier.weight(1f).height(36.dp).clip(CircleShape).clickable(remember { MutableInteractionSource() }, null) {
+                        if (choice != stemMode) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        app.player.setStemMixMode(choice)
+                    }, contentAlignment = Alignment.Center) {
+                        val fg by animateColorAsState(if (choice == stemMode) c.text else c.textMuted, tween(Motion.EFFECTS), label = "stemMixFg")
+                        Text(choice.label, style = OtoType.rowSub, color = fg, maxLines = 1)
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.sm))
+            when (val s = stemState) {
+                StemModelState.NotInstalled -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Text("Modelo MDX-Net (~${StemModelManager.APPROX_SIZE_MB} MB)", style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.weight(1f))
+                    Text(
+                        "Descargar",
+                        style = OtoType.rowSub,
+                        color = c.accent,
+                        modifier = Modifier.clip(CircleShape).background(c.accent.copy(alpha = 0.16f))
+                            .clickable { app.player.downloadStemModel() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+                is StemModelState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Descargando modelo… ${(s.progress * 100f).toInt()} %", style = OtoType.rowSub, color = c.text, modifier = Modifier.weight(1f))
+                        Text(
+                            "Cancelar",
+                            style = OtoType.rowSub,
+                            color = c.textMuted,
+                            modifier = Modifier.clip(CircleShape).background(c.field)
+                                .clickable { app.player.cancelStemModelDownload() }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { s.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = c.accent,
+                        trackColor = c.field,
+                    )
+                }
+                is StemModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    val mb = (s.sizeBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                    Text("Modelo listo ($mb MB)", style = OtoType.rowSub, color = c.accent, modifier = Modifier.weight(1f))
+                    Text(
+                        "Eliminar",
+                        style = OtoType.rowSub,
+                        color = Color(0xFFFF6B6B),
+                        modifier = Modifier.clip(CircleShape).background(c.field)
+                            .clickable { app.player.deleteStemModel() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                is StemModelState.Error -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Text(s.message, style = OtoType.rowSub, color = Color(0xFFFF6B6B), modifier = Modifier.weight(1f))
+                    Text(
+                        "Reintentar",
+                        style = OtoType.rowSub,
+                        color = c.accent,
+                        modifier = Modifier.clip(CircleShape).background(c.accent.copy(alpha = 0.16f))
+                            .clickable { app.player.downloadStemModel() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Cuántos segundos se funden una canción y la siguiente (ver [io.github.iaguito22.oto.playback.Crossfade]). */
 @Composable
 private fun CrossfadeRow(prefs: Prefs) {
@@ -1693,23 +1866,23 @@ private fun CrossfadeRow(prefs: Prefs) {
     val smart by prefs.smartMix.collectAsStateWithLifecycle(initialValue = true)
     val now = secs ?: return
     val at by animateFloatAsState(CROSSFADE_CHOICES.indexOf(now).coerceAtLeast(0).toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "crossfade")
-    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
         SettingIcon(R.drawable.ic_transition_fade)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Fundido entre canciones", style = OtoType.rowTitle, color = c.text)
             Text(
                 when {
-                    smart -> if (now == 0) "Cuando no se aplique la mezcla inteligente, cada canción acabará antes de seguir."
-                    else "Cuando no se aplique la mezcla inteligente: fundido clásico de $now s."
+                    smart -> if (now == 0) "Sin fundido cuando no hay mezcla inteligente."
+                    else "Fundido de $now s cuando no hay mezcla inteligente."
                     now == 0 -> "Cada canción acaba del todo antes de que empiece la siguiente."
-                    else -> "Los últimos $now segundos de una canción suenan a la vez que el principio de la siguiente. Solo cuando acaba sola, no al pasarla tú."
+                    else -> "Se solapan $now s al acabar el tema, salvo si lo saltas."
                 },
                 style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = 2.dp, bottom = Space.sm),
             )
             // Como el de la calidad: el indicador se desliza a lo elegido.
             Row(
-                Modifier
+                Modifier.fillMaxWidth()
                     .height(36.dp)
                     .clip(CircleShape)
                     .background(c.field)
@@ -1721,7 +1894,7 @@ private fun CrossfadeRow(prefs: Prefs) {
                 CROSSFADE_CHOICES.forEach { n ->
                     Box(
                         Modifier
-                            .width(60.dp)
+                            .weight(1f)
                             .height(36.dp)
                             .clip(CircleShape)
                             .clickable(remember { MutableInteractionSource() }, null) {
@@ -1759,9 +1932,9 @@ private fun SpaceRow(app: OtoApp) {
         else -> "${bytes(used!!)} de ${bytes(Storage.TOTAL_BYTES)}. Lo descargado no cuenta ni se toca."
     }
     val fill by animateFloatAsState(((used ?: 0L).toFloat() / Storage.TOTAL_BYTES).coerceIn(0f, 1f), tween(Motion.SPATIAL, easing = Motion.Standard), label = "space")
-    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
         SettingIcon(R.drawable.ic_hard_drive)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Espacio en el móvil", style = OtoType.rowTitle, color = c.text, modifier = Modifier.weight(1f))
@@ -1799,22 +1972,24 @@ internal fun bytes(n: Long): String =
     if (n >= 1L shl 30) "%.1f GB".format(n / (1L shl 30).toDouble()) else "${(n + (1L shl 19)) shr 20} MB"
 
 @Composable
-private fun SettingRow(icon: Int, title: String, body: String, onClick: () -> Unit) {
+private fun SettingRow(icon: Int, title: String, body: String, expanded: Boolean = false, onClick: () -> Unit) {
     val c = Oto.colors
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.lg))
             .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onClick)
-            .padding(horizontal = Space.md, vertical = Space.md),
+            .padding(horizontal = Space.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SettingIcon(icon)
-        Spacer(Modifier.width(Space.md))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = OtoType.rowTitle, color = c.text)
             Text(body, style = OtoType.rowSub, color = c.textMuted)
         }
+        val angle by animateFloatAsState(if (expanded) 90f else 0f, Motion.spatialFast(), label = "details")
+        Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp).graphicsLayer { rotationZ = angle }, tint = c.textMuted)
     }
 }
 
@@ -1822,8 +1997,8 @@ private fun SettingRow(icon: Int, title: String, body: String, onClick: () -> Un
 @Composable
 private fun SettingIcon(icon: Int) {
     val c = Oto.colors
-    Box(Modifier.size(40.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = c.accent)
+    Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.accent.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), null, Modifier.size(19.dp), tint = c.accent)
     }
 }
 
@@ -1907,7 +2082,8 @@ private fun YourMusic(
             }
         }
         val djSub = when {
-            dj && djMode == DjMode.Adhd -> "DJ rápido"
+            dj && djMode == DjMode.Adhd -> "DJ ADHD"
+            dj && djMode == DjMode.Club -> "DJ Club"
             dj -> "Pinchando"
             else -> "Mezcla para ti"
         }
@@ -2067,8 +2243,9 @@ private fun Tile(e: Shelved, modifier: Modifier = Modifier, enabled: Boolean = t
     Row(
         modifier
             .height(TILE)
-            .clip(RoundedCornerShape(Radius.md))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.field)
+            .border(1.dp, c.line.copy(alpha = .055f), RoundedCornerShape(14.dp))
             .combinedClickable(
                 remember { MutableInteractionSource() }, ripple(color = c.text), enabled = enabled,
                 onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() }, onClick = onClick,
@@ -2489,7 +2666,7 @@ private fun ActionRow(icon: Int, text: String, tint: Color = Oto.colors.text, tr
             .padding(horizontal = Space.md, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = if (tint == c.text) c.textMuted else tint)
+        Icon(painterResource(icon), null, Modifier.size(20.dp), tint = if (tint == c.text) c.textMuted else tint)
         Spacer(Modifier.width(Space.lg))
         Text(text, style = OtoType.rowTitle, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         trailing?.invoke()
@@ -2589,6 +2766,7 @@ private fun ColumnScope.NameField(n: Naming, onDone: (String) -> Unit) {
             .height(50.dp)
             .clip(CircleShape)
             .background(c.field)
+            .border(1.dp, c.line, CircleShape)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterStart,
     ) {

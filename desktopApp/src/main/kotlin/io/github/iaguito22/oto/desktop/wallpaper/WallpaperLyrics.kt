@@ -67,7 +67,10 @@ private val COMPOS = listOf("izquierda", "derecha", "escalera", "centro")
 
 private class PWord(val w: LWord, val k: Int, val role: String, val f: String, var size: Float, val txt: String, val sp: Float, var wpx: Float,
                     val treat: String, val seed: Float, var x: Float = 0f, var y: Float = 0f, var layout: TextLayoutResult? = null)
-private class PLine(val words: List<PWord>, val key: String, val zone: Zone, val tilt: Float, val cx: Float, val cy: Float)
+private class PLine(val words: List<PWord>, val key: String, val zone: Zone, val tilt: Float, val cx: Float, val cy: Float) {
+    val cosTilt: Float = cos(tilt)
+    val sinTilt: Float = sin(tilt)
+}
 
 /**
  * La letra del fondo: palabras cinéticas en los huecos libres alrededor del visualizador (nunca encima: se coloca en
@@ -78,8 +81,8 @@ internal class WallpaperLyrics {
     private var cache = HashMap<Int, PLine?>()
     private var prevCompo = ""; private var prevZone = ""
     private var soberLine = -1; private var soberSince = 0f; private var soberZone: Zone? = null
-    /** Lo medido de las frases del modo sobrio (antes se medía cada palabra en cada cuadro). */
-    private val soberCache = HashMap<Triple<List<String>, androidx.compose.ui.unit.TextUnit, Float>, Pair<List<List<Pair<String, TextLayoutResult>>>, Float>>()
+    /** Lo medido de las frases del modo sobrio (clave numérica sin asignaciones por fotograma). */
+    private val soberCache = HashMap<Long, Pair<List<List<Pair<String, TextLayoutResult>>>, Float>>()
     private var layoutG: Geometry? = null; private var layoutTam = 0f; private var layoutStyle = ""; private var layoutPos = ""
     private val rnd = Random(3)
     /** Caja de todo lo que se ha pintado en el último cuadro (para la sombra de detrás). */
@@ -212,7 +215,7 @@ internal class WallpaperLyrics {
             alpha *= (1 - q) * (1 - q)
         } else addBox(w.x, w.y, w.wpx * sx / 2, w.size * sx * .55f)
         if (alpha <= .002f) return
-        val cs = cos(L.tilt); val sn = sin(L.tilt); val rx = w.x - L.cx; val ry = w.y - L.cy
+        val cs = L.cosTilt; val sn = L.sinTilt; val rx = w.x - L.cx; val ry = w.y - L.cy
         val px = L.cx + rx * cs - ry * sn; val py = L.cy + rx * sn + ry * cs
         val accent = hsl(sc.h1, if (sc.greyCover) 0f else min(.9f, sc.sat + .1f), .68f); val glowC = hsl(sc.h1, if (sc.greyCover) 0f else .9f, .6f)
         val tl = Offset(-lay.size.width / 2f, -lay.size.height / 2f)
@@ -242,24 +245,37 @@ internal class WallpaperLyrics {
 
     /** Estilo sobrio: la frase actual con las palabras encendiéndose y la siguiente en pequeño. */
     private fun DrawScope.drawSober(sc: WallpaperScene, g: Geometry, p: WallpaperSettings, t: Float, tm: TextMeasurer, addBox: (Float, Float, Float, Float) -> Unit) {
-        var cur = -1
-        for (i in lines.indices) if (lines[i].t <= t + .05f) cur = i else break
+        var lo = 0; var hi = lines.size - 1; var cur = -1
+        val limit = t + .05f
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].t <= limit) { cur = mid; lo = mid + 1 } else hi = mid - 1
+        }
         if (cur < 0) return
         if (cur != soberLine) { soberLine = cur; soberSince = t; soberZone = pickZone(cur, g, p); soberZone?.let { prevZone = it.id } }
         val z = soberZone ?: return
         val L = lines[cur]; val base = min(g.W, g.H) * .036f * p.tamLetra; val maxW = z.w * .9f
         val age = t - soberSince; val inA = spring(age, 9f, 10f); val ended = t > L.end + .6f
-        val s1 = TextStyle(fontFamily = rubik, fontWeight = FontWeight.Bold, fontSize = (base / density).sp)
-        val s2 = TextStyle(fontFamily = rubik, fontWeight = FontWeight.Normal, fontSize = (base * .62f / density).sp)
-        fun wrap(words: List<String>, style: TextStyle): Pair<List<List<Pair<String, TextLayoutResult>>>, Float> = soberCache.getOrPut(Triple(words, style.fontSize, maxW)) {
-            val sp = tm.measure(" ", style).size.width.toFloat()
+        val widthBucket = (maxW.toInt() and 0xFFFF).toLong() shl 20
+        val key1 = widthBucket or (cur.toLong() shl 1)
+        val (rows1, sp1) = soberCache.getOrPut(key1) {
+            val s1 = TextStyle(fontFamily = rubik, fontWeight = FontWeight.Bold, fontSize = (base / density).sp)
+            val sp = tm.measure(" ", s1).size.width.toFloat()
             val rows = ArrayList<List<Pair<String, TextLayoutResult>>>(); var row = ArrayList<Pair<String, TextLayoutResult>>(); var rw = 0f
-            for (w in words) { val lay = tm.measure(w, style); val wd = lay.size.width.toFloat(); if (row.isNotEmpty() && rw + wd > maxW) { rows += row; row = ArrayList(); rw = 0f }; row += w to lay; rw += wd + sp }
+            for (lw in L.words) {
+                val lay = tm.measure(lw.w, s1); val wd = lay.size.width.toFloat()
+                if (row.isNotEmpty() && rw + wd > maxW) { rows += row; row = ArrayList(); rw = 0f }
+                row += lw.w to lay; rw += wd + sp
+            }
             if (row.isNotEmpty()) rows += row
             rows to sp
         }
-        val (rows1, sp1) = wrap(L.words.map { it.w }, s1)
-        val nx = lines.getOrNull(cur + 1); val rows2 = nx?.let { wrap(listOf(it.words.joinToString(" ") { w -> w.w }), s2).first }.orEmpty()
+        val nx = lines.getOrNull(cur + 1)
+        val rows2 = if (nx == null) emptyList() else soberCache.getOrPut(widthBucket or ((cur + 1).toLong() shl 1) or 1L) {
+            val s2 = TextStyle(fontFamily = rubik, fontWeight = FontWeight.Normal, fontSize = (base * .62f / density).sp)
+            val full = nx.words.joinToString(" ") { it.w }
+            listOf(listOf(full to tm.measure(full, s2))) to 0f
+        }.first
         val h1 = rows1.size * base * 1.25f; val h2 = rows2.size * base * .62f * 1.3f; val tot = h1 + base * .5f + h2
         var y = clamp((if (z.side) g.cy else z.y0 + z.h / 2) - tot / 2, z.y0, max(z.y0, z.y1 - tot)) + (1 - inA) * base * .8f
         fun alignX(rw: Float) = when (z.id) { "izquierda" -> z.x1 - z.w * .05f - rw; "derecha" -> z.x0 + z.w * .05f; else -> z.x0 + z.w / 2 - rw / 2 }

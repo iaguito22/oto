@@ -137,10 +137,6 @@ class BeatLoopAudioProcessor : BaseAudioProcessor() {
         val bytesPerSample = if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) 4 else 2
         val frames = remaining / (bytesPerSample * ch)
         val out = replaceOutputBuffer(remaining)
-        val order = ByteOrder.nativeOrder()
-        val src = inputBuffer.duplicate().order(order)
-        out.order(order)
-
         val armed = armStartUs
         if (armed < 0L && loopStartFrame < 0L) {
             out.put(inputBuffer)
@@ -148,6 +144,9 @@ class BeatLoopAudioProcessor : BaseAudioProcessor() {
             framesIn += frames
             return
         }
+        val order = ByteOrder.nativeOrder()
+        val src = inputBuffer.duplicate().order(order)
+        out.order(order)
         if (loopStartFrame < 0L && armed >= 0L && rate > 0) {
             val lenF = (armLenUs * rate / 1_000_000L).toInt().coerceIn((rate / 50).coerceAtLeast(xfFrames + 1), rate * MAX_LOOP_S)
             val beatF = (armBeatUs * rate / 1_000_000.0).coerceAtLeast(1.0)

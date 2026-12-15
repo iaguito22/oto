@@ -34,5 +34,8 @@ internal fun LibraryDropdownMenu(
         scaleX = .96f + .04f * progress
         scaleY = .96f + .04f * progress
         translationY = (1f - progress) * -4.dp.toPx()
-    }, offset = offset, shape = shape, content = content)
+    }, offset = offset, shape = shape,
+        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = androidx.compose.foundation.BorderStroke(1.dp, LocalDesktopColors.current.border),
+        tonalElevation = 0.dp, shadowElevation = 12.dp, content = content)
 }

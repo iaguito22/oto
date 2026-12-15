@@ -63,18 +63,40 @@ fun parseCookieString(cookie: String): Map<String, String> =
         .toMap()
 
 fun String.parseTime(): Int? {
-    try {
-        // YouTube Music returns duration with locale-dependent separators
-        // (":" en-US, "." some locales, "," EU). Accept all.
-        val parts = split(Regex("[:.,]")).map { it.toInt() }
-        if (parts.size == 2) {
-            return parts[0] * 60 + parts[1]
+    // YouTube Music returns duration with locale-dependent separators
+    // (":" en-US, "." some locales, "," EU). Accept all without Regex or exceptions.
+    val len = length
+    if (len < 3) return null
+    var p0 = 0
+    var p1 = 0
+    var p2 = 0
+    var part = 0
+    var digits = 0
+    for (i in 0 until len) {
+        val c = this[i]
+        when {
+            c in '0'..'9' -> {
+                val d = c - '0'
+                digits++
+                if (digits > 6) return null
+                when (part) {
+                    0 -> p0 = p0 * 10 + d
+                    1 -> p1 = p1 * 10 + d
+                    else -> p2 = p2 * 10 + d
+                }
+            }
+            c == ':' || c == '.' || c == ',' -> {
+                if (digits == 0 || part >= 2) return null
+                part++
+                digits = 0
+            }
+            else -> return null
         }
-        if (parts.size == 3) {
-            return parts[0] * 3600 + parts[1] * 60 + parts[2]
-        }
-    } catch (e: Exception) {
-        return null
     }
-    return null
+    if (digits == 0) return null
+    return when (part) {
+        1 -> p0 * 60 + p1
+        2 -> p0 * 3600 + p1 * 60 + p2
+        else -> null
+    }
 }

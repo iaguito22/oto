@@ -59,6 +59,7 @@ dependencies {
     implementation("com.googlecode.soundlibs:mp3spi:1.9.5.4")
     implementation("com.googlecode.soundlibs:jorbis:0.0.17.4")
     implementation("com.googlecode.soundlibs:vorbisspi:1.0.3.3")
+    implementation(libs.onnxruntime.jvm)
 
     testImplementation(libs.junit)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
@@ -69,6 +70,15 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "io.github.iaguito22.oto.desktop.MainKt"
+        jvmArgs += listOf(
+            "-Xms48m",
+            "-Xmx512m",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:+UseStringDeduplication",
+            "-XX:SoftRefLRUPolicyMSPerMB=50",
+        )
         nativeDistributions {
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))
             targetFormats(

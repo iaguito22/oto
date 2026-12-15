@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -132,8 +133,8 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
     // sin el fondo vivo, la hora puede ir sola (es una entrada aparte en Extras)
     val like by rememberUpdatedState(liked); val likeAction by rememberUpdatedState(onLike)
     val actions = remember { WidgetActions(player, { like }, { on -> likeAction?.invoke(on) }) }
-    // ¿Otro fondo animado detrás (Wallpaper Engine…)? Se vuelve a mirar cada pocos segundos: puede abrirse después.
-    var foreign by remember { mutableStateOf(WallpaperHost.foreignWallpaper()) }
+    // ¿Otro fondo animado detrás (Wallpaper Engine…)? Se consulta en IO para no bloquear la composición inicial.
+    var foreign by remember { mutableStateOf(false) }
     if (enabled || settings.reloj || settings.controles) LaunchedEffect(Unit) {
         while (isActive) {
             val now = withContext(Dispatchers.IO) { WallpaperHost.foreignWallpaper() }
@@ -143,9 +144,12 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
     }
     // sin el fondo vivo, la hora y los controles pueden ir solos (cada uno es una entrada aparte en Extras)
     if (!enabled) {
-        if (settings.reloj || settings.controles) WallpaperHost.monitors().let { all -> (all.firstOrNull { it.primary } ?: all.firstOrNull()) }?.let { m ->
-            if (settings.reloj) key(m, "hora", foreign) { WidgetOnlyWindow(m, true, player, actions, foreign) }
-            if (settings.controles) key(m, "controles", foreign) { WidgetOnlyWindow(m, false, player, actions, foreign) }
+        if (settings.reloj || settings.controles) {
+            val primary = remember { WallpaperHost.monitors().let { all -> all.firstOrNull { it.primary } ?: all.firstOrNull() } }
+            primary?.let { m ->
+                if (settings.reloj) key(m, "hora", foreign) { WidgetOnlyWindow(m, true, player, actions, foreign) }
+                if (settings.controles) key(m, "controles", foreign) { WidgetOnlyWindow(m, false, player, actions, foreign) }
+            }
         }
         return
     }
@@ -247,9 +251,13 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
             val st = player.state.value
             val playing = (st.playing && !st.buffering) || WallpaperAudio.demo != null
             if (playing) lastPlaying = now0
-            val idle = !playing && p.ahorro && now0 - lastPlaying > 2_500_000_000L && scene.coverT > 2f
+            val idle = !playing && now0 - lastPlaying > 3_500_000_000L && scene.coverT > 2f
             val interval = if (p.fps > 0 && !idle) 1_000_000_000L / p.fps else 0L
-            if (idle) delay(250)
+            if (idle) {
+                delay(400)
+                last = System.nanoTime()
+                continue
+            }
             // Con límite: Windows despierta los temporizadores cada ~15,6 ms, así que solo se duerme si falta mucho y el
             // resto se espera a la pantalla (un refresco cada vez). Antes, a 120 fps, «esperar 7 ms» eran 15 y salían
             // ~50 cuadros a saltos (medido: p50 16,6 ms, p95 31 ms; ahora 115-120 con p95 ~10 ms).
@@ -260,8 +268,10 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
             FrameTrace.frame(now - last, interval)
             val dt = ((now - last) / 1e9f).coerceIn(0f, .1f); last = now
             WallpaperAudio.update(now, dt, p, playing)
-            val sp = WallpaperAudio.spectrum.samples
-            for (i in scene.td.indices) scene.td[i] = sp[Spectrum.SHORT_END - scene.td.size + i]
+            if (p.estilo == "onda") {
+                val sp = WallpaperAudio.spectrum.samples
+                sp.copyInto(scene.td, 0, Spectrum.SHORT_END - scene.td.size, Spectrum.SHORT_END)
+            }
             scene.p = p; scene.playing = playing
             if (size.width > 0) scene.ensureGeometry(size.width.toFloat(), size.height.toFloat(), density)
             if (scene.G !== geo) geo = scene.G
@@ -329,7 +339,7 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         val input = WidgetInput()
         while (isActive) {
             if (hidden.get()) { widgets.hover = null; widgets.pressed = null; input.step(null, false, emptyList()); delay(300); continue }
-            val ptr = WallpaperHost.pointer(window, size.width, size.height)
+            val ptr = withContext(Dispatchers.Default) { WallpaperHost.pointer(window, size.width, size.height) }
             val at = ptr?.let { Offset(it.x, it.y) }
             val hit = at?.let { pt -> widgets.hits.firstOrNull { it.rect.contains(pt) } }
             widgets.hover = hit?.id
@@ -350,11 +360,17 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         // no lee el reloj: solo se vuelve a pintar si cambia el fondo de pantalla o el tamaño
         if (p.fondo == "actual" && !transparent) Canvas(Modifier.fillMaxSize()) { wallpaper?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt())) } }
         if (p.fondo == "caratula") {
-            val blur = (6 + p.desenfoque * 60) * density
-            Canvas(Modifier.fillMaxSize().graphicsLayer { renderEffect = BlurEffect(blur, blur, TileMode.Clamp) }) {
-                // se mueve muy despacio: basta con repintarlo ~15 veces por segundo (difuminar la pantalla entera cuesta)
+            // Pre-difuminado una sola vez en Skia fuera del hilo UI (evita BlurEffect de pantalla completa 15 veces/s).
+            var blurredCover by remember { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(scene.cover, p.desenfoque) {
+                val src = scene.cover
+                blurredCover = if (src == null) null else withContext(Dispatchers.Default) {
+                    preBlurCover(src, 2f + p.desenfoque * 20f)
+                }
+            }
+            Canvas(Modifier.fillMaxSize()) {
                 slowFrame.longValue
-                val img = scene.cover ?: return@Canvas
+                val img = blurredCover ?: scene.cover ?: return@Canvas
                 val t = scene.vtime; val drift = if (p.movimiento) 1f else 0f; val s = 1.12f + .03f * sin(t * .05f) * drift
                 val side = max(size.width, size.height) * s
                 val ox = sin(t * .031f) * size.width * .025f * drift; val oy = cos(t * .027f) * size.height * .025f * drift
@@ -369,10 +385,11 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
             val g0 = geo
             if (glow > 0f && g0 != null && p.visualizador) {
                 val r = (10f + 16f * p.resplandor) * density
+                val bloomEffect = remember(r) { BlurEffect(r, r, TileMode.Decal) }
                 val half = g0.R * 2.9f + r * 3
                 val box = with(LocalDensity.current) { (half * 2).toDp() }
                 val ox = with(LocalDensity.current) { (g0.cx - half).toDp() }; val oy = with(LocalDensity.current) { (g0.cy - half).toDp() }
-                Canvas(Modifier.offset(ox, oy).size(box).graphicsLayer { renderEffect = BlurEffect(r, r, TileMode.Decal); alpha = glow; compositingStrategy = CompositingStrategy.Offscreen }) {
+                Canvas(Modifier.offset(ox, oy).size(box).graphicsLayer { renderEffect = bloomEffect; alpha = glow; compositingStrategy = CompositingStrategy.Offscreen }) {
                     frame.longValue; translate(half - g0.cx, half - g0.cy) { drawViz(scene, true) }
                 }
             }
@@ -457,15 +474,40 @@ internal class WidgetActions(private val player: DesktopPlayerConnection, val li
 
 /** Tu fondo de pantalla ya colocado como lo coloca Windows en una imagen del tamaño del monitor. */
 /** Tu fondo como lo ve Windows ([WallpaperHost.paintDesktop]); si no se puede, el archivo ajustado a mano. */
-private fun desktopWallpaper(monitor: Monitor, f: File?, fit: String): ImageBitmap? =
-    WallpaperHost.paintDesktop(monitor)?.let { px ->
+private fun desktopWallpaper(monitor: Monitor, f: File?, fit: String, crop: androidx.compose.ui.unit.IntRect? = null): ImageBitmap? {
+    val w = crop?.width ?: monitor.w
+    val h = crop?.height ?: monitor.h
+    val cx = crop?.left ?: 0
+    val cy = crop?.top ?: 0
+    return WallpaperHost.paintDesktop(monitor, cx, cy, w, h)?.let { px ->
         runCatching {
             org.jetbrains.skia.Bitmap().apply {
-                allocPixels(org.jetbrains.skia.ImageInfo(monitor.w, monitor.h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE))
+                allocPixels(org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE))
                 installPixels(px); setImmutable()
             }.asComposeImageBitmap()
         }.onFailure { Timber.w(it, "Fondo vivo: no se pudo usar el fondo pintado por Windows") }.getOrNull()
     } ?: f?.let { loadWallpaper(it, monitor.w, monitor.h, fit) }
+}
+
+private fun preBlurCover(image: ImageBitmap, sigma: Float): ImageBitmap? = runCatching {
+    val dim = 256
+    val srcSkia = Image.makeFromBitmap(image.asSkiaBitmap())
+    try {
+        org.jetbrains.skia.Surface.makeRasterN32Premul(dim, dim).use { surface ->
+            val src = org.jetbrains.skia.Rect.makeWH(srcSkia.width.toFloat(), srcSkia.height.toFloat())
+            val dst = org.jetbrains.skia.Rect.makeWH(dim.toFloat(), dim.toFloat())
+            org.jetbrains.skia.Paint().use { paint ->
+                org.jetbrains.skia.ImageFilter.makeBlur(sigma, sigma, org.jetbrains.skia.FilterTileMode.CLAMP).use { blur ->
+                    paint.imageFilter = blur
+                    surface.canvas.drawImageRect(srcSkia, src, dst, org.jetbrains.skia.SamplingMode.LINEAR, paint, true)
+                }
+            }
+            surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+    } finally {
+        srcSkia.close()
+    }
+}.getOrNull()
 
 /** Cambia si cambia el fondo (archivo, copia de Windows o forma de colocarlo). */
 private fun wallpaperKey(f: File?, fit: String): String {
@@ -474,7 +516,7 @@ private fun wallpaperKey(f: File?, fit: String): String {
 }
 
 private fun loadWallpaper(f: File, w: Int, h: Int, fit: String): ImageBitmap? = runCatching {
-    val src = Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap()
+    val src = Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() }
     val out = ImageBitmap(w, h)
     androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr,
         androidx.compose.ui.graphics.Canvas(out), androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat())) { drawWallpaperImage(src, fit) }
@@ -521,7 +563,7 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
                     withContext(Dispatchers.IO) {
                         val f = WallpaperHost.currentWallpaperFile(); val fit = WallpaperHost.wallpaperFit()
                         val k = wallpaperKey(f, fit)
-                        if (k != key) { key = k; wallpaper = desktopWallpaper(monitor, f, fit) }
+                        if (k != key) { key = k; wallpaper = desktopWallpaper(monitor, f, fit, crop = box) }
                     }
                     delay(30_000)
                 }
@@ -529,7 +571,10 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
             if (clock) {
                 LaunchedEffect(settings.hora24, settings.segundos, settings.relojIdioma) { while (isActive) { st.tick(settings); delay(1000 - System.currentTimeMillis() % 1000 + 5) } }
                 Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black)) {
-                    wallpaper?.let { drawImage(it, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
+                    wallpaper?.let { bmp ->
+                        if (bmp.width == box.width && bmp.height == box.height) drawImage(bmp, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                        else drawImage(bmp, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                    }
                     scene.p = settings
                     drawClock(scene, local, tm, st)
                 }
@@ -599,7 +644,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     LaunchedEffect(Unit) {
         val input = WidgetInput()
         while (isActive) {
-            val ptr = WallpaperHost.pointer(window, px.width, px.height)
+            val ptr = withContext(Dispatchers.Default) { WallpaperHost.pointer(window, px.width, px.height) }
             val at = ptr?.let { Offset(it.x, it.y) }
             st.hover = at?.let { pt -> st.hits.firstOrNull { it.rect.contains(pt) } }?.id
             if (p.ctlAlPasar) {
@@ -614,7 +659,10 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     }
     Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black).onSizeChanged { px = it }) {
         frame.longValue
-        wallpaper?.let { drawImage(it, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
+        wallpaper?.let { bmp ->
+            if (bmp.width == box.width && bmp.height == box.height) drawImage(bmp, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+            else drawImage(bmp, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+        }
         scene.p = settings; scene.playing = st.playing
         drawControls(scene, local, tm, st, icons)
     }
@@ -625,10 +673,10 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
 private fun loadImage(url: String): ImageBitmap? = runCatching {
     val bytes = if (url.startsWith("http")) URI(url).toURL().openConnection().apply { connectTimeout = 6000; readTimeout = 8000 }.getInputStream().use { it.readBytes() }
         else File(URI(url)).readBytes()
-    Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    Image.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
 }.onFailure { Timber.w(it, "Fondo vivo: no se pudo cargar la carátula") }.getOrNull()
 
-private fun loadFile(f: File): ImageBitmap? = runCatching { Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap() }
+private fun loadFile(f: File): ImageBitmap? = runCatching { Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() } }
     .onFailure { Timber.w(it, "Fondo vivo: no se pudo leer el fondo de pantalla") }.getOrNull()
 
 /** Solo pruebas: letra LRC (línea a línea; las palabras se reparten por la línea) con `OTO_FONDO_DEMO_LRC`. */

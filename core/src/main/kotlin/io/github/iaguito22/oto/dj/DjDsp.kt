@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.dj
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -18,6 +19,42 @@ import kotlin.math.tan
 import kotlin.math.tanh
 
 /**
+ * Generador de dither TPDF (Triangular Probability Density Function) sin asignaciones por muestra
+ * para cuantizar PCM Float32 a 16 bits sin sesgo ni distorsión armónica a bajo nivel.
+ */
+class TpdfDither(seed: Int = 0x12345678) {
+    private var state: Int = if (seed != 0) seed else 0x12345678
+
+    fun nextUnit(): Float {
+        var x = state
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        state = x
+        return (x ushr 8) * INV_2_24
+    }
+
+    /** Ruido triangular en (-1, +1) LSB. */
+    fun nextLsb(): Float = nextUnit() - nextUnit()
+
+    /** Cuantiza `[-1, 1]` normalizado a `[-32768, 32767]`, conservando el silencio exacto en 0. */
+    fun quantize16(sampleNormalized: Float): Int {
+        if (!sampleNormalized.isFinite() || abs(sampleNormalized) < 1e-7f) return 0
+        return (sampleNormalized.coerceIn(-1f, 1f) * 32_767f + nextLsb()).roundToInt().coerceIn(-32_768, 32_767)
+    }
+
+    /** Cuantiza una muestra ya escalada a `[-32768, 32767]`, conservando el silencio exacto en 0. */
+    fun quantize16Raw(sampleScaled: Float): Int {
+        if (!sampleScaled.isFinite() || abs(sampleScaled) < 1e-3f) return 0
+        return (sampleScaled + nextLsb()).roundToInt().coerceIn(-32_768, 32_767)
+    }
+
+    private companion object {
+        const val INV_2_24 = 1f / 16_777_216f
+    }
+}
+
+/**
  * Núcleo DSP en Kotlin puro para análisis y mezcla de DJ sin dependencias nativas ni FFmpeg.
  * Trabaja habitualmente sobre PCM estéreo interleaved (`[L0, R0, L1, R1, ...]`) a [DJ_SAMPLE_RATE] (48 kHz)
  * o mono normalizado en `[-1f, 1f]`.
@@ -32,17 +69,25 @@ object DjDsp {
     fun linToDb(v: Double): Double = 20.0 * log10(max(v, 1e-9))
 
     /**
+     * Seguro lineal hasta [knee] y curva suave asintótica hasta [maxCeiling]: preserva intacto todo el audio por
+     * debajo de [knee] sin recorte duro de pico.
+     */
+    fun softClipAbove(x: Float, knee: Float, maxCeiling: Float = SOFT_CLIP_MAX): Float {
+        if (!x.isFinite()) return 0f
+        val safeMax = maxCeiling.coerceAtLeast(knee + 1e-4f)
+        val a = abs(x)
+        if (a <= knee) return x
+        val room = safeMax - knee
+        val y = knee + room * tanh(((a - knee) / room).toDouble()).toFloat()
+        return if (x < 0f) -y else y
+    }
+
+    /**
      * Seguro para los picos que se le escapan al limitador: lineal hasta [SOFT_CLIP_KNEE] y, por encima, curva suave que
      * nunca pasa de [SOFT_CLIP_MAX]. Antes era un `tanh` sobre TODO el audio: saturaba cada muestra del puente (≈2 % de
      * tercer armónico a media escala, ≈6 % cerca del techo) y la entrante sonaba peor hasta el relevo al archivo.
      */
-    fun softClip(x: Float): Float {
-        val a = abs(x)
-        if (a <= SOFT_CLIP_KNEE) return x
-        val room = SOFT_CLIP_MAX - SOFT_CLIP_KNEE
-        val y = SOFT_CLIP_KNEE + room * tanh(((a - SOFT_CLIP_KNEE) / room).toDouble()).toFloat()
-        return if (x < 0f) -y else y
-    }
+    fun softClip(x: Float): Float = softClipAbove(x, SOFT_CLIP_KNEE, SOFT_CLIP_MAX)
 
     const val SOFT_CLIP_KNEE = 0.89f
     const val SOFT_CLIP_MAX = 0.995f
@@ -120,6 +165,22 @@ object DjDsp {
                 val b1 = (-2.0 * cosW) / a0
                 return Biquad(b0, b1, 1.0, b1, b0)
             }
+
+            /** Filtro peaking/bell para atenuar o realzar una banda concreta sin alterar graves ni agudos. */
+            fun peaking(centerHz: Double, sampleRate: Int, gainDb: Double, q: Double = 0.85): Biquad {
+                val fc = centerHz.coerceIn(20.0, sampleRate * 0.45)
+                val a = Math.pow(10.0, gainDb / 40.0)
+                val w0 = 2.0 * PI * fc / sampleRate
+                val cosW = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val b0 = 1.0 + alpha * a
+                val b1 = -2.0 * cosW
+                val b2 = 1.0 - alpha * a
+                val a0 = 1.0 + alpha / a
+                val a1 = -2.0 * cosW
+                val a2 = 1.0 - alpha / a
+                return Biquad(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
         }
     }
 
@@ -187,6 +248,39 @@ object DjDsp {
         return ThreeBandStereo(low, mid, high)
     }
 
+    private val firFft4096 by lazy { Radix2Fft(4096) }
+    private val firSpectrumCache = ConcurrentHashMap<Long, Pair<DoubleArray, DoubleArray>>()
+
+    private fun firLowpassSpectrum4096(sampleRate: Int, cutoffHz: Double): Pair<DoubleArray, DoubleArray> {
+        val clampedCutoff = cutoffHz.coerceIn(20.0, sampleRate * 0.45)
+        val key = (sampleRate.toLong() shl 32) xor java.lang.Double.doubleToRawLongBits(clampedCutoff).let {
+            (it ushr 32) xor (it and 0xFFFFFFFFL)
+        }
+        firSpectrumCache[key]?.let { return it }
+        val taps = 2049
+        val half = taps / 2
+        val fc = clampedCutoff / sampleRate
+        val h = DoubleArray(taps)
+        var sumH = 0.0
+        for (n in 0 until taps) {
+            val k = n - half
+            val sinc = if (k == 0) 2.0 * fc else sin(2.0 * PI * fc * k) / (PI * k)
+            val w = 0.42 - 0.5 * cos(2.0 * PI * n / (taps - 1)) + 0.08 * cos(4.0 * PI * n / (taps - 1))
+            val v = sinc * w
+            h[n] = v
+            sumH += v
+        }
+        val invSum = 1.0 / sumH
+        val fftSize = 4096
+        val hRe = DoubleArray(fftSize)
+        val hIm = DoubleArray(fftSize)
+        for (n in 0 until taps) hRe[n] = h[n] * invSum
+        firFft4096.transform(hRe, hIm, inverse = false)
+        val pair = hRe to hIm
+        if (firSpectrumCache.size < 32) firSpectrumCache[key] = pair
+        return pair
+    }
+
     /**
      * Pasa-bajos FIR simétrico de fase lineal exacta (desfase nulo, ventana Blackman de 2049 taps) mediante convolución
      * overlap-add por FFT estéreo simultánea (re=L, im=R). Mantiene la alineación transitoria exacta del bombo.
@@ -200,25 +294,10 @@ object DjDsp {
         if (frames <= 0) return FloatArray(0)
         val taps = 2049
         val half = taps / 2
-        val fc = cutoffHz.coerceIn(20.0, sampleRate * 0.45) / sampleRate
-        val h = DoubleArray(taps)
-        var sumH = 0.0
-        for (n in 0 until taps) {
-            val k = n - half
-            val sinc = if (k == 0) 2.0 * fc else sin(2.0 * PI * fc * k) / (PI * k)
-            val w = 0.42 - 0.5 * cos(2.0 * PI * n / (taps - 1)) + 0.08 * cos(4.0 * PI * n / (taps - 1))
-            val v = sinc * w
-            h[n] = v
-            sumH += v
-        }
-        val invSum = 1.0 / sumH
         val fftSize = 4096
         val blockLen = fftSize - taps + 1
-        val fft = Radix2Fft(fftSize)
-        val hRe = DoubleArray(fftSize)
-        val hIm = DoubleArray(fftSize)
-        for (n in 0 until taps) hRe[n] = h[n] * invSum
-        fft.transform(hRe, hIm, inverse = false)
+        val fft = firFft4096
+        val (hRe, hIm) = firLowpassSpectrum4096(sampleRate, cutoffHz)
 
         val out = FloatArray(frames * 2)
         val paddedLen = frames + 2 * half
@@ -265,11 +344,67 @@ object DjDsp {
         lowHz: Double = 175.0,
         highHz: Double = 2_800.0,
     ): ThreeBandStereo {
-        if (stereo.isEmpty()) return ThreeBandStereo(FloatArray(0), FloatArray(0), FloatArray(0))
-        val low = linearPhaseLowpassStereo(stereo, sampleRate, lowHz)
-        val lowMid = linearPhaseLowpassStereo(stereo, sampleRate, highHz)
-        val mid = FloatArray(stereo.size) { i -> lowMid[i] - low[i] }
-        val high = FloatArray(stereo.size) { i -> stereo[i] - lowMid[i] }
+        val frames = stereo.size / 2
+        if (frames <= 0) return ThreeBandStereo(FloatArray(0), FloatArray(0), FloatArray(0))
+        val taps = 2049
+        val half = taps / 2
+        val fftSize = 4096
+        val blockLen = fftSize - taps + 1
+        val fft = firFft4096
+        val (loRe, loIm) = firLowpassSpectrum4096(sampleRate, lowHz)
+        val (hiRe, hiIm) = firLowpassSpectrum4096(sampleRate, highHz)
+
+        val low = FloatArray(frames * 2)
+        val mid = FloatArray(frames * 2) // acumula lowMid y luego pasa a lowMid - low in-place
+        val high = FloatArray(frames * 2)
+        val paddedLen = frames + 2 * half
+        val xRe = DoubleArray(fftSize)
+        val xIm = DoubleArray(fftSize)
+        val yRe = DoubleArray(fftSize)
+        val yIm = DoubleArray(fftSize)
+        var base = 0
+        while (base < paddedLen) {
+            val take = min(blockLen, paddedLen - base)
+            for (i in 0 until take) {
+                val idx = mirroredIndex(base + i - half, frames)
+                xRe[i] = stereo[idx * 2].toDouble()
+                xIm[i] = stereo[idx * 2 + 1].toDouble()
+            }
+            for (i in take until fftSize) {
+                xRe[i] = 0.0
+                xIm[i] = 0.0
+            }
+            // Una sola FFT directa de la entrada para ambas bandas.
+            fft.transform(xRe, xIm, inverse = false)
+            for (k in 0 until fftSize) {
+                val xr = xRe[k]
+                val xi = xIm[k]
+                val hrL = loRe[k]; val hiL = loIm[k]
+                val hrH = hiRe[k]; val hiH = hiIm[k]
+                yRe[k] = xr * hrL - xi * hiL
+                yIm[k] = xr * hiL + xi * hrL
+                xRe[k] = xr * hrH - xi * hiH
+                xIm[k] = xr * hiH + xi * hrH
+            }
+            fft.transform(yRe, yIm, inverse = true)
+            fft.transform(xRe, xIm, inverse = true)
+            for (t in 0 until fftSize) {
+                val dst = base + t - 2 * half
+                if (dst in 0 until frames) {
+                    val o = dst * 2
+                    low[o] += yRe[t].toFloat()
+                    low[o + 1] += yIm[t].toFloat()
+                    mid[o] += xRe[t].toFloat()
+                    mid[o + 1] += xIm[t].toFloat()
+                }
+            }
+            base += blockLen
+        }
+        for (i in 0 until frames * 2) {
+            val lm = mid[i]
+            mid[i] = lm - low[i]
+            high[i] = stereo[i] - lm
+        }
         return ThreeBandStereo(low, mid, high)
     }
 
@@ -408,63 +543,148 @@ object DjDsp {
 
     /** LUFS integrado (ITU-R BS.1770-4 con puerta de -70 LKFS y puerta relativa de -10 LU). */
     fun integratedLufsMono(mono: FloatArray, sampleRate: Int): Double {
-        if (mono.isEmpty()) return -70.0
-        val kw = KWeightingFilter(sampleRate).processMono(mono)
+        val n = mono.size
+        if (n == 0) return -70.0
+        val kw = KWeightingFilter(sampleRate)
         val blockSamples = max(1, (0.40 * sampleRate).roundToInt())
         val stepSamples = max(1, (0.10 * sampleRate).roundToInt())
-        if (kw.size <= blockSamples) {
-            val meanSq = kw.sumOf { (it * it).toDouble() } / kw.size
-            // Duplicado en 2 canales idénticos como en señal mono centrada -> factor 2.0 -> pero estándar usa z = meanSq por canal: L+R = 2*meanSq o mono?
-            // Nota: en estéreo dual-mono E = msL + msR = 2 * meanSq -> -0.691 + 10*log10(2*ms) = +2.319 + 10*log10(ms), pero con un canal solo E = ms -> -0.691 + 10*log10(ms).
-            // Para coherencia con ffmpeg/BS1770 de una señal mono tratada como 1 canal (C=1, g_i=1), usamos 1.0 * meanSq.
+        if (n <= blockSamples) {
+            var sumSq = 0.0
+            for (i in 0 until n) {
+                val v = kw.stepMono(mono[i].toDouble())
+                sumSq += v * v
+            }
+            val meanSq = sumSq / n
             return if (meanSq <= 1e-12) -70.0 else (-0.691 + 10.0 * log10(meanSq)).coerceIn(-70.0, 6.0)
         }
-        val pref = DoubleArray(kw.size + 1)
-        for (i in kw.indices) {
-            val v = kw[i].toDouble()
-            pref[i + 1] = pref[i] + v * v
-        }
-        val blockMeans = ArrayList<Double>((kw.size / stepSamples) + 1)
+        // Acumula energía en sub-bloques de 100 ms (~14 KB para 3 min en vez de ~103 MB de arrays temporales).
+        val numBlocks = (n - blockSamples) / stepSamples + 1
+        val blocks = DoubleArray(numBlocks)
+        var blockCount = 0
         val gatedAbsThreshold = 10.0.pow((-70.0 + 0.691) / 10.0)
-        var pos = 0
-        while (pos + blockSamples <= kw.size) {
-            val ms = (pref[pos + blockSamples] - pref[pos]) / blockSamples
-            if (ms > gatedAbsThreshold) blockMeans += ms
-            pos += stepSamples
+        val invBlock = 1.0 / blockSamples
+        if (blockSamples == stepSamples * 4) {
+            val subCount = n / stepSamples
+            val sub = DoubleArray(subCount)
+            var idx = 0
+            for (s in 0 until subCount) {
+                var acc = 0.0
+                val end = idx + stepSamples
+                while (idx < end) {
+                    val v = kw.stepMono(mono[idx++].toDouble())
+                    acc += v * v
+                }
+                sub[s] = acc
+            }
+            for (b in 0 until numBlocks) {
+                val ms = (sub[b] + sub[b + 1] + sub[b + 2] + sub[b + 3]) * invBlock
+                if (ms > gatedAbsThreshold) blocks[blockCount++] = ms
+            }
+        } else {
+            val ring = DoubleArray(blockSamples)
+            var ringPos = 0
+            var winSum = 0.0
+            var nextEnd = blockSamples - 1
+            for (i in 0 until n) {
+                val v = kw.stepMono(mono[i].toDouble())
+                val p = v * v
+                if (i >= blockSamples) winSum -= ring[ringPos]
+                ring[ringPos] = p
+                winSum += p
+                ringPos++
+                if (ringPos == blockSamples) ringPos = 0
+                if (i == nextEnd) {
+                    val ms = winSum * invBlock
+                    if (ms > gatedAbsThreshold) blocks[blockCount++] = ms
+                    nextEnd += stepSamples
+                }
+            }
         }
-        if (blockMeans.isEmpty()) return -70.0
-        val avgAbs = blockMeans.average()
-        val relThreshold = avgAbs * 0.1 // -10 LU
-        val gated = blockMeans.filter { it >= relThreshold }
-        val finalMs = (if (gated.isNotEmpty()) gated.average() else avgAbs).coerceAtLeast(1e-12)
-        return (-0.691 + 10.0 * log10(finalMs)).coerceIn(-70.0, 6.0)
+        return finishLufsGating(blocks, blockCount)
     }
 
     /** LUFS integrado sobre PCM estéreo interleaved a [sampleRate]. */
     fun integratedLufsStereo(stereo: FloatArray, sampleRate: Int): Double {
         val frames = stereo.size / 2
         if (frames == 0) return -70.0
-        val power = KWeightingFilter(sampleRate).processStereoToMeanPower(stereo)
+        val kwL = KWeightingFilter(sampleRate)
+        val kwR = KWeightingFilter(sampleRate)
         val blockFrames = max(1, (0.40 * sampleRate).roundToInt())
         val stepFrames = max(1, (0.10 * sampleRate).roundToInt())
         if (frames <= blockFrames) {
-            val ms = power.average()
+            var sum = 0.0
+            for (f in 0 until frames) {
+                val l = kwL.stepMono(stereo[f * 2].toDouble())
+                val r = kwR.stepMono(stereo[f * 2 + 1].toDouble())
+                sum += l * l + r * r
+            }
+            val ms = sum / frames
             return if (ms <= 1e-12) -70.0 else (-0.691 + 10.0 * log10(ms)).coerceIn(-70.0, 6.0)
         }
-        val pref = DoubleArray(frames + 1)
-        for (i in 0 until frames) pref[i + 1] = pref[i] + power[i]
-        val blocks = ArrayList<Double>((frames / stepFrames) + 1)
+        val numBlocks = (frames - blockFrames) / stepFrames + 1
+        val blocks = DoubleArray(numBlocks)
+        var blockCount = 0
         val absGate = 10.0.pow((-70.0 + 0.691) / 10.0)
-        var pos = 0
-        while (pos + blockFrames <= frames) {
-            val ms = (pref[pos + blockFrames] - pref[pos]) / blockFrames
-            if (ms > absGate) blocks += ms
-            pos += stepFrames
+        val invBlock = 1.0 / blockFrames
+        if (blockFrames == stepFrames * 4) {
+            val subCount = frames / stepFrames
+            val sub = DoubleArray(subCount)
+            var f = 0
+            for (s in 0 until subCount) {
+                var acc = 0.0
+                val end = f + stepFrames
+                while (f < end) {
+                    val l = kwL.stepMono(stereo[f * 2].toDouble())
+                    val r = kwR.stepMono(stereo[f * 2 + 1].toDouble())
+                    acc += l * l + r * r
+                    f++
+                }
+                sub[s] = acc
+            }
+            for (b in 0 until numBlocks) {
+                val ms = (sub[b] + sub[b + 1] + sub[b + 2] + sub[b + 3]) * invBlock
+                if (ms > absGate) blocks[blockCount++] = ms
+            }
+        } else {
+            val ring = DoubleArray(blockFrames)
+            var ringPos = 0
+            var winSum = 0.0
+            var nextEnd = blockFrames - 1
+            for (f in 0 until frames) {
+                val l = kwL.stepMono(stereo[f * 2].toDouble())
+                val r = kwR.stepMono(stereo[f * 2 + 1].toDouble())
+                val p = l * l + r * r
+                if (f >= blockFrames) winSum -= ring[ringPos]
+                ring[ringPos] = p
+                winSum += p
+                ringPos++
+                if (ringPos == blockFrames) ringPos = 0
+                if (f == nextEnd) {
+                    val ms = winSum * invBlock
+                    if (ms > absGate) blocks[blockCount++] = ms
+                    nextEnd += stepFrames
+                }
+            }
         }
-        if (blocks.isEmpty()) return -70.0
-        val avgAbs = blocks.average()
-        val relGate = avgAbs * 0.1
-        val finalMs = (blocks.filter { it >= relGate }.takeIf { it.isNotEmpty() }?.average() ?: avgAbs).coerceAtLeast(1e-12)
+        return finishLufsGating(blocks, blockCount)
+    }
+
+    private fun finishLufsGating(blocks: DoubleArray, count: Int): Double {
+        if (count == 0) return -70.0
+        var sumAbs = 0.0
+        for (i in 0 until count) sumAbs += blocks[i]
+        val avgAbs = sumAbs / count
+        val relGate = avgAbs * 0.1 // -10 LU
+        var sumRel = 0.0
+        var relCount = 0
+        for (i in 0 until count) {
+            val v = blocks[i]
+            if (v >= relGate) {
+                sumRel += v
+                relCount++
+            }
+        }
+        val finalMs = (if (relCount > 0) sumRel / relCount else avgAbs).coerceAtLeast(1e-12)
         return (-0.691 + 10.0 * log10(finalMs)).coerceIn(-70.0, 6.0)
     }
 
@@ -572,6 +792,74 @@ object DjDsp {
     }
 
     /**
+     * FFT mixta radix-3 + radix-2 (soporta potencias de 2 y tamaños `3 * 2^k` como 6144 para MDX-Net).
+     */
+    class MixedRadixFft(val size: Int) {
+        private val isPow2 = size > 1 && (size and (size - 1)) == 0
+        private val m = if (isPow2) 0 else size / 3
+        private val pow2Fft = if (isPow2) Radix2Fft(size) else null
+        private val subFft = if (!isPow2) {
+            require(size > 3 && size % 3 == 0 && (m and (m - 1)) == 0) {
+                "MixedRadixFft size must be 2^k or 3 * 2^k, was $size"
+            }
+            Radix2Fft(m)
+        } else null
+
+        private val tw1Cos = DoubleArray(m) { j -> cos(2.0 * PI * j / size) }
+        private val tw1Sin = DoubleArray(m) { j -> sin(2.0 * PI * j / size) }
+        private val tw2Cos = DoubleArray(m) { j -> cos(4.0 * PI * j / size) }
+        private val tw2Sin = DoubleArray(m) { j -> sin(4.0 * PI * j / size) }
+
+        private val re0 = DoubleArray(m)
+        private val im0 = DoubleArray(m)
+        private val re1 = DoubleArray(m)
+        private val im1 = DoubleArray(m)
+        private val re2 = DoubleArray(m)
+        private val im2 = DoubleArray(m)
+
+        fun transform(reBuf: DoubleArray, imBuf: DoubleArray, inverse: Boolean = false) {
+            pow2Fft?.let {
+                it.transform(reBuf, imBuf, inverse)
+                return
+            }
+            val sub = subFft!!
+            for (p in 0 until m) {
+                val idx = p * 3
+                re0[p] = reBuf[idx]; im0[p] = imBuf[idx]
+                re1[p] = reBuf[idx + 1]; im1[p] = imBuf[idx + 1]
+                re2[p] = reBuf[idx + 2]; im2[p] = imBuf[idx + 2]
+            }
+            sub.transform(re0, im0, inverse)
+            sub.transform(re1, im1, inverse)
+            sub.transform(re2, im2, inverse)
+
+            val sinSign = if (inverse) 1.0 else -1.0
+            val s3 = sinSign * sqrt(3.0) * 0.5
+            val scale = if (inverse) 1.0 / 3.0 else 1.0
+            val m2 = m * 2
+            for (j in 0 until m) {
+                val c1 = tw1Cos[j]; val si1 = tw1Sin[j] * sinSign
+                val c2 = tw2Cos[j]; val si2 = tw2Sin[j] * sinSign
+                val a0Re = re0[j]; val a0Im = im0[j]
+                val t1Re = re1[j] * c1 - im1[j] * si1
+                val t1Im = re1[j] * si1 + im1[j] * c1
+                val t2Re = re2[j] * c2 - im2[j] * si2
+                val t2Im = re2[j] * si2 + im2[j] * c2
+                val sum12Re = t1Re + t2Re
+                val sum12Im = t1Im + t2Im
+                val diff12Re = t1Re - t2Re
+                val diff12Im = t1Im - t2Im
+                reBuf[j] = (a0Re + sum12Re) * scale
+                imBuf[j] = (a0Im + sum12Im) * scale
+                reBuf[m + j] = (a0Re - 0.5 * sum12Re - s3 * diff12Im) * scale
+                imBuf[m + j] = (a0Im - 0.5 * sum12Im + s3 * diff12Re) * scale
+                reBuf[m2 + j] = (a0Re - 0.5 * sum12Re + s3 * diff12Im) * scale
+                imBuf[m2 + j] = (a0Im - 0.5 * sum12Im - s3 * diff12Re) * scale
+            }
+        }
+    }
+
+    /**
      * Cytomic Zero-Delay-Feedback State Variable Filter por muestra para barridos sin saltos de ganancia ni cremalleras.
      */
     fun svfSweepStereo(
@@ -590,13 +878,19 @@ object DjDsp {
 
         var s1ic1L = 0f; var s1ic2L = 0f; var s2ic1L = 0f; var s2ic2L = 0f
         var s1ic1R = 0f; var s1ic2R = 0f; var s2ic1R = 0f; var s2ic2R = 0f
+        val maxFc = sampleRate * 0.44f
+        var prevFc = -1f
+        var a1 = 0f; var a2 = 0f; var a3 = 0f
 
         for (i in 0 until frames) {
-            val fc = cutoffHz[i].coerceIn(18f, (sampleRate * 0.44f))
-            val g = tan((PI * fc * invSr)).toFloat()
-            val a1 = 1f / (1f + g * (g + k))
-            val a2 = g * a1
-            val a3 = g * a2
+            val fc = cutoffHz[i].coerceIn(18f, maxFc)
+            if (fc != prevFc) {
+                prevFc = fc
+                val g = tan(PI * fc * invSr).toFloat()
+                a1 = 1f / (1f + g * (g + k))
+                a2 = g * a1
+                a3 = g * a2
+            }
 
             // Canal L
             val v0L = stereo[i * 2]
@@ -774,7 +1068,174 @@ object DjDsp {
     }
 
     /**
-     * Estiramiento temporal estéreo sin cambio de tono (WSOLA con ventana Hann de 42 ms y solapamiento del 75 %).
+     * Calcula los índices de inicio de grano WSOLA (ventana Hann de 46 ms, solapamiento 50 % COLA exacto) anclados
+     * estrictamente a `srcPos` para que el tempo y la duración sean exactos y jamás haya huecos de silencio en la cola
+     * ni retrocesos/tartamudeos.
+     */
+    private fun computeWsolaPlan(
+        mono: FloatArray,
+        sampleRate: Int,
+        speedCurve: FloatArray,
+    ): WsolaPlan {
+        val srcFrames = mono.size
+        val win = ((0.046 * sampleRate).roundToInt() and 0x7FFFFFFE).coerceIn(512, 3072)
+        val hopOut = win / 2 // 50 % COLA exacto (~23 ms a 48 kHz)
+        // tol <= 42 % de hopOut: para cualquier ratio DJ (>= 0.85), 2*tol < hopOut*ratio -> cero retrocesos sin mover el centro.
+        val tol = (0.0095 * sampleRate).roundToInt().coerceIn(96, (hopOut * 42) / 100)
+        val overlap = win - hopOut
+        val maxValidStart = max(0, srcFrames - win)
+
+        var outEst = 0.0
+        for (i in 0 until srcFrames) {
+            val r = speedCurve[min(i, speedCurve.lastIndex)].coerceIn(0.55f, 1.85f)
+            outEst += 1.0 / r
+        }
+        val outFrames = max(win, outEst.roundToInt())
+        val numHops = ((outFrames + hopOut - 1) / hopOut).coerceAtLeast(1)
+        val grainStarts = IntArray(numHops)
+
+        var srcPos = 0.0
+        var prevBestStart = -hopOut
+        var prevSrcEnd = 0
+        var outPos = 0
+        var hopIdx = 0
+
+        while (outPos < outFrames && hopIdx < numHops) {
+            val expected = srcPos.roundToInt().coerceIn(0, maxValidStart)
+            var lo = (expected - tol).coerceAtLeast(0)
+            val hi = (expected + tol).coerceAtMost(maxValidStart)
+            if (outPos > 0) {
+                lo = min(hi, max(lo, prevBestStart + 1))
+            }
+            var bestStart = expected.coerceIn(lo, hi)
+            if (outPos > 0 && prevSrcEnd in 0 until srcFrames && lo < hi) {
+                var bestScore = Double.NEGATIVE_INFINITY
+                var bestRawCorr = -1.0
+                var coarseBest = bestStart
+                val availA = min(overlap, srcFrames - prevSrcEnd)
+                var eACoarseFull = 0.0
+                run {
+                    var n = 0
+                    while (n < availA) {
+                        val a = mono[prevSrcEnd + n].toDouble()
+                        eACoarseFull += a * a
+                        n += 4
+                    }
+                }
+                val sqrtEACoarseFull = sqrt(eACoarseFull)
+                var cand = lo
+                while (cand <= hi) {
+                    var num = 0.0
+                    var eB = 0.0
+                    var n = 0
+                    val limit = min(availA, srcFrames - cand)
+                    val eA: Double
+                    val sqrtEA: Double
+                    if (limit == availA) {
+                        while (n < limit) {
+                            val a = mono[prevSrcEnd + n].toDouble()
+                            val b = mono[cand + n].toDouble()
+                            num += a * b
+                            eB += b * b
+                            n += 4
+                        }
+                        eA = eACoarseFull
+                        sqrtEA = sqrtEACoarseFull
+                    } else {
+                        var eATmp = 0.0
+                        while (n < limit) {
+                            val a = mono[prevSrcEnd + n].toDouble()
+                            val b = mono[cand + n].toDouble()
+                            num += a * b
+                            eATmp += a * a
+                            eB += b * b
+                            n += 4
+                        }
+                        eA = eATmp
+                        sqrtEA = sqrt(eA)
+                    }
+                    val corr = num / (sqrt(eA * eB) + 1e-8)
+                    val energyMatch = abs(sqrtEA - sqrt(eB)) / (sqrt(eA + eB) + 1e-6)
+                    val dist = abs(cand - expected).toDouble() / tol
+                    val score = corr - 0.04 * dist - 0.12 * energyMatch
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestRawCorr = corr
+                        coarseBest = cand
+                    }
+                    cand += 4
+                }
+                var candBest = coarseBest
+                val fineLo = max(lo, coarseBest - 3)
+                val fineHi = min(hi, coarseBest + 3)
+                var eAFineFull = 0.0
+                for (n in 0 until availA step 2) {
+                    val a = mono[prevSrcEnd + n].toDouble()
+                    eAFineFull += a * a
+                }
+                val sqrtEAFineFull = sqrt(eAFineFull)
+                for (c in fineLo..fineHi) {
+                    var num = 0.0
+                    var eB = 0.0
+                    val limit = min(availA, srcFrames - c)
+                    val eA: Double
+                    val sqrtEA: Double
+                    if (limit == availA) {
+                        for (n in 0 until limit step 2) {
+                            val a = mono[prevSrcEnd + n].toDouble()
+                            val b = mono[c + n].toDouble()
+                            num += a * b
+                            eB += b * b
+                        }
+                        eA = eAFineFull
+                        sqrtEA = sqrtEAFineFull
+                    } else {
+                        var eATmp = 0.0
+                        for (n in 0 until limit step 2) {
+                            val a = mono[prevSrcEnd + n].toDouble()
+                            val b = mono[c + n].toDouble()
+                            num += a * b
+                            eATmp += a * a
+                            eB += b * b
+                        }
+                        eA = eATmp
+                        sqrtEA = sqrt(eA)
+                    }
+                    val corr = num / (sqrt(eA * eB) + 1e-8)
+                    val energyMatch = abs(sqrtEA - sqrt(eB)) / (sqrt(eA + eB) + 1e-6)
+                    val dist = abs(c - expected).toDouble() / tol
+                    val score = corr - 0.04 * dist - 0.12 * energyMatch
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestRawCorr = corr
+                        candBest = c
+                    }
+                }
+                bestStart = if (bestRawCorr >= 0.15) candBest else expected.coerceIn(lo, hi)
+            }
+
+            grainStarts[hopIdx] = bestStart
+            prevBestStart = bestStart
+            prevSrcEnd = (bestStart + hopOut).coerceIn(0, max(0, srcFrames - 1))
+            val curSrcIdx = srcPos.roundToInt().coerceIn(0, speedCurve.lastIndex)
+            val rate = speedCurve[curSrcIdx].coerceIn(0.55f, 1.85f)
+            srcPos += hopOut * rate
+            outPos += hopOut
+            hopIdx++
+        }
+        return WsolaPlan(win, hopOut, outFrames, grainStarts, hopIdx)
+    }
+
+    private class WsolaPlan(
+        val win: Int,
+        val hopOut: Int,
+        val outFrames: Int,
+        val grainStarts: IntArray,
+        val hopCount: Int,
+    )
+
+    /**
+     * Estiramiento temporal estéreo sin cambio de tono (WSOLA 50 % COLA exacto con ventana Hann de 46 ms).
      * [speedCurve] define el ritmo instantáneo (>1 acelera la fuente -> salida más corta; <1 ralentiza -> salida más larga).
      */
     fun timeStretchStereo(
@@ -790,106 +1251,36 @@ object DjDsp {
         if (maxDev <= DjTempoMatch.STRETCH_EPS.toFloat()) return stereo.copyOf()
 
         val mono = FloatArray(srcFrames) { f -> 0.5f * (stereo[f * 2] + stereo[f * 2 + 1]) }
-        val win = ((0.042 * sampleRate).roundToInt() and 0x7FFFFFFE).coerceIn(512, 2400)
-        val hopOut = win / 4 // 75 % de solapamiento COLA
-        val tol = (0.009 * sampleRate).roundToInt().coerceIn(96, win / 2)
-
+        val plan = computeWsolaPlan(mono, sampleRate, speedCurve)
+        val win = plan.win
+        val hopOut = plan.hopOut
+        val outFrames = plan.outFrames
         val window = hannWindow(win)
-
-        // Determinar longitud de salida integrando 1/speed sobre las muestras fuente.
-        var outEst = 0.0
-        for (i in 0 until srcFrames) {
-            val r = speedCurve[min(i, speedCurve.lastIndex)].coerceIn(0.55f, 1.85f)
-            outEst += 1.0 / r
-        }
-        val outFrames = max(win + hopOut, outEst.roundToInt())
         val out = FloatArray(outFrames * 2)
         val norm = FloatArray(outFrames)
 
-        var srcPos = 0.0
-        var prevSrcEnd = 0
-        var outPos = 0
-        val overlap = win - hopOut
-
-        while (outPos < outFrames && srcPos < srcFrames) {
-            val expected = srcPos.roundToInt().coerceIn(0, max(0, srcFrames - 1))
-            var bestStart = expected
-            if (outPos > 0 && prevSrcEnd in 0 until srcFrames) {
-                var bestCorr = Double.NEGATIVE_INFINITY
-                val minOff = max(-tol, -expected)
-                val maxOff = min(tol, max(0, srcFrames - overlap - expected))
-                var coarseBest = 0
-                var k = minOff
-                while (k <= maxOff) {
-                    val cand = expected + k
-                    var num = 0.0
-                    var eA = 0.0
-                    var eB = 0.0
-                    var n = 0
-                    val limit = minOf(overlap, srcFrames - cand, srcFrames - prevSrcEnd)
-                    while (n < limit) {
-                        val a = mono[prevSrcEnd + n].toDouble()
-                        val b = mono[cand + n].toDouble()
-                        num += a * b
-                        eA += a * a
-                        eB += b * b
-                        n += 4
-                    }
-                    val den = sqrt(eA * eB) + 1e-8
-                    val score = num / den - 0.03 * abs(k).toDouble() / tol
-                    if (score > bestCorr) {
-                        bestCorr = score
-                        coarseBest = k
-                    }
-                    k += 4
-                }
-                // La búsqueda fina usa otro muestreo: todas sus correlaciones pueden ser ligeramente menores.
-                // Conservar el ganador grueso evita volver al punto esperado y sumar ventanas fuera de fase.
-                bestStart = expected + coarseBest
-                for (f in max(minOff, coarseBest - 3)..min(maxOff, coarseBest + 3)) {
-                    val cand = expected + f
-                    var num = 0.0
-                    var eA = 0.0
-                    var eB = 0.0
-                    val limit = minOf(overlap, srcFrames - cand, srcFrames - prevSrcEnd)
-                    for (n in 0 until limit step 2) {
-                        val a = mono[prevSrcEnd + n].toDouble()
-                        val b = mono[cand + n].toDouble()
-                        num += a * b
-                        eA += a * a
-                        eB += b * b
-                    }
-                    val score = num / (sqrt(eA * eB) + 1e-8) - 0.03 * abs(f).toDouble() / tol
-                    if (score > bestCorr) {
-                        bestCorr = score
-                        bestStart = cand
-                    }
-                }
-            }
-
+        for (h in 0 until plan.hopCount) {
+            val outPos = h * hopOut
+            val bestStart = plan.grainStarts[h]
             val availOut = outFrames - outPos
             val availIn = srcFrames - bestStart
             val block = minOf(win, availOut, availIn)
+            val isFirst = h == 0
+            val isLast = h == plan.hopCount - 1 || outPos + hopOut >= outFrames
             for (n in 0 until block) {
-                val w = window[n]
+                val w = when {
+                    isFirst && n < hopOut -> 1f
+                    isLast && n >= hopOut -> 1f
+                    else -> window[n]
+                }
                 val sIdx = (bestStart + n) * 2
                 val oIdx = (outPos + n) * 2
                 out[oIdx] += stereo[sIdx] * w
                 out[oIdx + 1] += stereo[sIdx + 1] * w
                 norm[outPos + n] += w
             }
-
-            prevSrcEnd = (bestStart + hopOut).coerceIn(0, max(0, srcFrames - 1))
-            // La posición ideal avanza sola, a la velocidad pedida en ese punto; el trozo elegido solo se desvía de
-            // ella (±tol) para empalmar bien. Antes se arrastraba al elegido si iba por delante y nunca volvía:
-            // cada canción acumulaba su propio adelanto y dos estiradas «al mismo tempo» se desfasaban (~40 ms).
-            val curSrcIdx = srcPos.roundToInt().coerceIn(0, speedCurve.lastIndex)
-            val rate = speedCurve[curSrcIdx].coerceIn(0.55f, 1.85f)
-            srcPos += hopOut * rate
-            outPos += hopOut
         }
 
-        // Normalización por suma de ventanas Hann para ganancia unitaria exacta (0 dB).
         for (i in 0 until outFrames) {
             val d = norm[i]
             if (d > 1e-5f) {
@@ -899,6 +1290,80 @@ object DjDsp {
             }
         }
         return out
+    }
+
+    /**
+     * Estira a la vez la mezcla y sus stems (`vocals`, `instrumental`) usando UNA SOLA búsqueda WSOLA sobre `mix`:
+     * todos los stems comparten exactamente los mismos saltos de grano, así que `vocals + instrumental == mix` se
+     * mantiene en fase muestra a muestra y el relevo final a la pista seca nunca da saltos ni cortes.
+     */
+    fun timeStretchStemsStereo(
+        mix: FloatArray,
+        vocals: FloatArray,
+        instrumental: FloatArray,
+        sampleRate: Int,
+        speedCurve: FloatArray,
+    ): Triple<FloatArray, FloatArray, FloatArray> {
+        val srcFrames = minOf(mix.size, vocals.size, instrumental.size) / 2
+        if (srcFrames == 0 || speedCurve.isEmpty()) {
+            return Triple(FloatArray(0), FloatArray(0), FloatArray(0))
+        }
+        var maxDev = 0f
+        for (r in speedCurve) maxDev = max(maxDev, abs(r - 1f))
+        if (maxDev <= DjTempoMatch.STRETCH_EPS.toFloat()) {
+            return Triple(
+                mix.copyOf(srcFrames * 2),
+                vocals.copyOf(srcFrames * 2),
+                instrumental.copyOf(srcFrames * 2),
+            )
+        }
+        val mono = FloatArray(srcFrames) { f -> 0.5f * (mix[f * 2] + mix[f * 2 + 1]) }
+        val plan = computeWsolaPlan(mono, sampleRate, speedCurve)
+        val win = plan.win
+        val hopOut = plan.hopOut
+        val outFrames = plan.outFrames
+        val window = hannWindow(win)
+        val outMix = FloatArray(outFrames * 2)
+        val outVoc = FloatArray(outFrames * 2)
+        val outInst = FloatArray(outFrames * 2)
+        val norm = FloatArray(outFrames)
+
+        for (h in 0 until plan.hopCount) {
+            val outPos = h * hopOut
+            val bestStart = plan.grainStarts[h]
+            val availOut = outFrames - outPos
+            val availIn = srcFrames - bestStart
+            val block = minOf(win, availOut, availIn)
+            val isFirst = h == 0
+            val isLast = h == plan.hopCount - 1 || outPos + hopOut >= outFrames
+            for (n in 0 until block) {
+                val w = when {
+                    isFirst && n < hopOut -> 1f
+                    isLast && n >= hopOut -> 1f
+                    else -> window[n]
+                }
+                val sIdx = (bestStart + n) * 2
+                val oIdx = (outPos + n) * 2
+                outMix[oIdx] += mix[sIdx] * w
+                outMix[oIdx + 1] += mix[sIdx + 1] * w
+                outVoc[oIdx] += vocals[sIdx] * w
+                outVoc[oIdx + 1] += vocals[sIdx + 1] * w
+                outInst[oIdx] += instrumental[sIdx] * w
+                outInst[oIdx + 1] += instrumental[sIdx + 1] * w
+                norm[outPos + n] += w
+            }
+        }
+
+        for (i in 0 until outFrames) {
+            val d = norm[i]
+            if (d > 1e-5f) {
+                val inv = 1f / d
+                outMix[i * 2] *= inv; outMix[i * 2 + 1] *= inv
+                outVoc[i * 2] *= inv; outVoc[i * 2 + 1] *= inv
+                outInst[i * 2] *= inv; outInst[i * 2 + 1] *= inv
+            }
+        }
+        return Triple(outMix, outVoc, outInst)
     }
 
     /**
@@ -916,34 +1381,68 @@ object DjDsp {
         val releaseCoeff = exp(-1.0 / (0.080 * sampleRate)).toFloat()
         val attackCoeff = exp(-1.0 / (0.0012 * sampleRate)).toFloat()
 
-        // Ventana deslizante máxima de lookahead usando cola monótona O(N).
-        val framePeak = FloatArray(frames) { i ->
-            max(abs(stereo[i * 2]), abs(stereo[i * 2 + 1]))
-        }
-        val futurePeak = FloatArray(frames)
-        val dq = IntArray(frames)
+        // Ventana deslizante máxima de lookahead O(N) en una sola pasada con cola monótona circular (~2 KB en vez de ~16 MB).
+        val cap = lookahead + 2
+        val dqIdx = IntArray(cap)
+        val dqVal = FloatArray(cap)
         var head = 0
         var tail = 0
-        for (i in 0 until frames) {
-            val winEnd = min(frames - 1, i + lookahead)
-            if (i == 0) {
-                for (k in 0..winEnd) {
-                    while (tail > head && framePeak[dq[tail - 1]] <= framePeak[k]) tail--
-                    dq[tail++] = k
-                }
-            } else if (i + lookahead < frames) {
-                val k = i + lookahead
-                while (tail > head && framePeak[dq[tail - 1]] <= framePeak[k]) tail--
-                dq[tail++] = k
+        var size = 0
+
+        fun truePeakAtFrame(k: Int): Float {
+            val i1 = k * 2
+            val i0 = if (k > 0) (k - 1) * 2 else 0
+            val i2 = if (k + 1 < frames) (k + 1) * 2 else (frames - 1) * 2
+            val i3 = if (k + 2 < frames) (k + 2) * 2 else (frames - 1) * 2
+            var pk = max(abs(stereo[i1]), abs(stereo[i1 + 1]))
+            for (ch in 0..1) {
+                val y0 = stereo[i0 + ch]
+                val y1 = stereo[i1 + ch]
+                val y2 = stereo[i2 + ch]
+                val y3 = stereo[i3 + ch]
+                val c1 = 0.5f * (y2 - y0)
+                val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+                val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+                val p1 = abs(((c3 * 0.25f + c2) * 0.25f + c1) * 0.25f + y1)
+                val p2 = abs(((c3 * 0.50f + c2) * 0.50f + c1) * 0.50f + y1)
+                val p3 = abs(((c3 * 0.75f + c2) * 0.75f + c1) * 0.75f + y1)
+                if (p1 > pk) pk = p1
+                if (p2 > pk) pk = p2
+                if (p3 > pk) pk = p3
             }
-            while (head < tail && dq[head] < i) head++
-            futurePeak[i] = framePeak[dq[head]]
+            return pk
         }
 
+        fun pushFrame(k: Int) {
+            val pk = truePeakAtFrame(k)
+            while (size > 0) {
+                val last = if (tail == 0) cap - 1 else tail - 1
+                if (dqVal[last] <= pk) {
+                    tail = last
+                    size--
+                } else break
+            }
+            dqIdx[tail] = k
+            dqVal[tail] = pk
+            tail++
+            if (tail == cap) tail = 0
+            size++
+        }
+
+        val initialEnd = min(frames - 1, lookahead)
+        for (k in 0..initialEnd) pushFrame(k)
+
         val out = FloatArray(frames * 2)
+        val safetyKnee = max(ceiling, 0.94f).coerceAtMost(0.985f)
         var gain = 1.0f
         for (i in 0 until frames) {
-            val pk = futurePeak[i]
+            if (i > 0 && i + lookahead < frames) pushFrame(i + lookahead)
+            while (size > 0 && dqIdx[head] < i) {
+                head++
+                if (head == cap) head = 0
+                size--
+            }
+            val pk = dqVal[head]
             val targetGain = if (pk > ceiling) (ceiling / pk) else 1.0f
             gain = if (targetGain < gain) {
                 attackCoeff * gain + (1f - attackCoeff) * targetGain
@@ -952,8 +1451,8 @@ object DjDsp {
             }
             val l = stereo[i * 2] * gain
             val r = stereo[i * 2 + 1] * gain
-            out[i * 2] = softClip(l).coerceIn(-0.995f, 0.995f)
-            out[i * 2 + 1] = softClip(r).coerceIn(-0.995f, 0.995f)
+            out[i * 2] = softClipAbove(l, safetyKnee, SOFT_CLIP_MAX).coerceIn(-SOFT_CLIP_MAX, SOFT_CLIP_MAX)
+            out[i * 2 + 1] = softClipAbove(r, safetyKnee, SOFT_CLIP_MAX).coerceIn(-SOFT_CLIP_MAX, SOFT_CLIP_MAX)
         }
         return out
     }
@@ -1022,10 +1521,21 @@ object DjDsp {
         return bestLag * (step * 1000.0 / sampleRate)
     }
 
+    /** Bandas de [kickPhaseShiftMs]: Hz de abajo, Hz de arriba y media ventana del RMS (s). */
+    private val ONSET_BANDS = arrayOf(
+        doubleArrayOf(35.0, 150.0, 0.008),
+        doubleArrayOf(150.0, 600.0, 0.004),
+        doubleArrayOf(600.0, 2_500.0, 0.003),
+        doubleArrayOf(2_500.0, 8_000.0, 0.002),
+    )
+
     /**
-     * Cuánto hay que mover la entrada de B (ms de su propia pista; positivo = más tarde) para que sus bombos caigan
-     * encima de los de A al arrancar una mezcla a tempo. Compara [windowSec] de A desde [outStartFrame] con B leída a
+     * Cuánto hay que mover la entrada de B (ms de su propia pista; positivo = más tarde) para que sus golpes caigan
+     * encima de los de A al arrancar una mezcla a tempo: ataques en cuatro bandas (bombo, cuerpo, chasquido y caja,
+     * platos), no solo el cuerpo grave del bombo. Compara [windowSec] de A desde [outStartFrame] con B leída a
      * [ratio]× desde [inStartFrame] (B ya al tempo de A), así una diferencia de tempo no emborrona la comparación.
+     * [outSpeed]: velocidad de A por frame desde [outStartFrame] (la curva que recibe [timeStretchStereo]) cuando A
+     * arranca con rampa hacia su ratio; [ratio] es entonces B respecto a la velocidad final de A. Sin ella, A a ritmo fijo.
      * Devuelve el desfase y la correlación (0..1); sin bombos claros, 0 ms.
      */
     fun kickPhaseShiftMs(
@@ -1038,6 +1548,7 @@ object DjDsp {
         maxShiftMs: Double,
         windowSec: Double = 6.0,
         minShiftMs: Double = -maxShiftMs,
+        outSpeed: FloatArray? = null,
     ): Pair<Double, Double> {
         val step = max(1, sampleRate / 1000) // ~1 ms por paso
         val r = ratio.coerceIn(0.75, 1.35)
@@ -1053,17 +1564,17 @@ object DjDsp {
         val inTo = min(monoIn.size, inStartFrame + needIn * step + margin)
         if (outTo - outFrom < sampleRate || inTo - inFrom < sampleRate) return 0.0 to 0.0
 
-        fun kickOnsetEnvelope(src: FloatArray, from: Int, to: Int): FloatArray {
-            val filt = bandpassOrder4(src.copyOfRange(from, to), 35.0, 150.0, sampleRate)
+        fun bandOnsetEnvelope(src: FloatArray, from: Int, to: Int, lowHz: Double, highHz: Double, halfWinSec: Double): FloatArray {
+            val filt = bandpassOrder4(src.copyOfRange(from, to), lowHz, highHz, sampleRate)
             val bins = filt.size / step
             if (bins <= 1) return FloatArray(bins)
-            // RMS deslizante de ~16 ms: aplana la oscilación de la onda subgrave (<150 Hz) conservando el ataque al milisegundo.
+            // RMS deslizante (±halfWinSec): aplana la oscilación de la onda conservando el ataque al milisegundo.
             val prefixSq = DoubleArray(filt.size + 1)
             for (nIdx in filt.indices) {
                 val v = filt[nIdx].toDouble()
                 prefixSq[nIdx + 1] = prefixSq[nIdx] + v * v
             }
-            val halfWin = max(step, ((0.008 * sampleRate)).roundToInt())
+            val halfWin = max(step, ((halfWinSec * sampleRate)).roundToInt())
             val logRms = FloatArray(bins)
             for (i in 0 until bins) {
                 val center = i * step + step / 2
@@ -1088,12 +1599,44 @@ object DjDsp {
             }
             return smooth
         }
-        val envOut = kickOnsetEnvelope(monoOut, outFrom, outTo)
-        val envIn = kickOnsetEnvelope(monoIn, inFrom, inTo)
+        // Ataques en cuatro bandas (bombo, cuerpo, chasquido y caja, platos), cada una frente a su percentil 99. En el
+        // cuadre los graves de B no suenan hasta el cambio de graves: lo que se oye junto son los ataques, y el cuerpo
+        // grave del bombo puede llegar 10–30 ms después de su chasquido (808 de ataque blando).
+        fun beatOnsetEnvelope(src: FloatArray, from: Int, to: Int): FloatArray {
+            var sum: FloatArray? = null
+            for (band in ONSET_BANDS) {
+                val e = bandOnsetEnvelope(src, from, to, band[0], band[1], band[2])
+                if (e.isEmpty()) return e
+                val sorted = e.copyOf().also { it.sort() }
+                val scale = 1f / (sorted[((sorted.size - 1) * 0.99).roundToInt()] + 1e-9f)
+                val acc = sum ?: FloatArray(e.size).also { sum = it }
+                for (i in acc.indices) acc[i] += e[i] * scale
+            }
+            return sum ?: FloatArray(0)
+        }
+        val envOut = beatOnsetEnvelope(monoOut, outFrom, outTo)
+        val envIn = beatOnsetEnvelope(monoIn, inFrom, inTo)
         val outBase = (outStartFrame - outFrom) / step
         val inBase = (inStartFrame - inFrom) / step
         val n = min(winBins, envOut.size - outBase)
         if (n < 50) return 0.0 to 0.0
+        // Bin de B (sin desfase) que suena a la vez que cada bin de A. Con rampa, A tarda más o menos en llegar a su
+        // ratio y B (que va a ritmo fijo desde el primer frame) se adelanta o se atrasa respecto a la cuenta lineal.
+        val bAt = IntArray(n)
+        if (outSpeed == null || outSpeed.isEmpty()) {
+            for (i in 0 until n) bAt[i] = (i * r).roundToInt()
+        } else {
+            val ratioB = r * outSpeed.last().toDouble().coerceIn(0.55, 1.85)
+            var outFrames = 0.0
+            var f = 0
+            for (i in 0 until n) {
+                bAt[i] = (outFrames * ratioB / step).roundToInt()
+                repeat(step) {
+                    outFrames += 1.0 / outSpeed[min(f, outSpeed.lastIndex)].toDouble().coerceIn(0.55, 1.85)
+                    f++
+                }
+            }
+        }
 
         fun evalLag(lag: Int, sampleStep: Int): Double {
             var sumA = 0.0
@@ -1101,7 +1644,7 @@ object DjDsp {
             var cnt = 0
             var i = 0
             while (i < n) {
-                val j = inBase + (i * r).roundToInt() + lag
+                val j = inBase + bAt[i] + lag
                 if (j in 0 until envIn.size) {
                     sumA += envOut[outBase + i]
                     sumB += envIn[j]
@@ -1117,7 +1660,7 @@ object DjDsp {
             var eB = 0.0
             i = 0
             while (i < n) {
-                val j = inBase + (i * r).roundToInt() + lag
+                val j = inBase + bAt[i] + lag
                 if (j in 0 until envIn.size) {
                     val a = envOut[outBase + i] - meanA
                     val b = envIn[j] - meanB
@@ -1163,6 +1706,102 @@ object DjDsp {
         }
         if (bestRawCorr < 0.06) return 0.0 to bestRawCorr.coerceAtLeast(0.0)
         return bestLag * (step * 1000.0 / sampleRate) to bestRawCorr
+    }
+
+    /**
+     * Separa [stereo] en lo que golpea (batería) y lo que se sostiene (acordes, melodía): `(golpes, resto)` con
+     * `golpes + resto == stereo` muestra a muestra. Ver [percussiveStereo].
+     */
+    fun percussiveSplitStereo(stereo: FloatArray, sr: Int): Pair<FloatArray, FloatArray> {
+        val drums = percussiveStereo(stereo, sr)
+        return drums to FloatArray(stereo.size) { stereo[it] - drums[it] }
+    }
+
+    /**
+     * Lo que golpea de [stereo] (batería): filtros de mediana sobre el espectrograma, a lo largo del tiempo y de la
+     * frecuencia (HPSS, Fitzgerald 2010), con máscara suave P²/(P²+H²). El resto es `stereo − golpes`. Memoria: unos
+     * 7 arrays de `n/2+1` floats por cada `n/4` muestras (~4 MB por segundo a 44,1 kHz): pasarle solo el tramo que hace falta.
+     */
+    fun percussiveStereo(stereo: FloatArray, sr: Int): FloatArray {
+        val frames = stereo.size / 2
+        val n = if (sr > 32_000) 2048 else 1024
+        val hop = n / 4
+        val bins = n / 2 + 1
+        if (frames < n * 2) return FloatArray(stereo.size)
+        val pad = n / 2
+        val count = (frames + 2 * pad - n) / hop + 1
+        val win = DoubleArray(n) { 0.5 - 0.5 * cos(2.0 * PI * it / n) }
+        val fft = Radix2Fft(n)
+        // Espectro de L y R (para reconstruir) y magnitud del canal medio (para las máscaras).
+        val reL = FloatArray(count * bins); val imL = FloatArray(count * bins)
+        val reR = FloatArray(count * bins); val imR = FloatArray(count * bins)
+        val mag = FloatArray(count * bins)
+        val bufRe = DoubleArray(n); val bufIm = DoubleArray(n)
+        fun sample(f: Int, ch: Int): Double {
+            val k = f - pad
+            return if (k in 0 until frames) stereo[k * 2 + ch].toDouble() else 0.0
+        }
+        for (t in 0 until count) {
+            for (ch in 0..1) {
+                for (i in 0 until n) { bufRe[i] = sample(t * hop + i, ch) * win[i]; bufIm[i] = 0.0 }
+                fft.transform(bufRe, bufIm)
+                val re = if (ch == 0) reL else reR
+                val im = if (ch == 0) imL else imR
+                for (b in 0 until bins) { re[t * bins + b] = bufRe[b].toFloat(); im[t * bins + b] = bufIm[b].toFloat() }
+            }
+            for (b in 0 until bins) {
+                val k = t * bins + b
+                val mr = 0.5f * (reL[k] + reR[k]); val mi = 0.5f * (imL[k] + imR[k])
+                mag[k] = sqrt(mr * mr + mi * mi)
+            }
+        }
+        // Medianas de 17 (≈ 0,2 s a lo largo del tiempo; ≈ 360 Hz a lo largo de la frecuencia con n = 2048 a 44,1 kHz).
+        val half = 8
+        val tmp = FloatArray(2 * half + 1)
+        fun median(len: Int): Float { java.util.Arrays.sort(tmp, 0, len); return tmp[len / 2] }
+        val harm = FloatArray(count * bins)
+        for (b in 0 until bins) for (t in 0 until count) {
+            var len = 0
+            for (u in max(0, t - half)..min(count - 1, t + half)) tmp[len++] = mag[u * bins + b]
+            harm[t * bins + b] = median(len)
+        }
+        // La máscara de golpes, en el sitio de la magnitud (ya no hace falta).
+        val row = FloatArray(bins)
+        for (t in 0 until count) {
+            System.arraycopy(mag, t * bins, row, 0, bins)
+            for (b in 0 until bins) {
+                var len = 0
+                for (v in max(0, b - half)..min(bins - 1, b + half)) tmp[len++] = row[v]
+                val p = median(len)
+                val k = t * bins + b
+                val p2 = p * p; val h2 = harm[k] * harm[k]
+                mag[k] = if (p2 + h2 > 1e-20f) p2 / (p2 + h2) else 0f
+            }
+        }
+        // Solapamiento-suma con la misma ventana, normalizado por su suma.
+        val out = FloatArray(stereo.size)
+        val norm = FloatArray(frames)
+        for (t in 0 until count) {
+            for (ch in 0..1) {
+                val re = if (ch == 0) reL else reR
+                val im = if (ch == 0) imL else imR
+                for (b in 0 until bins) {
+                    val k = t * bins + b
+                    bufRe[b] = (re[k] * mag[k]).toDouble(); bufIm[b] = (im[k] * mag[k]).toDouble()
+                    if (b in 1 until n / 2) { bufRe[n - b] = bufRe[b]; bufIm[n - b] = -bufIm[b] }
+                }
+                fft.transform(bufRe, bufIm, inverse = true)
+                for (i in 0 until n) {
+                    val k = t * hop + i - pad
+                    if (k in 0 until frames) {
+                        out[k * 2 + ch] += (bufRe[i] * win[i]).toFloat()
+                        if (ch == 0) norm[k] += (win[i] * win[i]).toFloat()
+                    }
+                }
+            }
+        }
+        for (i in out.indices) out[i] /= max(norm[i / 2], 1e-6f)
+        return out
     }
 
     /** Extrae un segmento estéreo desde [stereo] en `[startSample .. startSample + lengthSamples]` con fade corto opcional de borde. */
@@ -1211,35 +1850,85 @@ object DjDsp {
         return out
     }
 
-    /** Remuestrea estéreo interleaved mediante interpolación lineal con filtro pasa-bajos anti-aliasing simple si reduce SR. */
-    fun resampleStereo(stereo: FloatArray, fromSr: Int, toSr: Int): FloatArray {
-        if (fromSr <= 0 || toSr <= 0 || fromSr == toSr || stereo.isEmpty()) return stereo
-        val inFrames = stereo.size / 2
-        val outFrames = ((inFrames.toDouble() * toSr) / fromSr).roundToInt().coerceAtLeast(1)
-        var src = stereo
-        if (toSr < fromSr) {
-            val cutoff = toSr * 0.44
-            val lpL = Biquad.lowpass(cutoff, fromSr)
-            val lpR = Biquad.lowpass(cutoff, fromSr)
-            src = FloatArray(stereo.size)
-            for (i in 0 until inFrames) {
-                src[i * 2] = lpL.processSample(stereo[i * 2].toDouble()).toFloat()
-                src[i * 2 + 1] = lpR.processSample(stereo[i * 2 + 1].toDouble()).toFloat()
+    private const val RESAMPLE_HALF_TAPS = 16
+    private const val RESAMPLE_TAPS = RESAMPLE_HALF_TAPS * 2
+    private const val RESAMPLE_PHASES = 512
+    private val resampleKernelCache = ConcurrentHashMap<Long, FloatArray>()
+
+    private fun resampleKernels(fromSr: Int, toSr: Int): FloatArray {
+        val key = (fromSr.toLong() shl 32) or (toSr.toLong() and 0xFFFF_FFFFL)
+        resampleKernelCache[key]?.let { return it }
+        val cutoff = min(1.0, toSr.toDouble() / fromSr.toDouble()) * 0.96
+        val table = FloatArray((RESAMPLE_PHASES + 1) * RESAMPLE_TAPS)
+        val tmp = DoubleArray(RESAMPLE_TAPS)
+        for (p in 0..RESAMPLE_PHASES) {
+            val frac = p.toDouble() / RESAMPLE_PHASES
+            var sum = 0.0
+            for (t in 0 until RESAMPLE_TAPS) {
+                val k = t - (RESAMPLE_HALF_TAPS - 1)
+                val d = k - frac
+                val u = (d + RESAMPLE_HALF_TAPS) / (2.0 * RESAMPLE_HALF_TAPS)
+                val w = if (u <= 0.0 || u >= 1.0) 0.0 else {
+                    0.42 - 0.5 * cos(2.0 * PI * u) + 0.08 * cos(4.0 * PI * u)
+                }
+                val arg = cutoff * d
+                val sinc = if (abs(arg) < 1e-12) 1.0 else sin(PI * arg) / (PI * arg)
+                val v = sinc * w
+                tmp[t] = v
+                sum += v
             }
+            val invSum = if (abs(sum) > 1e-12) 1.0 / sum else 1.0
+            val off = p * RESAMPLE_TAPS
+            for (t in 0 until RESAMPLE_TAPS) table[off + t] = (tmp[t] * invSum).toFloat()
         }
+        if (resampleKernelCache.size < 16) resampleKernelCache[key] = table
+        return table
+    }
+
+    /** Remuestrea estéreo interleaved con filtro sinc enventanado Blackman polifase de fase cero (32 taps). */
+    fun resampleStereo(stereo: FloatArray, fromSr: Int, toSr: Int): FloatArray {
+        val inFrames = stereo.size / 2
+        if (fromSr <= 0 || toSr <= 0 || fromSr == toSr || inFrames == 0) return stereo
+        val outFrames = ((inFrames.toDouble() * toSr) / fromSr).roundToInt().coerceAtLeast(1)
         val out = FloatArray(outFrames * 2)
-        val step = (inFrames - 1).toDouble() / max(1, outFrames - 1)
+        if (inFrames == 1) {
+            val l = stereo[0]
+            val r = stereo[1]
+            for (i in 0 until outFrames) {
+                out[i * 2] = l
+                out[i * 2 + 1] = r
+            }
+            return out
+        }
+        val kernels = resampleKernels(fromSr, toSr)
+        val ratio = fromSr.toDouble() / toSr.toDouble()
         for (i in 0 until outFrames) {
-            val pos = i * step
-            val idx0 = pos.toInt().coerceIn(0, inFrames - 1)
-            val idx1 = min(inFrames - 1, idx0 + 1)
-            val frac = (pos - idx0).toFloat()
-            val l0 = src[idx0 * 2]
-            val l1 = src[idx1 * 2]
-            val r0 = src[idx0 * 2 + 1]
-            val r1 = src[idx1 * 2 + 1]
-            out[i * 2] = l0 + (l1 - l0) * frac
-            out[i * 2 + 1] = r0 + (r1 - r0) * frac
+            val pos = i * ratio
+            val idx = pos.toInt().coerceIn(0, inFrames - 1)
+            val frac = (pos - idx).coerceIn(0.0, 1.0)
+            val phase = (frac * RESAMPLE_PHASES + 0.5).toInt().coerceIn(0, RESAMPLE_PHASES)
+            val kOff = phase * RESAMPLE_TAPS
+            val base = idx - (RESAMPLE_HALF_TAPS - 1)
+            var accL = 0f
+            var accR = 0f
+            if (base >= 0 && base + RESAMPLE_TAPS <= inFrames) {
+                var s = base * 2
+                for (t in 0 until RESAMPLE_TAPS) {
+                    val c = kernels[kOff + t]
+                    accL += stereo[s] * c
+                    accR += stereo[s + 1] * c
+                    s += 2
+                }
+            } else {
+                for (t in 0 until RESAMPLE_TAPS) {
+                    val j = (base + t).coerceIn(0, inFrames - 1) * 2
+                    val c = kernels[kOff + t]
+                    accL += stereo[j] * c
+                    accR += stereo[j + 1] * c
+                }
+            }
+            out[i * 2] = accL
+            out[i * 2 + 1] = accR
         }
         return out
     }
@@ -1310,12 +1999,7 @@ object DjDsp {
         val sMax = min(maxS, refMono12k.size - (j0 + winN))
         if (sMax < sMin) return null
 
-        val corrs = DoubleArray(sMax - sMin + 1)
-        var bestIdx = -1
-        var bestCorr = -1.0
-
-        for (s in sMin..sMax) {
-            val idx = s - sMin
+        fun evalFull(s: Int): Double {
             var num = 0.0
             var refEnergy = 0.0
             val baseRef = j0 + s
@@ -1325,21 +2009,90 @@ object DjDsp {
                 num += a * b
                 refEnergy += b * b
             }
-            val c = if (refEnergy > 1e-9) num / sqrt(liveEnergy * refEnergy) else 0.0
-            corrs[idx] = c
-            if (c > bestCorr) {
-                bestCorr = c
-                bestIdx = idx
+            return if (refEnergy > 1e-9) num / sqrt(liveEnergy * refEnergy) else 0.0
+        }
+
+        // Búsqueda coarse-to-fine (~20× menos MACs que fuerza bruta): barrido grueso (paso 6 en desfase y 4 en muestra)
+        // conservando los 4 mejores picos separados, y refinamiento exacto muestra a muestra (±10) con parábola final.
+        val totalShifts = sMax - sMin + 1
+        var bestS = sMin
+        var bestCorr = -1.0
+
+        if (totalShifts <= 48) {
+            for (s in sMin..sMax) {
+                val c = evalFull(s)
+                if (c > bestCorr) {
+                    bestCorr = c
+                    bestS = s
+                }
+            }
+        } else {
+            val coarseShiftStep = 6
+            val coarseSampleStep = 4
+            var liveEnergyCoarse = 0.0
+            var k = 0
+            while (k < winN) {
+                val v = liveMono12k[i0 + k].toDouble()
+                liveEnergyCoarse += v * v
+                k += coarseSampleStep
+            }
+            val topS = IntArray(4) { sMin }
+            val topC = DoubleArray(4) { -2.0 }
+            var s = sMin
+            while (s <= sMax) {
+                var num = 0.0
+                var refEnergy = 0.0
+                val baseRef = j0 + s
+                var m = 0
+                while (m < winN) {
+                    val a = liveMono12k[i0 + m].toDouble()
+                    val b = refMono12k[baseRef + m].toDouble()
+                    num += a * b
+                    refEnergy += b * b
+                    m += coarseSampleStep
+                }
+                val c = if (refEnergy > 1e-9 && liveEnergyCoarse > 1e-9) num / sqrt(liveEnergyCoarse * refEnergy) else 0.0
+                // Inserta en los 4 mejores picos separados al menos 24 muestras (evita quedar atrapado en un lóbulo).
+                var replacedNearby = false
+                for (p in topS.indices) {
+                    if (topC[p] > -1.5 && abs(topS[p] - s) < 24) {
+                        if (c > topC[p]) {
+                            topS[p] = s; topC[p] = c
+                        }
+                        replacedNearby = true
+                        break
+                    }
+                }
+                if (!replacedNearby) {
+                    var worstIdx = 0
+                    for (p in 1 until topC.size) if (topC[p] < topC[worstIdx]) worstIdx = p
+                    if (c > topC[worstIdx]) {
+                        topS[worstIdx] = s; topC[worstIdx] = c
+                    }
+                }
+                s += coarseShiftStep
+            }
+            for (p in topS.indices) {
+                if (topC[p] <= -1.5) continue
+                val lo = max(sMin, topS[p] - 10)
+                val hi = min(sMax, topS[p] + 10)
+                for (candS in lo..hi) {
+                    val c = evalFull(candS)
+                    if (c > bestCorr) {
+                        bestCorr = c
+                        bestS = candS
+                    }
+                }
             }
         }
-        if (bestIdx < 0) return null
+        if (bestCorr < -0.999) return null
 
         // Refinamiento parabólico sub-muestra sobre los 3 puntos alrededor del pico.
-        var peakS = (sMin + bestIdx).toDouble()
-        if (bestIdx in 1 until corrs.lastIndex) {
-            val y0 = corrs[bestIdx - 1]
-            val y1 = corrs[bestIdx]
-            val y2 = corrs[bestIdx + 1]
+        var peakS = bestS.toDouble()
+        if (bestS in (sMin + 1) until sMax) {
+            val y0 = evalFull(bestS - 1)
+            val y1 = bestCorr
+            val y2 = evalFull(bestS + 1)
             val denom = 2.0 * (y0 - 2.0 * y1 + y2)
             if (abs(denom) > 1e-12) {
                 val delta = ((y0 - y2) / denom).coerceIn(-0.5, 0.5)
@@ -1347,5 +2100,176 @@ object DjDsp {
             }
         }
         return (peakS * 1000.0 / sr) to bestCorr
+    }
+
+    /**
+     * Abre un hueco limpio en el canal central (Mid, 1450 Hz) según [depthDb] (0..-7.5 dB por frame) para apartar
+     * la voz principal de una pista sin tocar su amplitud estéreo (Side) ni apagar sus graves.
+     */
+    fun vocalCarveStereo(
+        stereo: FloatArray,
+        sampleRate: Int,
+        depthDb: FloatArray,
+    ): FloatArray {
+        val frames = min(stereo.size / 2, depthDb.size)
+        if (frames == 0) return stereo.copyOf()
+        val cutFilter = Biquad.peaking(1_450.0, sampleRate, gainDb = -7.5, q = 0.85)
+        val out = stereo.copyOf()
+        for (f in 0 until frames) {
+            val l = stereo[f * 2].toDouble()
+            val r = stereo[f * 2 + 1].toDouble()
+            val mid = 0.5 * (l + r)
+            val side = 0.5 * (l - r)
+            val carved = cutFilter.processSample(mid)
+            val mix = ((-depthDb[f]).coerceIn(0f, 7.5f) / 7.5f).toDouble()
+            val mOut = mid + (carved - mid) * mix
+            out[f * 2] = (mOut + side).toFloat()
+            out[f * 2 + 1] = (mOut - side).toFloat()
+        }
+        return out
+    }
+
+    /**
+     * Frenazo de vinilo: desacelera el bloque de lectura desde 1.0× hasta casi 0 con interpolación cúbica
+     * de 4 puntos y fundido limpio en los últimos 35 ms.
+     */
+    fun vinylBrakeStereo(
+        stereo: FloatArray,
+        sampleRate: Int,
+        brakeFrames: Int,
+        curvePower: Double = 2.2,
+    ): FloatArray {
+        val srcFrames = stereo.size / 2
+        val outFrames = brakeFrames.coerceIn(max(1, sampleRate / 10), max(srcFrames, sampleRate / 10))
+        if (srcFrames < 4) return FloatArray(outFrames * 2)
+        val out = FloatArray(outFrames * 2)
+        val fadeTailFrames = min(outFrames / 3, (0.035 * sampleRate).roundToInt().coerceAtLeast(16))
+        val last = srcFrames - 1
+        fun hermite(y0: Float, y1: Float, y2: Float, y3: Float, t: Float): Float {
+            val c0 = y1
+            val c1 = 0.5f * (y2 - y0)
+            val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+            val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+            return ((c3 * t + c2) * t + c1) * t + c0
+        }
+        var readPos = 0.0
+        for (f in 0 until outFrames) {
+            val p = f.toDouble() / max(1, outFrames - 1)
+            val speed = (1.0 - p).let { Math.pow(it.coerceAtLeast(0.0), curvePower) }.coerceAtLeast(0.015)
+            val i1 = readPos.toInt().coerceIn(0, last)
+            val i0 = max(0, i1 - 1)
+            val i2 = min(last, i1 + 1)
+            val i3 = min(last, i1 + 2)
+            val frac = (readPos - i1).coerceIn(0.0, 1.0).toFloat()
+            var l = hermite(stereo[i0 * 2], stereo[i1 * 2], stereo[i2 * 2], stereo[i3 * 2], frac)
+            var r = hermite(stereo[i0 * 2 + 1], stereo[i1 * 2 + 1], stereo[i2 * 2 + 1], stereo[i3 * 2 + 1], frac)
+            val rem = outFrames - 1 - f
+            if (rem < fadeTailFrames) {
+                val tailGain = sin((rem.toDouble() / fadeTailFrames) * (PI * 0.5)).toFloat()
+                l *= tailGain
+                r *= tailGain
+            }
+            out[f * 2] = l
+            out[f * 2 + 1] = r
+            readPos += speed
+            if (readPos >= srcFrames - 2) readPos = (srcFrames - 2).toDouble()
+        }
+        return out
+    }
+
+    /**
+     * Compresor de bus transparente estéreo-linkado para domar picos de suma cuando dos pistas suenan superpuestas.
+     * Vuelve suavemente a ganancia unitaria en ambos extremos (`edgeFadeMs`) para no producir nunca un escalón de
+     * volumen al terminar el solape ni bombeo audible.
+     */
+    fun glueCompressStereo(
+        stereo: FloatArray,
+        sampleRate: Int,
+        thresholdDb: Double = -2.5,
+        ratio: Double = 1.6,
+        attackMs: Double = 15.0,
+        releaseMs: Double = 160.0,
+        edgeFadeMs: Double = 320.0,
+    ): FloatArray {
+        val frames = stereo.size / 2
+        if (frames == 0) return stereo.copyOf()
+        val threshold = dbToLinF(thresholdDb).toDouble()
+        val attCoeff = exp(-1.0 / (attackMs * 0.001 * sampleRate))
+        val relCoeff = exp(-1.0 / (releaseMs * 0.001 * sampleRate))
+        val edgeFrames = ((edgeFadeMs * 0.001 * sampleRate).roundToInt()).coerceIn(0, frames / 3)
+        val out = FloatArray(frames * 2)
+        var env = 0.0
+        for (f in 0 until frames) {
+            val l = stereo[f * 2].toDouble()
+            val r = stereo[f * 2 + 1].toDouble()
+            val peak = max(abs(l), abs(r))
+            val coeff = if (peak > env) attCoeff else relCoeff
+            env = coeff * env + (1.0 - coeff) * peak
+            val rawGain = if (env > threshold && env > 1e-6) {
+                val target = threshold + (env - threshold) / ratio
+                (target / env).coerceIn(0.55, 1.0)
+            } else 1.0
+            val edgeMix = if (edgeFrames <= 0) 1.0 else {
+                val inMix = if (f < edgeFrames) f.toDouble() / edgeFrames else 1.0
+                val rem = frames - 1 - f
+                val outMix = if (rem < edgeFrames) rem.toDouble() / edgeFrames else 1.0
+                min(inMix, outMix)
+            }
+            val gain = 1.0 - (1.0 - rawGain) * edgeMix
+            out[f * 2] = (l * gain).toFloat()
+            out[f * 2 + 1] = (r * gain).toFloat()
+        }
+        return out
+    }
+
+    /**
+     * Eco atmosférico con pasa-altos progresivo + retardo ping-pong y cola de reverberación durante [extraFrames]
+     * más allá de la señal seca (pensado para `WashOutFade` y colas limpias sin corte abrupto).
+     */
+    fun echoTailStereo(
+        stereo: FloatArray,
+        sampleRate: Int,
+        delayMs: Double,
+        extraFrames: Int,
+        feedback: Float = 0.50f,
+        wetStart: Float = 0.25f,
+        wetEnd: Float = 0.78f,
+        hpfEndHz: Float = 2_400f,
+    ): FloatArray {
+        val dryFrames = stereo.size / 2
+        if (dryFrames == 0) return FloatArray(max(0, extraFrames) * 2)
+        val totalFrames = dryFrames + max(0, extraFrames)
+        val padded = FloatArray(totalFrames * 2)
+        System.arraycopy(stereo, 0, padded, 0, stereo.size)
+        val cutoffs = FloatArray(totalFrames) { f ->
+            val p = (f.toFloat() / max(1, totalFrames - 1)).coerceIn(0f, 1f)
+            (55f + (hpfEndHz - 55f) * p * p)
+        }
+        val filtered = svfSweepStereo(padded, sampleRate, cutoffs, highpass = true, resonance = 0.76f, steep24Db = false)
+        val wetCurve = FloatArray(totalFrames) { f ->
+            val p = (f.toFloat() / max(1, totalFrames - 1)).coerceIn(0f, 1f)
+            wetStart + (wetEnd - wetStart) * p
+        }
+        val fbEnv = FloatArray(totalFrames) { feedback }
+        val sendDelay = FloatArray(totalFrames) { f -> if (f < dryFrames) 1f else 0f }
+        val delayed = pingPongDelayStereo(filtered, sampleRate, delayMs.coerceIn(120.0, 900.0), fbEnv, sendDelay, wetCurve)
+        val sendVerb = FloatArray(totalFrames) { f -> if (f < dryFrames) 0.75f else 0.35f }
+        val wetVerb = FloatArray(totalFrames) { 0.42f }
+        val verbInput = FloatArray(totalFrames * 2) { i -> filtered[i] * 0.65f + delayed[i] * 0.65f }
+        val reverb = stereoReverb(verbInput, sampleRate, sendVerb, wetVerb, roomSize = 0.62f, damping = 0.42f)
+        // Mezcla progresiva hacia cola etérea al final sin pasar nunca de 0 dB.
+        val out = FloatArray(totalFrames * 2)
+        for (f in 0 until totalFrames) {
+            val p = (f.toFloat() / max(1, totalFrames - 1)).coerceIn(0f, 1f)
+            val dryFade = if (f < dryFrames) {
+                val dp = f.toFloat() / max(1, dryFrames)
+                cos(dp * PI * 0.5).toFloat()
+            } else 0f
+            val wetAmt = 0.45f + 0.55f * p
+            val idx = f * 2
+            out[idx] = filtered[idx] * dryFade + (delayed[idx] + reverb[idx]) * wetAmt
+            out[idx + 1] = filtered[idx + 1] * dryFade + (delayed[idx + 1] + reverb[idx + 1]) * wetAmt
+        }
+        return out
     }
 }

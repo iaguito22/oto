@@ -5,6 +5,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import okio.Path.Companion.toOkioPath
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,7 @@ import io.github.iaguito22.oto.account.Account
 import io.github.iaguito22.oto.account.Cloud
 import io.github.iaguito22.oto.dj.Plays
 import io.github.iaguito22.oto.dj.YouTubeCatalog
+import io.github.iaguito22.oto.dj.stems.StemModelManager
 import io.github.iaguito22.oto.importer.Importer
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.Downloads
@@ -53,6 +55,11 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
     /** El género de tus canciones (de iTunes, guardado): los géneros del DJ. Lo comparten el servicio y la interfaz. */
     val genres by lazy { io.github.iaguito22.oto.dj.GenreStore(File(filesDir, "dj-genres.json")) }
     val lyrics by lazy { LyricsStore(File(cacheDir, "lyrics")) }
+    val stemModelManager by lazy {
+        StemModelManager(File(filesDir, "stems"), deferDiskProbe = true).also { mgr ->
+            scope.launch(Dispatchers.IO) { mgr.refreshState() }
+        }
+    }
     private val poToken by lazy {
         val gen = io.github.iaguito22.oto.playback.potoken.PoTokenGenerator(this)
         InnerTubeXPlayer.PoTokenCallback { videoId, sessionId ->
@@ -81,6 +88,8 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         TraceHooks.begin = { android.os.Trace.beginSection(it) }
         TraceHooks.end = { android.os.Trace.endSection() }
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
+        // Rejilla de pulsos de la IA para el análisis del DJ (modelo empaquetado; se carga al analizar).
+        io.github.iaguito22.oto.playback.AndroidOnnxBeatModel.install()
         // Red nueva: las carátulas que no llegaron se vuelven a pedir ya (ver [ArtworkRetry]).
         runCatching {
             getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
@@ -110,8 +119,16 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         scope.launch(Dispatchers.IO) { Storage.trimDj(File(cacheDir, "dj")) }
     }
 
-    // Las carátulas, con su tope (ver [Storage]): por defecto Coil se queda un 2 % del disco.
+    // Las carátulas, con tope de RAM (12 % del heap) y disco (ver [Storage]).
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
+        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.12).build() }
         .diskCache { DiskCache.Builder().directory(File(cacheDir, "coil3_disk_cache").toOkioPath()).maxSizeBytes(Storage.IMAGES_BYTES).build() }
         .build()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        }
+    }
 }

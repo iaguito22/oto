@@ -33,7 +33,6 @@ internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayer
     val songActions=rememberSongActions(player,prefs,onSave,onArtist,here=page.item.id)
     val scope=rememberCoroutineScope()
     val shuffle=rememberListShuffle(player,page.item.id)
-    val downloaded by prefs.downloadSongs.collectAsState(initial=emptyList())
     fun play(index:Int?) { if(songs!=null && songs.isNotEmpty()) {
         player.playAll(songs,index,page.item)
         val artist=page.item as? ArtistItem ?: return
@@ -89,11 +88,11 @@ internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayer
                 page.shelves.forEachIndexed { index,shelf -> item(key="shelf:$index") {
                     Column(Modifier.fillMaxWidth().padding(start=if(immersive)24.dp else 0.dp,end=if(immersive)24.dp else 0.dp,top=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text(shelf.title,style=OtoType.section)
-                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                            shelf.items.forEach { item ->
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                            items(shelf.items, key = { it.id }) { item ->
                                 Column(Modifier.width(144.dp).clickable {if(item is SongItem)player.play(item) else onOpen(item)},verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                     LibraryArt(item.thumbnail,Modifier.fillMaxWidth().aspectRatio(1f));Text(item.title,style=OtoType.rowTitle,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                    val subtitle=when(item){is SongItem->item.artists.joinToString{it.name};is AlbumItem->item.artists?.joinToString{it.name}.orEmpty();is ArtistItem->"Artista";is PlaylistItem->"Lista";else->""}
+                                    val subtitle=remember(item) { when(item){is SongItem->item.artists.joinToString{it.name};is AlbumItem->item.artists?.joinToString{it.name}.orEmpty();is ArtistItem->"Artista";is PlaylistItem->"Lista";else->""} }
                                     if(subtitle.isNotBlank())Text(subtitle,style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1,overflow=TextOverflow.Ellipsis)
                                 }
                             }

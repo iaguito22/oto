@@ -1,0 +1,57 @@
+package io.github.iaguito22.oto.dj.stems
+
+import kotlinx.coroutines.flow.StateFlow
+
+/** Stems estéreo separados a [sampleRate] Hz: voz aislada + base instrumental. */
+data class SeparatedStems(
+    val vocals: FloatArray,
+    val instrumental: FloatArray,
+    val sampleRate: Int,
+) {
+    val frames: Int get() = minOf(vocals.size, instrumental.size) / 2
+}
+
+/** Estado del modelo local ONNX de separación vocal. */
+sealed interface StemModelState {
+    data object NotInstalled : StemModelState
+    data class Downloading(
+        val progress: Float,
+        val bytesRead: Long,
+        val totalBytes: Long,
+    ) : StemModelState
+    data class Ready(val sizeBytes: Long) : StemModelState
+    data class Error(val message: String) : StemModelState
+}
+
+/** Ejecutor abstracto del grafo ONNX para desacoplar `:core` de `onnxruntime` nativo. */
+interface OnnxTensorRunner {
+    val inputShape: LongArray
+    fun run(inputNchw: FloatArray, shape: LongArray): FloatArray
+    /** Señaliza terminación cooperativa a una inferencia ONNX en curso (p. ej. `RunOptions.setTerminate(true)`). */
+    fun cancelActive() {}
+    fun close()
+}
+
+/** Separador de voz e instrumental para ventanas concretas de transición. */
+interface StemSeparator {
+    val isAvailable: Boolean
+    val modelState: StateFlow<StemModelState>
+
+    suspend fun separate(
+        stereoPcm: FloatArray,
+        sampleRate: Int,
+        cacheKey: String? = null,
+        timeoutMs: Long = 12_000L,
+    ): SeparatedStems?
+
+    /**
+     * Milisegundos medidos por trozo de inferencia (media móvil de las últimas separaciones), o `null` si aún no ha
+     * separado nada en este proceso. Sirve para decidir si los stems llegan a tiempo ([StemTiming]).
+     */
+    val msPerChunk: Long? get() = null
+
+    /** Libera la sesión nativa y la caché sin inutilizar el separador para descargas posteriores en la misma sesión. */
+    fun unload() {}
+
+    fun close()
+}

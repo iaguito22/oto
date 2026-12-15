@@ -98,7 +98,8 @@ internal fun SaveSongsDialog(name: String, tracks: List<Heard>, artwork: String?
                     SaveDestination("Me gusta", null, saved, palette, true) { if (!saved) scope.launch { tracks.forEach { prefs.setLiked(it, true) } } }
                 }
                 items(lists, key = { it.id }) { list ->
-                    val saved = tracks.all { h -> list.songs.any { it.id == h.id } }
+                    val listIds = remember(list.songs) { list.songs.mapTo(HashSet()) { it.id } }
+                    val saved = remember(tracks, listIds) { tracks.all { it.id in listIds } }
                     SaveDestination(list.name, list.songs.firstOrNull()?.artwork, saved, palette, false) { if (!saved) scope.launch { prefs.addAllToPlaylist(list.id, tracks) } }
                 }
             }

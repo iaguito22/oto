@@ -54,6 +54,7 @@ private val CROSSFADE = intPreferencesKey("crossfade")
 private val SMART_MIX = booleanPreferencesKey("smart_mix")
 private val SMART_MIX_MODE = stringPreferencesKey("smart_mix_mode")
 private val SMART_MIX_SECONDS = intPreferencesKey("smart_mix_seconds")
+private val STEM_MIX_MODE = stringPreferencesKey("stem_mix_mode")
 private val DJ_MOOD = stringPreferencesKey("dj_mood")
 private val DJ_MODE = stringPreferencesKey("dj_mode")
 private val DJ_GENRE = stringPreferencesKey("dj_genre")
@@ -74,9 +75,17 @@ const val DEFAULT_CROSSFADE = 3
 /** Mezcla inteligente activada por defecto (curva equal-power y transición de EQ cuando hay fundido). */
 const val DEFAULT_SMART_MIX = true
 enum class SmartMixMode(val label: String) {
-    Off("No"), FastDj("Solo DJ rápido"), Always("Siempre");
+    Off("No"), FastDj("Solo DJ ADHD"), Always("Siempre");
 
     fun enabled(isFastDj: Boolean) = this == Always || (this == FastDj && isFastDj)
+    fun enabled(djMode: DjMode?) = this == Always || (this == FastDj && (djMode == DjMode.Adhd || djMode == DjMode.Club))
+}
+
+/** Uso de IA local (MDX-Net ONNX) para separar voz e instrumental en transiciones y mashups. */
+enum class StemMixMode(val label: String) {
+    Off("No"), DjOnly("Solo DJ"), Always("Siempre");
+
+    fun allows(isDj: Boolean) = this == Always || (this == DjOnly && isDj)
 }
 /** Lo que dura la mezcla inteligente si no se toca, y entre qué valores se elige (deslizador de Ajustes). */
 const val DEFAULT_SMART_MIX_SECONDS = 10
@@ -134,14 +143,14 @@ class Prefs(
     // servicio que los miraba decodificaba por su cuenta los megas de JSON de tus listas (cuatro veces al abrir la app).
     private val shared = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val tutorialDone: Flow<Boolean> = store.data.map { it[TUTORIAL_DONE] ?: false }
+    val tutorialDone: Flow<Boolean> = store.data.map { it[TUTORIAL_DONE] ?: false }.distinctUntilChanged()
 
     suspend fun setTutorialDone(done: Boolean) {
         store.edit { it[TUTORIAL_DONE] = done }
     }
 
     /** A la derecha de la barra: lo que falta (-1:23) o lo que dura (3:45). */
-    val showRemaining: Flow<Boolean> = store.data.map { it[REMAINING] ?: false }
+    val showRemaining: Flow<Boolean> = store.data.map { it[REMAINING] ?: false }.distinctUntilChanged()
 
     suspend fun setShowRemaining(on: Boolean) {
         store.edit { it[REMAINING] = on }
@@ -211,6 +220,15 @@ class Prefs(
 
     suspend fun setSmartMix(on: Boolean) {
         setSmartMixMode(if (on) SmartMixMode.Always else SmartMixMode.Off)
+    }
+
+    /** Modo de separación vocal con IA local (MDX-Net ONNX). */
+    val stemMixMode: Flow<StemMixMode> = store.data.map { preferences ->
+        StemMixMode.entries.firstOrNull { it.name == preferences[STEM_MIX_MODE] } ?: StemMixMode.DjOnly
+    }.distinctUntilChanged()
+
+    suspend fun setStemMixMode(mode: StemMixMode) {
+        store.edit { it[STEM_MIX_MODE] = mode.name }
     }
 
     /** Lo que dura la mezcla inteligente, en segundos ([SMART_MIX_RANGE]). */
@@ -284,7 +302,8 @@ class Prefs(
     }
 
     /** El último estado de aleatorio y bucle de cada lista que ya se ha usado. */
-    val playlistModes: Flow<Map<String, PlaylistMode>> = store.data.map { decodeModes(it[PLAYLIST_MODES]) }.distinctUntilChanged()
+    val playlistModes: Flow<Map<String, PlaylistMode>> = store.data.map { it[PLAYLIST_MODES] }.distinctUntilChanged()
+        .map(::decodeModes).flowOn(Dispatchers.Default).shareIn(shared, SharingStarted.WhileSubscribed(5_000), 1)
 
     suspend fun setPlaylistMode(id: String, mode: PlaylistMode) {
         store.edit { p -> p[PLAYLIST_MODES] = encodeModes(decodeModes(p[PLAYLIST_MODES]) + (id to mode)) }
@@ -330,18 +349,27 @@ class Prefs(
         store.edit { p -> p[DOWNLOAD_LISTS] = p[DOWNLOAD_LISTS].orEmpty().let { if (on) it + id else it - id } }
     }
 
+    private val downloadSongsLocal = kotlinx.coroutines.flow.MutableSharedFlow<List<Heard>>(extraBufferCapacity = 8)
+
     /** Las canciones descargadas una a una, la última primero. */
-    val downloadSongs: Flow<List<Heard>> = store.data.map { it[DOWNLOAD_SONGS] }.distinctUntilChanged().map(::decode)
+    val downloadSongs: Flow<List<Heard>> = kotlinx.coroutines.flow.merge(
+        store.data.map { it[DOWNLOAD_SONGS] }.distinctUntilChanged().map(::decode),
+        downloadSongsLocal,
+    ).distinctUntilChanged().flowOn(Dispatchers.Default).shareIn(shared, kotlinx.coroutines.flow.SharingStarted.Eagerly, 1)
 
     suspend fun setDownloadSong(h: Heard, on: Boolean) {
+        var updated: List<Heard> = emptyList()
         store.edit { p ->
             val rest = decode(p[DOWNLOAD_SONGS]).filter { it.id != h.id }
-            p[DOWNLOAD_SONGS] = encode(if (on) listOf(h) + rest else rest)
+            updated = if (on) listOf(h) + rest else rest
+            p[DOWNLOAD_SONGS] = encode(updated)
         }
+        downloadSongsLocal.emit(updated)
     }
 
     suspend fun clearDownloads() {
         store.edit { it.remove(DOWNLOAD_LISTS); it.remove(DOWNLOAD_SONGS) }
+        downloadSongsLocal.emit(emptyList())
     }
 
     /**
@@ -528,10 +556,10 @@ class Prefs(
     val folders: Flow<Set<String>> = store.data.map { it[FOLDERS].orEmpty() }.distinctUntilChanged()
 
     /** Dónde van el DJ y Me gusta en la fila de arriba de Tus listas (por su clave); si no se han movido, delante. */
-    val spots: Flow<Map<String, Int>> = store.data.map { p ->
-        p[SPOTS]?.split(',')?.mapNotNull { e -> e.split(':').takeIf { it.size == 2 }?.let { (k, v) -> v.toIntOrNull()?.let { k to it } } }?.toMap()
+    val spots: Flow<Map<String, Int>> = store.data.map { it[SPOTS] }.distinctUntilChanged().map { raw ->
+        raw?.split(',')?.mapNotNull { e -> e.split(':').takeIf { it.size == 2 }?.let { (k, v) -> v.toIntOrNull()?.let { k to it } } }?.toMap()
             ?: mapOf("dj" to 0, LIKED_ID to 1)
-    }.distinctUntilChanged()
+    }
 
     suspend fun setSpots(spots: Map<String, Int>) {
         store.edit { it[SPOTS] = spots.entries.joinToString(",") { (k, v) -> "$k:$v" } }
@@ -624,14 +652,53 @@ class Prefs(
         }
     }
 
+    @Volatile private var listsRawCache: Pair<String?, List<LocalPlaylist>>? = null
+    @Volatile private var likedRawCache: Pair<String?, List<Heard>>? = null
+    @Volatile private var listsDigestCache: Pair<String?, String?>? = null
+    @Volatile private var likedDigestCache: Pair<String?, String?>? = null
+    @Volatile private var likeChangesDigestCache: Pair<String?, String?>? = null
+
+    private fun sha256Cached(raw: String?, cached: Pair<String?, String?>?, storeCache: (Pair<String?, String?>) -> Unit): String? {
+        if (raw == null) return null
+        if (cached != null && cached.first === raw) return cached.second
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(bytes.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        val d = String(hex)
+        storeCache(raw to d)
+        return d
+    }
+
     suspend fun linkedLibraryVersion(): List<Any?> {
         val p = store.data.first()
-        return listOf(lists.data.first()[PLAYLISTS], p[LIKED], p[LIKE_CHANGES], p[FOLDERS], p[PINNED], p[SORT_FLIPPED])
+        val rawLists = lists.data.first()[PLAYLISTS]
+        val rawLiked = p[LIKED]
+        val rawLikeChanges = p[LIKE_CHANGES]
+        return listOf(
+            sha256Cached(rawLists, listsDigestCache) { listsDigestCache = it },
+            sha256Cached(rawLiked, likedDigestCache) { likedDigestCache = it },
+            sha256Cached(rawLikeChanges, likeChangesDigestCache) { likeChangesDigestCache = it },
+            p[FOLDERS],
+            p[PINNED],
+            p[SORT_FLIPPED],
+        )
     }
 
     suspend fun linkedLibrarySnapshot(): io.github.iaguito22.oto.remote.LinkedLibraryState {
         val p = store.data.first()
-        return io.github.iaguito22.oto.remote.LinkedLibraryState(decodeLists(lists.data.first()[PLAYLISTS]), decode(p[LIKED]), p[FOLDERS].orEmpty(), p[PINNED].orEmpty(), p[SORT_FLIPPED].orEmpty(), decodeLikeChanges(p[LIKE_CHANGES]))
+        val rawLists = lists.data.first()[PLAYLISTS]
+        val rawLiked = p[LIKED]
+        val decodedLists = listsRawCache?.takeIf { it.first === rawLists }?.second
+            ?: decodeLists(rawLists).also { listsRawCache = rawLists to it }
+        val decodedLiked = likedRawCache?.takeIf { it.first === rawLiked }?.second
+            ?: decode(rawLiked).also { likedRawCache = rawLiked to it }
+        return io.github.iaguito22.oto.remote.LinkedLibraryState(decodedLists, decodedLiked, p[FOLDERS].orEmpty(), p[PINNED].orEmpty(), p[SORT_FLIPPED].orEmpty(), decodeLikeChanges(p[LIKE_CHANGES]))
     }
 
     /** Comparar dentro de cada transacción conserva cambios locales hechos durante la recepción. */

@@ -25,6 +25,35 @@ object DjLyricMatcher {
     )
 
     private val NON_ALNUM = Regex("[^\\p{L}\\p{Nd}]")
+    private val COMBINING_MARKS = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+    private class IdentityKey(val ref: Lyrics.Synced) {
+        override fun equals(other: Any?): Boolean = other is IdentityKey && other.ref === ref
+        override fun hashCode(): Int = System.identityHashCode(ref)
+    }
+
+    private val singableCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<IdentityKey, Set<String>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IdentityKey, Set<String>>?): Boolean = size > 96
+        }
+    )
+
+    private fun singableTokens(lyrics: Lyrics.Synced): Set<String> {
+        val key = IdentityKey(lyrics)
+        singableCache[key]?.let { return it }
+        val wa = extractTimedWords(lyrics)
+        val tokens = if (wa.isEmpty()) emptySet() else HashSet<String>(wa.size * 2).apply {
+            for (idx in wa.indices) {
+                val n = wa[idx].norm
+                if (n.length >= 5 && n !in STOP_WORDS) add(n)
+                if (idx + 1 < wa.size && wa[idx].lineIdx == wa[idx + 1].lineIdx) {
+                    add("$n ${wa[idx + 1].norm}")
+                }
+            }
+        }
+        singableCache[key] = tokens
+        return tokens
+    }
     private val STOP_WORDS = setOf(
         "a", "al", "algo", "and", "are", "as", "at", "be", "but", "by", "con", "da", "de", "del", "do", "don",
         "e", "el", "en", "es", "esa", "ese", "eso", "esta", "este", "esto", "for", "from", "ha", "he", "i", "im",
@@ -71,6 +100,49 @@ object DjLyricMatcher {
             }
         }
         return out
+    }
+
+    /** Tramos cantados: cada palabra (y coro) si la línea las tiene; si no, la línea entera. */
+    private fun sungSpans(lyrics: Lyrics.Synced): Sequence<LongRange> = lyrics.lines.asSequence().flatMap { line ->
+        val words = (line.words + line.bg).filter { it.end > it.start }
+        if (words.isNotEmpty()) words.asSequence().map { it.start..it.end }
+        else if (line.end > line.start + 300L) sequenceOf(line.start..line.end) else emptySequence()
+    }
+
+    /** Dónde acaba lo último que se canta empezando antes de [ms] (null si nada en los [lookbackMs] anteriores). */
+    fun lastSungEndBefore(lyrics: Lyrics.Synced?, ms: Long, lookbackMs: Long = 4_000L): Long? {
+        if (lyrics == null) return null
+        return sungSpans(lyrics).filter { it.first < ms && it.last > ms - lookbackMs }.maxOfOrNull { it.last }
+    }
+
+    /** Lo último que se canta empezando antes de [ms] (una palabra, o la línea si no las tiene), con su inicio y su fin. */
+    fun lastSungSpanBefore(lyrics: Lyrics.Synced?, ms: Long, lookbackMs: Long = 4_000L): LongRange? {
+        if (lyrics == null) return null
+        return sungSpans(lyrics).filter { it.first < ms && it.last > ms - lookbackMs }.maxByOrNull { it.last }
+    }
+
+    /** Dónde empieza lo primero que se canta desde [ms] (null si nada). */
+    fun nextSungStartFrom(lyrics: Lyrics.Synced?, ms: Long): Long? {
+        if (lyrics == null) return null
+        return sungSpans(lyrics).filter { it.first >= ms }.minOfOrNull { it.first }
+    }
+
+    /**
+     * Proporción de `[startMs, endMs]` en la que suena una palabra cantada (voz y coros, sin contar dos veces lo que se
+     * solapa), o `null` si no hay letra. A diferencia de [vocalOccupancyRatio], mide por palabras: una línea larga con
+     * segundos de instrumental antes de su primera palabra no cuenta como canto.
+     */
+    fun sungWordOccupancy(lyrics: Lyrics.Synced?, startMs: Long, endMs: Long): Double? {
+        if (lyrics == null || endMs <= startMs) return null
+        var covered = 0L
+        var reach = startMs
+        for (span in sungSpans(lyrics).filter { it.last > startMs && it.first < endMs }.sortedBy { it.first }) {
+            val s = max(reach, max(startMs, span.first))
+            val e = min(endMs, span.last)
+            if (e > s) covered += e - s
+            reach = max(reach, e)
+        }
+        return (covered.toDouble() / (endMs - startMs)).coerceIn(0.0, 1.0)
     }
 
     /** Proporción del intervalo `[startMs, endMs]` ocupada por voz principal (0..1), o `null` si no hay letra. */
@@ -313,28 +385,20 @@ object DjLyricMatcher {
     fun hasSharedSingablePhrase(outLyrics: Lyrics?, inLyrics: Lyrics?): Boolean {
         val o = outLyrics as? Lyrics.Synced ?: return false
         val i = inLyrics as? Lyrics.Synced ?: return false
-        val wa = extractTimedWords(o)
-        val wb = extractTimedWords(i)
-        if (wa.isEmpty() || wb.isEmpty()) return false
-        val tokensB = HashSet<String>(wb.size)
-        for (idx in wb.indices) {
-            if (wb[idx].norm.length >= 5 && wb[idx].norm !in STOP_WORDS) tokensB += wb[idx].norm
-            if (idx + 1 < wb.size && wb[idx].lineIdx == wb[idx + 1].lineIdx) {
-                tokensB += "${wb[idx].norm} ${wb[idx + 1].norm}"
-            }
-        }
-        for (idx in wa.indices) {
-            if (wa[idx].norm in tokensB) return true
-            if (idx + 1 < wa.size && wa[idx].lineIdx == wa[idx + 1].lineIdx) {
-                if ("${wa[idx].norm} ${wa[idx + 1].norm}" in tokensB) return true
-            }
+        val ta = singableTokens(o)
+        if (ta.isEmpty()) return false
+        val tb = singableTokens(i)
+        if (tb.isEmpty()) return false
+        val (small, large) = if (ta.size <= tb.size) ta to tb else tb to ta
+        for (tok in small) {
+            if (tok in large) return true
         }
         return false
     }
 
     private fun normalizeToken(text: String): String {
         val decomposed = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
-        val ascii = decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        val ascii = decomposed.replace(COMBINING_MARKS, "")
         return ascii.replace(NON_ALNUM, "").trim()
     }
 }

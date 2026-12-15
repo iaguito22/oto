@@ -126,6 +126,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
     implementation(libs.palette)
     implementation(libs.datastore)
+    implementation(libs.onnxruntime.android)
     testImplementation(libs.junit)
     // El org.json de android.jar en las pruebas de JVM es un esqueleto vacío.
     testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")

@@ -27,6 +27,24 @@ class DesktopQueueTest {
     }
     private fun song(id: String) = Heard(id, id, "Prueba", null).toSong()
 
+    @Test fun queueOptionsLastUntilAnotherPlaybackStarts() = withPlayer { player ->
+        val list = LocalPlaylist("lista", "Prueba", listOf(Heard("a","A","Prueba",null), Heard("b","B","Prueba",null)))
+        player.playLocal(list, 0, false)
+        val saved = player.modes.value.getValue(list.id)
+        player.setShuffle(!saved.shuffle, null, temporary = true)
+        player.cycleLoop(temporary = true)
+        player.setWholeTracks(true)
+        assertEquals(saved, player.modes.value.getValue(list.id))
+        assertNotEquals(saved.shuffle, player.shuffle.value)
+        assertNotEquals(saved.loop, player.loopMode.value)
+        player.enqueue(song("c"))
+        assertTrue(player.wholeTracks.value)
+        player.playLocal(list, 0, false)
+        assertFalse(player.wholeTracks.value)
+        assertEquals(saved.shuffle, player.shuffle.value)
+        assertEquals(saved.loop, player.loopMode.value)
+    }
+
     @Test fun transferKeepsWhereTheMusicCameFrom() = withPlayer { player ->
         val from = io.github.iaguito22.oto.playback.Source("Tu lista", "rock")
         player.prepareTransfer(listOf(song("a"), song("b")), 0, 0, false, source = from)

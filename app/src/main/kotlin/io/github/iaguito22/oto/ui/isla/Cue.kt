@@ -63,8 +63,8 @@ fun Cue(label: CueLabel?, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf(label) }
     if (label != null) shown = label
     val on = label != null
-    val alpha by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 180 else 150, easing = Motion.Standard), label = "cue")
-    val lift by animateFloatAsState(if (on) 0f else 1f, spring(dampingRatio = 0.6f, stiffness = 520f), label = "cueLift")
+    val alpha = animateFloatAsState(if (on) 1f else 0f, tween(if (on) 180 else 150, easing = Motion.Standard), label = "cue")
+    val lift = animateFloatAsState(if (on) 0f else 1f, spring(dampingRatio = 0.6f, stiffness = 520f), label = "cueLift")
     val fill = remember { Animatable(0f) }
     LaunchedEffect(shown) {
         fill.snapTo(0f)
@@ -80,8 +80,8 @@ fun Cue(label: CueLabel?, modifier: Modifier = Modifier) {
         },
         modifier = modifier
             .graphicsLayer {
-                this.alpha = alpha
-                translationY = lift * 8.dp.toPx()
+                this.alpha = alpha.value
+                translationY = lift.value * 8.dp.toPx()
             }
             .height(36.dp)
             .clip(CircleShape)

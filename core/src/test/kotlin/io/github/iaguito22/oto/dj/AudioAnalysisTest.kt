@@ -353,8 +353,8 @@ class AudioAnalysisTest {
             adhdSeg.startMs in 19_000L..26_500L,
         )
         assertTrue(
-            "ADHD fadeOut (${adhdSeg.fadeOutStartMs}ms) should exit in soft post-chorus valley (96..109s), not over 115s+ chorus",
-            adhdSeg.fadeOutStartMs in 96_000L..109_500L,
+            "ADHD fadeOut (${adhdSeg.fadeOutStartMs}ms) should exit right after chorus peak (82..109.5s), before 115s+ chorus",
+            adhdSeg.fadeOutStartMs in 82_000L..109_500L,
         )
     }
 
@@ -476,5 +476,80 @@ class AudioAnalysisTest {
             octDiff < 3.0,
         )
         assertTrue("Expected non-empty beatGrid across chorus", metrics.beatGrid.size >= 8)
+    }
+
+    // AL CALLAO': la primera parte va a doble tempo (compases de 1143 ms, BPM global 210) y la segunda a 92 BPM
+    // (compases de 2608 ms). Los compases lentos no se pueden partir en dos por usar la duración global.
+    private fun twoTempoDownbeats(): List<Long> {
+        val out = ArrayList<Long>()
+        var t = 592.0
+        while (t < 136_000.0) { out += Math.round(t); t += 1_143.0 }
+        while (t < 240_000.0) { out += Math.round(t); t += 2_608.0 }
+        return out
+    }
+
+    @Test
+    fun `los compases lentos no se parten por el BPM global`() {
+        val downs = twoTempoDownbeats()
+        val bounds = AudioAnalyzer.downbeatBoundaries(downs, durationMs = 242_820L, barLenMs = 1_200.0)
+        val slow = downs.filter { it > 137_000L }
+        for (i in 0 until slow.size - 1) {
+            val inside = bounds.filter { it > slow[i] && it < slow[i + 1] }
+            assertTrue("compás ${slow[i]}–${slow[i + 1]} partido en $inside", inside.isEmpty())
+        }
+    }
+
+    @Test
+    fun `un uno que falta en la parte lenta se rellena con su compás`() {
+        val downs = twoTempoDownbeats()
+        val missing = downs.first { it > 180_000L }
+        val bounds = AudioAnalyzer.downbeatBoundaries(downs - missing, durationMs = 242_820L, barLenMs = 1_200.0)
+        val near = bounds.filter { abs(it - missing) < 1_300L }
+        assertEquals("un solo límite cerca del «1» que falta: $near", 1, near.size)
+        assertTrue("límite a ${near.single()} y el «1» era $missing", abs(near.single() - missing) <= 20L)
+    }
+
+    @Test
+    fun `el final sin unos sigue con el compás local`() {
+        val downs = twoTempoDownbeats().filter { it < 200_000L }
+        val bounds = AudioAnalyzer.downbeatBoundaries(downs, durationMs = 242_820L, barLenMs = 1_200.0)
+        val tail = bounds.filter { it > downs.last() }
+        assertTrue("hay compases tras el último «1»", tail.isNotEmpty())
+        val gaps = (listOf(downs.last()) + tail).zipWithNext { a, b -> b - a }
+        assertTrue("compases del final de ${gaps}", gaps.all { abs(it - 2_608L) <= 20L })
+    }
+
+    private val chroma12 = listOf(0.43f, 0.38f, 0.17f, 0.27f, 0.12f, 0.14f, 0.18f, 0.46f, 0.19f, 0.19f, 0.39f, 0.25f)
+
+    @Test
+    fun `el croma sobrevive a guardar y leer con la configuración regional española`() {
+        val before = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("es-ES"))
+            val bar = BarFeature(startMs = 0L, endMs = 2_000L, chroma = chroma12)
+            val m = AudioMetrics(trackId = "t", globalChroma = chroma12, bars = listOf(bar))
+            val back = AudioMetrics.fromJson(m.toJson())!!
+            assertEquals(12, back.globalChroma.size)
+            assertEquals(12, back.bars.single().chroma.size)
+            for (i in 0 until 12) {
+                assertEquals(chroma12[i], back.globalChroma[i], 0.001f)
+                assertEquals(chroma12[i], back.bars.single().chroma[i], 0.001f)
+            }
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
+    @Test
+    fun `el croma que se guardó con coma decimal se recupera`() {
+        // Cachés escritas antes del arreglo en un sistema en español: «0,43,0,38,…» (24 trozos para 12 valores).
+        val comma = chroma12.joinToString(",") { "%.2f".format(java.util.Locale.forLanguageTag("es-ES"), it) }
+        val gcComma = chroma12.joinToString(",") { "%.3f".format(java.util.Locale.forLanguageTag("es-ES"), it) }
+        val json = org.json.JSONObject(AudioMetrics(trackId = "t", bars = listOf(BarFeature(startMs = 0L, endMs = 2_000L))).toJson().toString())
+        json.put("gc", gcComma)
+        json.getJSONArray("bars").getJSONObject(0).put("ch", comma)
+        val back = AudioMetrics.fromJson(json)!!
+        assertEquals(chroma12, back.globalChroma)
+        assertEquals(chroma12, back.bars.single().chroma)
     }
 }

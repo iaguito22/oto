@@ -49,9 +49,15 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import coil3.request.allowHardware
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -191,18 +197,15 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
     LaunchedEffect(flash) { if (flash != null) { delay(FLASH_MS); flash = null } }
     var dropCenter by remember { mutableStateOf(Offset.Zero) }
     // Durante el tutorial la carátula se aparta: solo cuentan la gota y lo que se explica.
-    val teaching by animateFloatAsState(if (tutorial.active) 1f else 0f, tween(Motion.SPATIAL_FAST, easing = Motion.Standard), label = "teaching")
+    val teaching = animateFloatAsState(if (tutorial.active) 1f else 0f, tween(Motion.SPATIAL_FAST, easing = Motion.Standard), label = "teaching")
     val dropRadius = with(density) { DROP_RADIUS.toPx() }
     var lyrics by rememberSaveable { mutableStateOf(false) }
     BackHandler(lyrics && !sheet.isOpen && !tutorial.active) { lyrics = false }
     val menu: MenuViewModel = viewModel()
-    val next by connection.queue.collectAsStateWithLifecycle()
-    val previous by connection.previousEntry.collectAsStateWithLifecycle()
     // Con el ordenador sonando, todo lo de esta pantalla es suyo (ver PlayerConnection.Mirror); arriba se avisa.
     val pc by app.devices.following.collectAsStateWithLifecycle()
-    val openDevices: () -> Unit = {
-        app.startActivity(android.content.Intent(app, io.github.iaguito22.oto.remote.DevicesActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    var devicesOpen by rememberSaveable { mutableStateOf(false) }
+    val openDevices: () -> Unit = { devicesOpen = true }
     val openSource: (Offset) -> Unit = { origin ->
         val src = connection.source.value
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -292,7 +295,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             Modifier.padding(top = REMOTE_BANNER_SPACE * bannerSpace.coerceAtLeast(0f) + with(density) { updateBannerHeight.toDp() }).graphicsLayer {
                 // Lo de detrás se aleja y se desenfoca mientras la hoja crece: hace de cristal sin capturar la pantalla.
                 val m = sheet.morph.value.coerceIn(0f, 1.2f)
-                alpha = 1f - 0.92f * teaching
+                alpha = 1f - 0.92f * teaching.value
                 val s = 1f - 0.05f * m
                 scaleX = s; scaleY = s
                 renderEffect = if (m > 0.01f) BlurEffect(28.dp.toPx() * m, 28.dp.toPx() * m, TileMode.Decal) else null
@@ -322,8 +325,8 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 if (g != null) cueBelow = g == Gesture.Menu
                 cue = when (g) {
                     // Con la siguiente o la anterior se dice cuál es, no solo «Siguiente».
-                    Gesture.Next -> CueLabel(R.drawable.ic_skip_next, next.firstOrNull()?.title?.ifEmpty { null } ?: "Siguiente")
-                    Gesture.Previous -> CueLabel(R.drawable.ic_skip_previous, previous?.takeUnless { connection.restarts() }?.title?.ifEmpty { null } ?: "Desde el principio")
+                    Gesture.Next -> CueLabel(R.drawable.ic_skip_next, connection.queue.value.firstOrNull()?.title?.ifEmpty { null } ?: "Siguiente")
+                    Gesture.Previous -> CueLabel(R.drawable.ic_skip_previous, connection.previousEntry.value?.takeUnless { connection.restarts() }?.title?.ifEmpty { null } ?: "Desde el principio")
                     Gesture.Lyrics -> if (lyrics) CueLabel(R.drawable.ic_lyrics, "Carátula") else g.label(np.playing)
                     else -> g?.label(np.playing, hold)
                 }
@@ -339,14 +342,14 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
         )
         // Mientras se desvanece se queda donde estaba; un aviso suelto (flash) siempre va arriba.
         val below = if (cue == null && flash != null) false else cueBelow
-        val cueDrop by animateFloatAsState(if (below) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 600f), label = "cueSide")
+        val cueDrop = animateFloatAsState(if (below) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 600f), label = "cueSide")
         Cue(
             cue ?: flash,
             Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = CUE_ABOVE)
-                .offset { IntOffset(0, ((CUE_ABOVE - CUE_BELOW) * cueDrop).roundToPx()) },
+                .offset { IntOffset(0, ((CUE_ABOVE - CUE_BELOW) * cueDrop.value).roundToPx()) },
         )
         Floating(
             saving, onDismiss = { saving = null },
@@ -384,15 +387,16 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             when (kind) {
                 // Cerrado sigue montado (ver [SheetHost]): sus barras de «sonando» no se mueven donde no se ven.
                 SheetKind.Menu -> CompositionLocalProvider(LocalPlaying provides (np.playing && sheet.kind == SheetKind.Menu)) {
-                    MenuSheet(connection, np.id, open = sheet.kind == SheetKind.Menu, onClose = sheet::close, onTutorial = {
+                    MenuSheet(connection, np.id, onDevices = openDevices, open = sheet.kind == SheetKind.Menu, onClose = sheet::close, onTutorial = {
                         sheet.close()
                         lyrics = false
                         scope.launch { delay(350); tutorial.start() }
                     }, vm = menu)
                 }
-                SheetKind.Queue -> QueueSheet(connection, onClose = sheet::close)
+                SheetKind.Queue -> QueueSheet(connection, sheet, onClose = sheet::close)
             }
         }
+        if (devicesOpen) io.github.iaguito22.oto.remote.DevicesSheet { devicesOpen = false }
         Tutorial(tutorial, { dropCenter }, drop, onDone = { scope.launch { app.prefs.setTutorialDone(true) } })
     }
 }
@@ -441,6 +445,9 @@ private fun RemoteBanner(now: RemoteNow?, onOpen: () -> Unit, modifier: Modifier
 }
 
 /** La carátula como fondo: pequeña, ampliada, muy desenfocada y saturada, con un velo encima. */
+private val BACKDROP_SATURATION = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.4f) })
+private val BACKDROP_VEIL = Brush.verticalGradient(0f to Color(0x8C080808), 0.55f to Color(0x6B080808), 1f to Color(0xCC080808))
+
 @Composable
 private fun Backdrop(artwork: String?) {
     val context = LocalContext.current
@@ -453,17 +460,13 @@ private fun Backdrop(artwork: String?) {
         if (bmp != null) Image(
             bmp, null,
             contentScale = ContentScale.Crop,
-            colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.4f) }),
+            colorFilter = BACKDROP_SATURATION,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f },
         )
     }
-    Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(0f to Color(0x8C080808), 0.55f to Color(0x6B080808), 1f to Color(0xCC080808)),
-        ),
-    )
+    Box(Modifier.fillMaxSize().background(BACKDROP_VEIL))
 }
 
 @Composable
@@ -500,7 +503,9 @@ private fun Stage(
     val song = remember(np.id, np.title, np.artist, np.artists, np.artwork) { Shown(np.id, np.title, np.artist, np.artists, np.artwork) }
     val titleShift = with(density) { 26.dp.roundToPx() }
     val screenW = LocalConfiguration.current.screenWidthDp.dp
-    val paused by animateFloatAsState(if (np.id != null && !np.playing && !np.buffering) 1f else 0f, spring(dampingRatio = 0.62f, stiffness = 300f), label = "paused")
+    val paused = animateFloatAsState(if (np.id != null && !np.playing && !np.buffering) 1f else 0f, spring(dampingRatio = 0.62f, stiffness = 300f), label = "paused")
+    val localCovered = LocalCovered.current
+    val covered by remember(localCovered) { derivedStateOf { localCovered() } }
     val beat by (LocalContext.current.applicationContext as OtoApp).prefs.coverBeat.collectAsStateWithLifecycle(initialValue = true)
     val source by connection.source.collectAsStateWithLifecycle()
     val mixing by connection.mixing.collectAsStateWithLifecycle()
@@ -567,14 +572,14 @@ private fun Stage(
                                 SizeTransform(clip = false)
                         },
                         modifier = Modifier.graphicsLayer {
-                            drop.frame
+                            if (beat) drop.frame else drop.leanFrame
                             // El mismo latido que la gota, ya suavizado, pero mucho más pequeño.
                             if (beat) (1f + COVER_BEAT * drop.pulse).let { scaleX = it; scaleY = it }
                             translationX = -drop.lean * side.toPx() * COVER_LEAN
                             translationY = COVER_PULL * pullOffset(pull.value, density)
                         },
                         label = "cover",
-                    ) { song -> Cover(song.artwork, side, paused, saved(song.id), onSave) }
+                    ) { song -> Cover(song.artwork, side, paused.value, saved(song.id), onSave) }
                     HeartBurst(burst, side, Modifier.graphicsLayer { translationY = COVER_PULL * pullOffset(pull.value, density) })
                 }
             }
@@ -592,12 +597,12 @@ private fun Stage(
             label = "titles",
         ) { song ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                // Un título largo se desplaza y se desvanece por los bordes en vez de cortarse en seco.
+                // Un título largo se desplaza y se desvanece por los bordes; tapado por una hoja se pausa para no re-difuminar Stage a 120 fps.
                 Box(Modifier.fillMaxWidth().fadeEdges(), contentAlignment = Alignment.Center) {
                     Text(
                         song.title.ifEmpty { if (song.id == null) "Nada sonando" else "" },
                         style = OtoType.title, color = c.text, maxLines = 1, textAlign = TextAlign.Center,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2500, repeatDelayMillis = 2500, velocity = 36.dp, spacing = MarqueeSpacing(48.dp)),
+                        modifier = Modifier.basicMarquee(iterations = if (covered) 0 else Int.MAX_VALUE, initialDelayMillis = 2500, repeatDelayMillis = 2500, velocity = 36.dp, spacing = MarqueeSpacing(48.dp)),
                     )
                 }
                 Artists(song, onArtist)
@@ -638,14 +643,14 @@ private fun SourceHeader(source: Source?, pull: Animatable<Float, *>, onCenter: 
     val density = LocalDensity.current
     var shown by remember { mutableStateOf(source) }
     if (source != null) shown = source
-    val alpha by animateFloatAsState(if (source != null) 1f else 0f, tween(Motion.EFFECTS, easing = Motion.Standard), label = "source")
+    val alpha = animateFloatAsState(if (source != null) 1f else 0f, tween(Motion.EFFECTS, easing = Motion.Standard), label = "source")
 
     Column(
         Modifier
             .fillMaxWidth()
             .height(SOURCE_H)
             .graphicsLayer {
-                this.alpha = alpha
+                this.alpha = alpha.value
                 translationY = pullOffset(pull.value, density)
             }
             .onGloballyPositioned { onCenter(it.boundsInRoot().center) }
@@ -724,6 +729,9 @@ private class PeekGate {
     }
 }
 
+private val PeekShape = RoundedCornerShape(24.dp)
+private val CoverShape = RoundedCornerShape(28.dp)
+
 /** La carátula de al lado, escondida fuera de la pantalla hasta que la gota se lleva hacia su lado. */
 @Composable
 private fun Peek(artwork: String?, side: Dp, drop: DropState, gate: PeekGate, toRight: Boolean, hidden: () -> Boolean = { false }) {
@@ -737,14 +745,14 @@ private fun Peek(artwork: String?, side: Dp, drop: DropState, gate: PeekGate, to
         modifier = Modifier
             .size(peekSide)
             .graphicsLayer {
-                drop.frame
+                drop.leanFrame
                 val sign = if (toRight) 1f else -1f
                 val f = (drop.lean * sign).coerceIn(0f, 1f)
                 val away = screen.toPx() / 2 + peekSide.toPx() / 2 + 8.dp.toPx()
                 translationX = sign * (away - PEEK_REVEAL.toPx() * f)
                 alpha = if (gate.muted(drop.lean) || hidden()) 0f else (f * 2.5f).coerceIn(0f, 1f)
                 rotationZ = sign * 4f * (1f - f)
-                shape = RoundedCornerShape(24.dp)
+                shape = PeekShape
                 clip = true
             },
     )
@@ -754,19 +762,21 @@ private fun Peek(artwork: String?, side: Dp, drop: DropState, gate: PeekGate, to
 @Composable
 private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit) {
     val c = Oto.colors
-    val style = OtoType.body.copy(fontSize = 15.sp)
+    val style = remember { OtoType.body.copy(fontSize = 15.sp) }
     if (song.id == null || song.artist.isEmpty()) {
         Text(if (song.id == null) "Sube la gota para buscar" else "", style = style, color = c.textMuted, maxLines = 1, textAlign = TextAlign.Center)
         return
     }
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-    val text = buildAnnotatedString {
-        song.artists.forEachIndexed { i, (name, id) ->
-            if (i > 0) append(", ")
-            if (id == null) append(name)
-            else withLink(
-                LinkAnnotation.Clickable(id, TextLinkStyles(pressedStyle = SpanStyle(color = c.text))) { onArtist(id, name, bounds.center) },
-            ) { append(name) }
+    val text = remember(song.artists, c.text) {
+        buildAnnotatedString {
+            song.artists.forEachIndexed { i, (name, id) ->
+                if (i > 0) append(", ")
+                if (id == null) append(name)
+                else withLink(
+                    LinkAnnotation.Clickable(id, TextLinkStyles(pressedStyle = SpanStyle(color = c.text))) { onArtist(id, name, bounds.center) },
+                ) { append(name) }
+            }
         }
     }
     Text(
@@ -783,20 +793,20 @@ private fun NowPlaying.toHeard() = id?.let { Heard(it, title, artist, artwork, a
 @Composable
 private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSaved: () -> Unit) {
     val c = Oto.colors
-    val shape = RoundedCornerShape(28.dp)
     val sat = lerp(1f, 0.7f, paused)
     val bright = lerp(1f, 0.85f, paused)
     Box(
         Modifier
             .size(side)
             .graphicsLayer { val s = lerp(1f, 0.93f, paused); scaleX = s; scaleY = s }
-            .shadow(30.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(shape)
+            .shadow(30.dp, CoverShape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(CoverShape)
+            .border(1.dp, c.line, CoverShape)
             // Opaco: con un fondo translúcido la sombra se vería a través.
             .background(c.field.compositeOver(c.base)),
         contentAlignment = Alignment.Center,
     ) {
-        if (artwork == null) {
+        if (artwork.isNullOrBlank()) {
             Text("音", style = OtoType.display.copy(fontSize = 96.sp, fontWeight = FontWeight.Normal), color = c.textFaint)
         } else {
             RetryingImage(
@@ -864,17 +874,20 @@ private fun HeartBurst(key: Int, side: Dp, modifier: Modifier) {
         alpha.animateTo(0f, tween(240, easing = Motion.Standard))
     }
     Box(
-        modifier.size(side).drawBehind {
-            val a = alpha.value
-            if (a <= 0f) return@drawBehind
-            // Una sombra suave debajo: el corazón blanco se lee igual sobre una carátula clara.
-            drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.32f * a), Color.Transparent), radius = size.minDimension * 0.34f))
-            val r = ring.value
-            if (r < 1f) drawCircle(
-                c.accent.copy(alpha = (1f - r) * a),
-                radius = size.minDimension * lerp(0.14f, 0.46f, r),
-                style = Stroke(width = lerp(10.dp.toPx(), 1.dp.toPx(), r)),
-            )
+        modifier.size(side).drawWithCache {
+            val halo = Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent), radius = size.minDimension * 0.34f)
+            onDrawBehind {
+                val a = alpha.value
+                if (a <= 0f) return@onDrawBehind
+                // Una sombra suave debajo: el corazón blanco se lee igual sobre una carátula clara.
+                drawCircle(halo, alpha = a)
+                val r = ring.value
+                if (r < 1f) drawCircle(
+                    c.accent.copy(alpha = (1f - r) * a),
+                    radius = size.minDimension * lerp(0.14f, 0.46f, r),
+                    style = Stroke(width = lerp(10.dp.toPx(), 1.dp.toPx(), r)),
+                )
+            }
         },
         contentAlignment = Alignment.Center,
     ) {
@@ -929,22 +942,25 @@ private fun Progress(np: NowPlaying, connection: PlayerConnection, modifier: Mod
     val shownMix = nextMix?.takeIf { !connection.mirrored && np.durationMs > 0L && it.startMs in 1L until np.durationMs }
     var lastMix by remember { mutableStateOf(shownMix) }
     if (shownMix != null) lastMix = shownMix
-    val mixAlpha by animateFloatAsState(if (shownMix != null) 1f else 0f, tween(Motion.EFFECTS), label = "mixMark")
-    val mixZone by animateFloatAsState(if (shownMix?.ready == true) 1f else 0.6f, tween(Motion.EFFECTS), label = "mixZone")
+    val mixAlpha = animateFloatAsState(if (shownMix != null) 1f else 0f, tween(Motion.EFFECTS), label = "mixMark")
+    val mixZone = animateFloatAsState(if (shownMix?.ready == true) 1f else 0.6f, tween(Motion.EFFECTS), label = "mixZone")
     val pos = remember { mutableLongStateOf(0L) }
     var drag by remember { mutableStateOf<Float?>(null) }
     val dur = np.durationMs
     val hidden = LocalCovered.current
-    LaunchedEffect(np.id, np.playing, dur) {
-        do {
-            // Tapada por una hoja se ve desenfocada a través de ella: moverla obligaba a desenfocar otra vez toda la
-            // pantalla de detrás en cada fotograma. Al destaparse salta a donde va.
-            if (hidden()) snapshotFlow { hidden() }.first { !it }
-            withFrameNanos { }
-            if (drag == null) pos.longValue = connection.position()
-        } while (np.playing)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(np.id, np.playing, dur, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                // Tapada por una hoja se ve desenfocada a través de ella: moverla obligaba a desenfocar otra vez toda la
+                // pantalla de detrás en cada fotograma. Al destaparse salta a donde va.
+                if (hidden()) snapshotFlow { hidden() }.first { !it }
+                if (drag == null) pos.longValue = connection.position()
+                if (np.playing) delay(100)
+            } while (np.playing)
+        }
     }
-    val thick by animateFloatAsState(if (drag != null) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 700f), label = "thick")
+    val thick = animateFloatAsState(if (drag != null) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 700f), label = "thick")
     val shownSecs by remember(dur) { derivedStateOf { ((drag?.let { it * dur }?.toLong() ?: pos.longValue) / 1000).toInt() } }
     val totalSecs = (dur / 1000).toInt()
     val seek: (Float) -> Unit = { f ->
@@ -962,30 +978,33 @@ private fun Progress(np: NowPlaying, connection: PlayerConnection, modifier: Mod
                     drag?.let(seek)
                     drag = null
                 })
-                // Capa propia: la muesca de la mezcla se recorta de la barra y deja ver el fondo.
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                // Capa Offscreen solo cuando hay muesca activa (BlendMode.DstOut).
+                .graphicsLayer {
+                    compositingStrategy = if (lastMix != null && mixAlpha.value > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                }
                 .drawBehind {
                     val f = drag ?: if (dur > 0) (pos.longValue.toFloat() / dur).coerceIn(0f, 1f) else 0f
-                    val h = lerp(4.dp.toPx(), 8.dp.toPx(), thick)
+                    val h = lerp(4.dp.toPx(), 8.dp.toPx(), thick.value)
                     val y = (size.height - h) / 2
                     drawRoundRect(Color.White.copy(alpha = 0.16f), Offset(0f, y), Size(size.width, h), CornerRadius(h / 2))
                     if (f > 0f) drawRoundRect(c.accent, Offset(0f, y), Size(maxOf(h, size.width * f), h), CornerRadius(h / 2))
                     // La mezcla, dentro de la barra y sin sobresalir: un tramo apenas más claro desde que empieza hasta
                     // que pasa a oírse la siguiente, y una muesca fina donde empieza.
                     val mix = lastMix
-                    if (mix != null && mixAlpha > 0f && dur > 0L) {
+                    val ma = mixAlpha.value
+                    if (mix != null && ma > 0f && dur > 0L) {
                         val mx = size.width * (mix.startMs.toFloat() / dur).coerceIn(0f, 1f)
                         val sx = size.width * (mix.switchMs.toFloat() / dur).coerceIn(0f, 1f)
                         if (sx > mx) {
                             drawRect(
-                                Color.White.copy(alpha = 0.13f * mixZone * mixAlpha),
+                                Color.White.copy(alpha = 0.13f * mixZone.value * ma),
                                 Offset(mx, y),
                                 Size(sx - mx, h),
                             )
                         }
                         val gap = 1.5.dp.toPx()
                         drawRect(
-                            Color.Black.copy(alpha = mixAlpha),
+                            Color.Black.copy(alpha = ma),
                             Offset(mx - gap / 2f, y - 1f),
                             Size(gap, h + 2f),
                             blendMode = BlendMode.DstOut,
@@ -1049,11 +1068,17 @@ private fun Modifier.pointerInputSeek(dur: Long, onTap: (Float) -> Unit, onDrag:
         }
 
 private fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
         val f = 18.dp.toPx()
-        drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), endX = f), size = Size(f, size.height), blendMode = BlendMode.DstOut)
-        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = size.width - f, endX = size.width), Offset(size.width - f, 0f), Size(f, size.height), blendMode = BlendMode.DstOut)
+        val left = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), endX = f)
+        val right = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = size.width - f, endX = size.width)
+        val edgeSize = Size(f, size.height)
+        val rightOffset = Offset(size.width - f, 0f)
+        onDrawWithContent {
+            drawContent()
+            drawRect(left, size = edgeSize, blendMode = BlendMode.DstOut)
+            drawRect(right, rightOffset, edgeSize, blendMode = BlendMode.DstOut)
+        }
     }
 
 private fun time(secs: Int) = "%d:%02d".format(secs / 60, secs % 60)
@@ -1072,8 +1097,8 @@ private fun PrefetchArtwork(connection: PlayerConnection) {
     val next = queue.take(2).mapNotNull { it.artwork }
     LaunchedEffect(next) {
         next.forEach { url ->
-            context.imageLoader.enqueue(ImageRequest.Builder(context).data(url).build())
-            context.imageLoader.enqueue(ImageRequest.Builder(context).data(smallArtwork(url)).build())
+            context.imageLoader.enqueue(ImageRequest.Builder(context).data(url).size(800).build())
+            context.imageLoader.enqueue(ImageRequest.Builder(context).data(smallArtwork(url)).size(256).allowHardware(false).build())
         }
     }
 }

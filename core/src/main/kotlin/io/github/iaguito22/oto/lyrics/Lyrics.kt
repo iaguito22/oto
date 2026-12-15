@@ -16,18 +16,41 @@ data class Line(
     val real: Boolean = true,
     val duet: Boolean = false,
 ) {
-    val text get() = words.joinText()
-    val bgText get() = bg.joinText()
+    @Volatile private var cachedText: String? = null
+    @Volatile private var cachedBgText: String? = null
+
+    val text: String get() = cachedText ?: words.joinText().also { cachedText = it }
+    val bgText: String get() = cachedBgText ?: bg.joinText().also { cachedBgText = it }
 }
 
-fun List<Word>.joinText() = buildString { this@joinText.forEach { append(it.text); if (it.space) append(' ') } }.trim()
+fun List<Word>.joinText(): String {
+    if (isEmpty()) return ""
+    return buildString { this@joinText.forEach { append(it.text); if (it.space) append(' ') } }.trim()
+}
+
+/** Búsqueda binaria O(log N) de la última entrada con `start <= ms` (asume lista ordenada por tiempo). */
+inline fun <T> List<T>.activeIndexAt(ms: Long, startOf: (T) -> Long): Int {
+    var lo = 0
+    var hi = size - 1
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (startOf(this[mid]) <= ms) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return ans
+}
 
 sealed interface Lyrics {
     data object Missing : Lyrics
 
     /** [source] es de dónde salió, para decirlo al final de la letra. */
     data class Synced(val lines: List<Line>, val source: String, val language: String? = null) : Lyrics {
-        val wordByWord get() = lines.any { it.real }
+        val wordByWord: Boolean = lines.any { it.real }
 
         /** La misma letra movida [ms] (positivo: más tarde). */
         fun shifted(ms: Long): Synced = if (ms == 0L) this else copy(lines = lines.map { l ->

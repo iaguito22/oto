@@ -95,9 +95,15 @@ object InnerTubeXPlayer {
         }
     }
 
+    private val inFlight = ConcurrentHashMap<Pair<String, Tier>, kotlinx.coroutines.CompletableDeferred<Result<Stream>>>()
+
     /** [tier]: la calidad que se decidió para esta canción (ver [Tier]); la misma en cada vuelta a pedirla. */
-    suspend fun resolve(videoId: String, tier: Tier): Result<Stream> =
-        try {
+    suspend fun resolve(videoId: String, tier: Tier): Result<Stream> {
+        val key = videoId to tier
+        val own = kotlinx.coroutines.CompletableDeferred<Result<Stream>>()
+        val existing = inFlight.putIfAbsent(key, own)
+        if (existing != null) return existing.await()
+        val result = try {
             val hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
             val stream = requireNotNull(
                 bundle().extractor.extract(
@@ -112,6 +118,8 @@ object InnerTubeXPlayer {
             check(stream.sabrBootstrap == null) { "SABR no está soportado" }
             Result.success(stream.toStream())
         } catch (e: CancellationException) {
+            inFlight.remove(key, own)
+            own.cancel(e)
             throw e
         } catch (e: StreamResolveException) {
             val cause = e.cause
@@ -119,6 +127,10 @@ object InnerTubeXPlayer {
         } catch (e: Exception) {
             Result.failure(e)
         }
+        inFlight.remove(key, own)
+        own.complete(result)
+        return result
+    }
 
     /** El cliente que dio esta URL la vio rechazada: se salta durante unos minutos para este vídeo. */
     fun markClientFailed(videoId: String, client: String) {
@@ -129,6 +141,8 @@ object InnerTubeXPlayer {
 
     suspend fun refreshAfterStreamRejection(): Boolean {
         // La configuración guardada puede ser la de un reproductor que YouTube ya no acepta: la próxima, de nuevo.
+        cachedLoginConfig = null
+        cachedVisitorConfig = null
         configPrefs.clear()
         return bundle().cipher.refreshAfterStreamRejection()
     }
@@ -170,6 +184,7 @@ object InnerTubeXPlayer {
     }
 
     private val logger = InnerTubeLogger { e: InnerTubeLogEvent ->
+        if (!Timber.isPlanted) return@InnerTubeLogger
         val details = if (e.details.isEmpty()) "" else e.details.entries.joinToString(prefix = " [", postfix = "]") { "${it.key}=${it.value}" }
         val t = Timber.tag(e.tag)
         when (e.level) {
@@ -263,19 +278,32 @@ object InnerTubeXPlayer {
         OtoDirs.keyValue("oto_player_config")
     }
 
-    private fun savedConfig(login: Boolean): Pair<PlayerConfig, Long>? = runCatching {
-        val o = JSONObject(configPrefs.getString(configKey(login), null) ?: return null)
-        PlayerConfig(
-            playerUrl = o.getString("playerUrl"),
-            signatureTimestamp = if (o.has("sts")) o.getInt("sts") else null,
-            visitorData = o.optString("visitorData").ifEmpty { null },
-            clientVersion = o.optString("clientVersion").ifEmpty { null },
-            encryptedHostFlags = o.optString("hostFlags").ifEmpty { null },
-        ) to o.getLong("at")
-    }.getOrNull()
+    @Volatile private var cachedLoginConfig: Pair<PlayerConfig, Long>? = null
+    @Volatile private var cachedVisitorConfig: Pair<PlayerConfig, Long>? = null
+
+    private fun savedConfig(login: Boolean): Pair<PlayerConfig, Long>? {
+        (if (login) cachedLoginConfig else cachedVisitorConfig)?.let { return it }
+        val parsed = runCatching {
+            val o = JSONObject(configPrefs.getString(configKey(login), null) ?: return null)
+            PlayerConfig(
+                playerUrl = o.getString("playerUrl"),
+                signatureTimestamp = if (o.has("sts")) o.getInt("sts") else null,
+                visitorData = o.optString("visitorData").ifEmpty { null },
+                clientVersion = o.optString("clientVersion").ifEmpty { null },
+                encryptedHostFlags = o.optString("hostFlags").ifEmpty { null },
+            ) to o.getLong("at")
+        }.getOrNull()
+        if (parsed != null) {
+            if (login) cachedLoginConfig = parsed else cachedVisitorConfig = parsed
+        }
+        return parsed
+    }
 
     private fun saveConfig(login: Boolean, c: PlayerConfig) {
-        val o = JSONObject().put("playerUrl", c.playerUrl).put("at", System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val entry = c to now
+        if (login) cachedLoginConfig = entry else cachedVisitorConfig = entry
+        val o = JSONObject().put("playerUrl", c.playerUrl).put("at", now)
             .put("visitorData", c.visitorData.orEmpty()).put("clientVersion", c.clientVersion.orEmpty()).put("hostFlags", c.encryptedHostFlags.orEmpty())
         c.signatureTimestamp?.let { o.put("sts", it) }
         configPrefs.putString(configKey(login), o.toString())

@@ -23,15 +23,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
 import io.github.iaguito22.oto.ui.theme.Radius
@@ -63,57 +69,75 @@ fun DjCard(
 
 /**
  * Un vinilo sobre el color de la app. Los surcos y el brillo no se mueven (en un disco de verdad tampoco); lo que
- * delata el giro es la marca de la galleta. Al parar se queda donde estaba, sin volver a cero.
+ * delata el giro es la marca de la galleta (capa rotada por GPU sin repintar surcos ni degradados en cada fotograma).
  */
 @Composable
 fun DjArt(size: Dp, spinning: Boolean) {
     val c = Oto.colors
-    var angle by remember { mutableFloatStateOf(-35f) }
-    LaunchedEffect(spinning) {
-        if (!spinning) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                angle = (angle + (now - last) / 1e9f * 360f / SECONDS_PER_TURN) % 360f
-                last = now
+    val active = spinning && LocalPlaying.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val angle = remember { mutableFloatStateOf(-35f) }
+    LaunchedEffect(active, lifecycle) {
+        if (!active) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    angle.floatValue = (angle.floatValue + (now - last) / 1e9f * 360f / SECONDS_PER_TURN) % 360f
+                    last = now
+                }
             }
         }
     }
+    val shape = remember(size) { RoundedCornerShape(if (size < 64.dp) Radius.sm else Radius.md) }
+    val accent = c.accent
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(if (size < 64.dp) Radius.sm else Radius.md))
-            .background(Brush.radialGradient(listOf(lerp(c.accent, c.base, 0.25f), lerp(c.accent, c.base, 0.8f)))),
+            .clip(shape)
+            .drawWithCache {
+                val bg = Brush.radialGradient(listOf(lerp(accent, c.base, 0.25f), lerp(accent, c.base, 0.8f)))
+                val r = this.size.minDimension * 0.39f
+                val center = Offset(this.size.width / 2, this.size.height / 2)
+                val sheen = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), center, r)
+                val grooveStroke = Stroke(width = r * 0.008f)
+                val arcTopLeft = center - Offset(r, r)
+                val arcSize = Size(r * 2, r * 2)
+                val shadowColor = Color.Black.copy(alpha = 0.35f)
+                val grooveColor = Color.White.copy(alpha = 0.05f)
+                val holeColor = lerp(accent, c.base, 0.8f)
+                onDrawBehind {
+                    drawRect(bg)
+                    drawCircle(shadowColor, r * 1.03f, center + Offset(0f, r * 0.04f))
+                    drawCircle(Color(0xFF121212), r, center)
+                    var g = 0.45f
+                    while (g < 0.97f) {
+                        drawCircle(grooveColor, r * g, center, style = grooveStroke)
+                        g += 0.045f * (1.2f - g)
+                    }
+                    drawArc(sheen, -70f, 34f, useCenter = true, topLeft = arcTopLeft, size = arcSize)
+                    drawArc(sheen, 110f, 34f, useCenter = true, topLeft = arcTopLeft, size = arcSize)
+                    drawCircle(accent, r * 0.36f, center)
+                    drawCircle(holeColor, r * 0.035f, center)
+                }
+            },
     ) {
-        Canvas(Modifier.size(size)) {
-            val r = this.size.minDimension * 0.39f
-            val center = Offset(this.size.width / 2, this.size.height / 2)
-            drawCircle(Color.Black.copy(alpha = 0.35f), r * 1.03f, center + Offset(0f, r * 0.04f))
-            drawCircle(Color(0xFF121212), r, center)
-            // Surcos: anillos tenues, más juntos hacia fuera.
-            var g = 0.45f
-            while (g < 0.97f) {
-                drawCircle(Color.White.copy(alpha = 0.05f), r * g, center, style = Stroke(width = r * 0.008f))
-                g += 0.045f * (1.2f - g)
-            }
-            // El brillo de la luz sobre el vinilo: dos cuñas opuestas.
-            for (start in listOf(-70f, 110f)) {
-                drawArc(
-                    Brush.radialGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), center, r),
-                    start, 34f, useCenter = true, topLeft = center - Offset(r, r), size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                )
-            }
-            drawCircle(c.accent, r * 0.36f, center)
-            rotate(angle, center) {
-                drawCircle(c.onAccent.copy(alpha = 0.85f), r * 0.045f, center + Offset(r * 0.22f, 0f))
-                drawArc(
-                    c.onAccent.copy(alpha = 0.35f), -40f, 80f, useCenter = false,
-                    topLeft = center - Offset(r * 0.28f, r * 0.28f), size = androidx.compose.ui.geometry.Size(r * 0.56f, r * 0.56f),
-                    style = Stroke(width = r * 0.02f),
-                )
-            }
-            drawCircle(lerp(c.accent, c.base, 0.8f), r * 0.035f, center)
-        }
+        // Solo giran las dos marcas de la galleta: transformación GPU sin redibujar el vinilo.
+        Box(
+            Modifier
+                .size(size)
+                .graphicsLayer { rotationZ = angle.floatValue }
+                .drawBehind {
+                    val r = this.size.minDimension * 0.39f
+                    val center = Offset(this.size.width / 2, this.size.height / 2)
+                    drawCircle(c.onAccent.copy(alpha = 0.85f), r * 0.045f, center + Offset(r * 0.22f, 0f))
+                    drawArc(
+                        c.onAccent.copy(alpha = 0.35f), -40f, 80f, useCenter = false,
+                        topLeft = center - Offset(r * 0.28f, r * 0.28f), size = Size(r * 0.56f, r * 0.56f),
+                        style = Stroke(width = r * 0.02f),
+                    )
+                },
+        )
     }
 }
 

@@ -518,6 +518,42 @@ class DjTempoQueueTest {
     }
 
     @Test
+    fun artistWithOnlyIncompatibleSongsDoesNotWinOnTempoAlone() = runBlocking {
+        // Una lista mixta, sin etiquetas de género. Elegir artista antes de mirar el sonido
+        // dejaba a la canción compatible fuera del sorteo cuando cada artista tenía un solo tema.
+        val songs = listOf("inicio", "suave", "calma", "fuerte", "duro", "ruido").map {
+            Heard(it, "Tema $it", it, null, it)
+        }
+        val cache = AudioAnalysisCache(file = null)
+        val similar = setOf("inicio", "suave", "calma")
+        for (song in songs) {
+            val hard = song.id !in similar
+            val m = metrics(song.id, if (hard || song.id == "inicio") 128.0 else 104.0)
+            cache.put(m.copy(bars = m.bars.map { it.copy(
+                drumEnergy = if (hard) 0.95 else 0.1,
+                harshness = if (hard) 0.9 else 0.1,
+            ) }))
+        }
+        val lists = listOf(LocalPlaylist("mix", "Mix", songs))
+        val choices = (0 until 24).map { seed ->
+            val dj = Dj(Profile(lists, emptyList(), emptyList(), emptyList(), now, utc), noCatalog,
+                Memory(null), this, Random(seed), analysisCache = cache)
+            dj.startFrom(Track("inicio", "Tema inicio", listOf("inicio"), listOf("inicio")))
+            checkNotNull(dj.next()).id
+        }
+        assertTrue("Selecciones: $choices", choices.all { it in similar })
+    }
+
+    @Test
+    fun noStyleMatchStillAllowsTheOnlyRemainingArtist() = runBlocking {
+        val songs = listOf("inicio", "otro").map { Heard(it, "Tema $it", it, null, it) }
+        val dj = Dj(Profile(listOf(LocalPlaylist("mix", "Mix", songs)), emptyList(), emptyList(), emptyList(), now, utc),
+            noCatalog, Memory(null), this, Random(7), genreOf = { if (it.id == "inicio") "Rock" else "Pop" })
+        dj.startFrom(Track("inicio", "Tema inicio", listOf("inicio"), listOf("inicio")))
+        assertEquals("otro", dj.next()?.id)
+    }
+
+    @Test
     fun theKickKeepsImprovingAsMoreOfTheSongIsHeard() {
         val dir = Files.createTempDirectory("oto-tempo-kick").toFile()
         try {

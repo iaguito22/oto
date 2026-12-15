@@ -1,6 +1,9 @@
 package io.github.iaguito22.oto.desktop.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -39,24 +42,20 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     val scope=rememberCoroutineScope()
     val flipped by prefs.sortFlipped.collectAsState(initial=emptySet())
     val wanted by prefs.downloadLists.collectAsState(initial=emptySet())
-    val entries by downloads.entries.collectAsState()
-    val downloadedSongs by prefs.downloadSongs.collectAsState(initial=emptyList())
-    val wantedSongs=downloadedSongs.mapTo(HashSet()){it.id}
     val shuffle=rememberListShuffle(player,list.id)
-    val source by player.source.collectAsState()
-    val now by player.state.collectAsState()
-    val playback=collectionPlayback(source,now.id,now.playing,localId=list.id)
     var menuOpen by remember(list.id){mutableStateOf(false)}
     val shown=remember(list,flipped){ if(list.id in flipped) list.copy(songs=list.songs.reversed()) else list }
     val newest=(list.id==LIKED_ID) != (list.id in flipped)
     val downloaded=list.id in wanted
-    val got=list.songs.count { entries[it.id]?.state==DesktopDownloads.State.Done }
     fun play(index:Int?) {player.playLocal(shown,index,newest)}
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compactHeader = immersive && maxWidth < 560.dp
     val wideHeader = immersive && maxWidth >= 600.dp
     val transport: @Composable () -> Unit = {
+            val source by player.source.collectAsState()
+            val now by player.state.collectAsState()
+            val playback=collectionPlayback(source,now.id,now.playing,localId=list.id)
             Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 FilledIconButton(onClick={if(!player.toggleCollection(localId=list.id))play(null)},
                     modifier=Modifier.size(if(compactHeader)40.dp else 48.dp).semantics { contentDescription=playback.label(list.name) },
@@ -95,7 +94,7 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                     PlaylistMosaic(list,palette.primary,Modifier.size(if(compactHeader)80.dp else 140.dp).then(glow))
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text(list.name,style=if(compactHeader)OtoType.title.copy(fontSize=24.sp,lineHeight=28.sp) else OtoType.display,maxLines=if(immersive)2 else 3,overflow=TextOverflow.Ellipsis)
-                        Text(songCount(list.songs.size) + if(downloaded) { if(got==list.songs.size) " · descargada" else " · descargando ($got de ${list.songs.size})" } else "",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+                        PlaylistSubtitle(list.songs, downloaded, downloads)
                         if(wideHeader && list.songs.isNotEmpty()) transport()
                         if(!immersive && list.songs.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             Button(onClick={play(null)},colors=ButtonDefaults.buttonColors(containerColor=palette.primary,contentColor=Color(0xFF101010))) {Text("Reproducir",fontWeight=FontWeight.SemiBold)}
@@ -124,9 +123,17 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
             val actions=songActions(h,list.id)
             PlaylistContextMenu(actions) {
                 // Como en Oto: carátula, título y artista; sin columnas de tabla.
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable{play(i)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val fill by animateColorAsState(when {
+                    h.id == currentId -> palette.primary.copy(if (hovered) .16f else .09f)
+                    hovered -> LocalDesktopColors.current.bgCardHover
+                    else -> Color.Transparent
+                }, androidx.compose.animation.core.tween(150), label = "playlistHover")
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(fill)
+                    .hoverable(interaction).clickable{play(i)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                     LibraryArt(h.artwork,Modifier.size(48.dp))
-                    Column(Modifier.weight(1f)){Text(h.title,style=OtoType.rowTitle,color=if(h.id==currentId)palette.primary else Color.White,maxLines=1,overflow=TextOverflow.Ellipsis);Text(h.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1,overflow=TextOverflow.Ellipsis)}
+                    Column(Modifier.weight(1f)){Text(h.title,style=OtoType.rowTitle,color=if(h.id==currentId)palette.primary else Color.White,maxLines=1,overflow=TextOverflow.Ellipsis);Text(h.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.64f),maxLines=1,overflow=TextOverflow.Ellipsis)}
                     if(h.id==currentId)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=palette.primary)
                     SongMenuButton(h.title,actions)
                 }
@@ -202,6 +209,16 @@ private fun Modifier.playlistCoverGlow(accent: Color) = drawWithCache {
             }
         }
     }
+}
+
+@Composable
+private fun PlaylistSubtitle(songs: List<Heard>, downloaded: Boolean, downloads: DesktopDownloads) {
+    val suffix = if (!downloaded) "" else {
+        val entries by downloads.entries.collectAsState()
+        val got = remember(songs, entries) { songs.count { entries[it.id]?.state == DesktopDownloads.State.Done } }
+        if (got == songs.size) " · descargada" else " · descargando ($got de ${songs.size})"
+    }
+    Text(songCount(songs.size) + suffix, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
 }
 
 internal fun songCount(count: Int): String = if (count == 1) "1 canción" else "$count canciones"

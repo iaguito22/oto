@@ -148,6 +148,7 @@ class BassSwapFilter(private val cutoffHz: Double = DEFAULT_CUTOFF_HZ) {
     private val lp2 = FloatArray(MAX_CHANNELS)
     private var channels = 0
     private var alpha = 0f
+    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
 
     @Volatile
     var targetCut: Float = 0f
@@ -195,8 +196,8 @@ class BassSwapFilter(private val cutoffHz: Double = DEFAULT_CUTOFF_HZ) {
             for (c in 0 until chCount) {
                 val sample = src.getShort(srcPos) / 32768f
                 srcPos += 2
-                val out = (sample * (1f - g) + highs(sample, c) * g).coerceIn(-1f, 1f)
-                val pcm = (out * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val out = sample * (1f - g) + highs(sample, c) * g
+                val pcm = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(out, 0.98f, 0.9995f)).toShort()
                 dst.putShort(pcm)
             }
         }
@@ -375,6 +376,8 @@ class EchoOutFilterSweepFilter {
         resetState()
     }
 
+    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
+
     private fun updateDelayFrames() {
         val maxFrames = (delayBuffer.size / channels.coerceAtLeast(1)).coerceAtLeast(1)
         delayFrames = ((sampleRate.toLong() * delayMs) / 1000L).toInt().coerceIn(1, maxFrames)
@@ -418,20 +421,26 @@ class EchoOutFilterSweepFilter {
         val frames = src.remaining() / frameBytes
         var srcPos = src.position()
         val ringFrames = (delayBuffer.size / chCount).coerceAtLeast(1)
+        val delayNeeded = delayBuffer.isNotEmpty() &&
+            (smoothedWet >= 1e-5f || targetWet >= 1e-5f || smoothedFeed >= 1e-5f || targetFeed >= 1e-5f)
+        var a = hpAlpha(smoothedCutoffHz)
+        var gain = (1f + a) * 0.5f
         for (f in 0 until frames) {
             stepSmoothers()
-            val coeff = hpCoeff(smoothedCutoffHz)
-            val a = coeff.first
-            val gain = coeff.second
-            val readFrame = (delayWritePos - delayFrames + ringFrames) % ringFrames
+            if ((f and COEFF_STRIDE_MASK) == 0) {
+                a = hpAlpha(smoothedCutoffHz)
+                gain = (1f + a) * 0.5f
+            }
+            var readFrame = delayWritePos - delayFrames
+            if (readFrame < 0) readFrame += ringFrames
             for (c in 0 until chCount) {
-                val sample = src.getShort(srcPos) / 32768f
+                val sample = src.getShort(srcPos) * (1f / 32768f)
                 srcPos += 2
-                val out = processSample(sample, c, chCount, a, gain, readFrame)
-                val pcm = (out * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val out = processSample(sample, c, chCount, a, gain, readFrame, delayNeeded)
+                val pcm = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(out, 0.98f, 0.9995f)).toShort()
                 dst.putShort(pcm)
             }
-            delayWritePos = (delayWritePos + 1) % ringFrames
+            if (++delayWritePos >= ringFrames) delayWritePos = 0
         }
         src.position(srcPos)
     }
@@ -443,20 +452,26 @@ class EchoOutFilterSweepFilter {
         val frames = src.remaining() / frameBytes
         var srcPos = src.position()
         val ringFrames = (delayBuffer.size / chCount).coerceAtLeast(1)
+        val delayNeeded = delayBuffer.isNotEmpty() &&
+            (smoothedWet >= 1e-5f || targetWet >= 1e-5f || smoothedFeed >= 1e-5f || targetFeed >= 1e-5f)
+        var a = hpAlpha(smoothedCutoffHz)
+        var gain = (1f + a) * 0.5f
         for (f in 0 until frames) {
             stepSmoothers()
-            val coeff = hpCoeff(smoothedCutoffHz)
-            val a = coeff.first
-            val gain = coeff.second
-            val readFrame = (delayWritePos - delayFrames + ringFrames) % ringFrames
+            if ((f and COEFF_STRIDE_MASK) == 0) {
+                a = hpAlpha(smoothedCutoffHz)
+                gain = (1f + a) * 0.5f
+            }
+            var readFrame = delayWritePos - delayFrames
+            if (readFrame < 0) readFrame += ringFrames
             for (c in 0 until chCount) {
                 val raw = src.getFloat(srcPos)
                 val sample = if (raw.isFinite()) raw else 0f
                 srcPos += 4
-                val out = processSample(sample, c, chCount, a, gain, readFrame)
+                val out = processSample(sample, c, chCount, a, gain, readFrame, delayNeeded)
                 dst.putFloat(out)
             }
-            delayWritePos = (delayWritePos + 1) % ringFrames
+            if (++delayWritePos >= ringFrames) delayWritePos = 0
         }
         src.position(srcPos)
     }
@@ -468,33 +483,42 @@ class EchoOutFilterSweepFilter {
         smoothedFeed += SMOOTH_RATE * (targetFeed - smoothedFeed)
     }
 
-    private fun hpCoeff(cutoffHz: Float): Pair<Float, Float> {
-        if (cutoffHz <= MIN_CUTOFF_HZ + 1f) return 1f to 1f
-        val a = exp(-2.0 * PI * cutoffHz.toDouble() / sampleRate.toDouble()).toFloat().coerceIn(0f, 0.9999f)
-        return a to ((1f + a) * 0.5f)
+    private fun hpAlpha(cutoffHz: Float): Float {
+        if (cutoffHz <= MIN_CUTOFF_HZ + 1f) return 1f
+        return exp(-2.0 * PI * cutoffHz.toDouble() / sampleRate.toDouble()).toFloat().coerceIn(0f, 0.9999f)
     }
 
-    private fun processSample(sample: Float, ch: Int, chCount: Int, a: Float, gain: Float, readFrame: Int): Float {
+    private fun fastTanh(x: Float): Float {
+        if (x >= 3f) return 1f
+        if (x <= -3f) return -1f
+        val x2 = x * x
+        return x * (27f + x2) / (27f + 9f * x2)
+    }
+
+    private fun processSample(sample: Float, ch: Int, chCount: Int, a: Float, gain: Float, readFrame: Int, delayNeeded: Boolean): Float {
         val hp1 = if (a >= 0.9999f) sample else (gain * (sample - prevIn1[ch]) + a * prevHp1[ch])
         prevIn1[ch] = sample
-        prevHp1[ch] = if (hp1.isFinite()) hp1 else 0f
+        val safeHp1 = if (hp1.isFinite()) hp1 else 0f
+        prevHp1[ch] = safeHp1
 
-        val hp2 = if (a >= 0.9999f) prevHp1[ch] else (gain * (prevHp1[ch] - prevIn2[ch]) + a * prevHp2[ch])
-        prevIn2[ch] = prevHp1[ch]
-        prevHp2[ch] = if (hp2.isFinite()) hp2 else 0f
+        val hp2 = if (a >= 0.9999f) safeHp1 else (gain * (safeHp1 - prevIn2[ch]) + a * prevHp2[ch])
+        prevIn2[ch] = safeHp1
+        val safeHp2 = if (hp2.isFinite()) hp2 else 0f
+        prevHp2[ch] = safeHp2
 
+        if (!delayNeeded) {
+            return (safeHp2 * smoothedDry).coerceIn(-1f, 1f)
+        }
         val readIdx = readFrame * chCount + ch
         val writeIdx = delayWritePos * chCount + ch
-        val delayed = if (delayBuffer.isNotEmpty()) delayBuffer[readIdx] else 0f
-        if (delayBuffer.isNotEmpty()) {
-            val nextDelay = tanh((prevHp2[ch] * smoothedFeed + delayed * feedback).toDouble()).toFloat()
-            delayBuffer[writeIdx] = if (nextDelay.isFinite()) nextDelay else 0f
-        }
-        val wetSample = (prevHp2[ch] * smoothedDry + delayed * smoothedWet).coerceIn(-1f, 1f)
-        return wetSample
+        val delayed = delayBuffer[readIdx]
+        val nextDelay = fastTanh(safeHp2 * smoothedFeed + delayed * feedback)
+        delayBuffer[writeIdx] = if (nextDelay.isFinite()) nextDelay else 0f
+        return (safeHp2 * smoothedDry + delayed * smoothedWet).coerceIn(-1f, 1f)
     }
 
     private companion object {
+        const val COEFF_STRIDE_MASK = 31
         const val MAX_CHANNELS = 8
         const val MIN_CUTOFF_HZ = 20f
         const val MAX_CUTOFF_HZ = 6_000f

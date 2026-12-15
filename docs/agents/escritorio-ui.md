@@ -57,7 +57,7 @@
 
 ## Fondo de escritorio vivo (Ajustes → Extras (beta))
 
-- Apagado por defecto; solo Windows. Se enciende en Extras o en la bandeja («Poner / Quitar fondo vivo»). Código en `desktop/wallpaper/`.
+- Apagado por defecto; solo Windows. Se enciende en Extras o en la bandeja («Poner / Quitar fondo vivo»); la hora y los controles también se muestran u ocultan desde la bandeja («Mostrar / Ocultar hora» y «Mostrar / Ocultar controles»). En «Una ventana» el menú de la bandeja no lleva las entradas de ventanas (Reproductor, Tu música, Letra, Cola); en modular sí (`OtoTray.kt`). Código en `desktop/wallpaper/`.
 - Son elementos encima del fondo de pantalla de siempre, no un fondo nuevo: la ventana va dentro de Progman, justo debajo de los iconos (Windows 11 24H2+) o en el WorkerW clásico, y pinta el fondo actual (registro `WallPaper` o `TranscodedWallpaper`) debajo. Al apagarlo se repinta el fondo de Windows.
 - El fondo vivo dibuja siempre con la gráfica dedicada, aunque «Gráfica dedicada» esté apagada (Iago, 29/11: «lo dejamos así»): con la integrada AMD daba parones de ~0,2 s. El resto de Oto sigue ese ajuste.
 - Esto reproduce el fondo estático de Windows. Con otro fondo animado detrás (Wallpaper Engine, Lively…: una ventana de otro proceso dentro del WorkerW de detrás de los iconos, `WallpaperHost.foreignWallpaper`, mirado cada 3 s) y «Tu fondo actual», la ventana del fondo vivo, la hora y los controles se crean transparentes y no pintan la imagen fija: se ve la animación por debajo (antes salía negro o la imagen fija tapándola, Iago 29/11). Si el otro fondo se abre o se cierra con Oto abierto, las ventanas se rehacen solas. Con «Carátula», «Degradado», «Color» o «Negro» el fondo vivo sigue opaco y tapa al otro.

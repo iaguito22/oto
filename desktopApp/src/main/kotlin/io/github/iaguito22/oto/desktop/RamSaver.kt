@@ -22,8 +22,8 @@ import java.lang.management.ManagementFactory
  */
 internal object RamSaver {
     private val isWindows = System.getProperty("os.name").startsWith("Windows")
-    private val normalFontCache = runCatching { Graphics.fontCacheLimit }.getOrDefault(2 shl 20)
-    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit }.getOrDefault(32 shl 20)
+    private val normalFontCache = runCatching { Graphics.fontCacheLimit.coerceAtMost(1 shl 20) }.getOrDefault(1 shl 20)
+    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit.coerceAtMost(16 shl 20) }.getOrDefault(16 shl 20)
 
     fun apply(enabled: Boolean) {
         ArtworkLoader.setRamSaver(enabled)
@@ -41,8 +41,8 @@ internal object RamSaver {
             vmOption("MinHeapFreeRatio", "5"); vmOption("MaxHeapFreeRatio", "15")
             vmOption("G1PeriodicGCInterval", "20000")
         } else {
-            vmOption("MaxHeapFreeRatio", "70"); vmOption("MinHeapFreeRatio", "40")
-            vmOption("G1PeriodicGCInterval", "0")
+            vmOption("MaxHeapFreeRatio", "30"); vmOption("MinHeapFreeRatio", "15")
+            vmOption("G1PeriodicGCInterval", "60000")
         }
     }
 
@@ -51,8 +51,8 @@ internal object RamSaver {
      * Windows saque de la memoria residente lo que no se toca. Una recolección completa
      * para unos milisegundos el programa, así que solo se hace cuando no hay nada en pantalla.
      */
-    suspend fun trimHidden() = withContext(Dispatchers.Default) {
-        ArtworkLoader.clear()
+    suspend fun trimHidden(clearArtwork: Boolean = true) = withContext(Dispatchers.Default) {
+        if (clearArtwork) ArtworkLoader.clear()
         runCatching { Graphics.purgeAllCaches() }
         System.gc()
         if (isWindows) runCatching {
@@ -65,8 +65,17 @@ internal object RamSaver {
     suspend fun whileHidden() {
         delay(1500)
         while (kotlin.coroutines.coroutineContext.isActive) {
-            trimHidden()
+            trimHidden(clearArtwork = true)
             delay(120_000)
+        }
+    }
+
+    /** En modo normal con la app en bandeja: libera cachés de Skia y memoria residente sin vaciar carátulas. */
+    suspend fun whileHiddenGentle() {
+        delay(8_000)
+        while (kotlin.coroutines.coroutineContext.isActive) {
+            trimHidden(clearArtwork = false)
+            delay(180_000)
         }
     }
 

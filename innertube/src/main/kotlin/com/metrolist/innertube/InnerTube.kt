@@ -32,6 +32,7 @@ import io.ktor.utils.io.jvm.javaio.toByteReadChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -46,12 +47,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 /**
  * Compatibility facade that keeps Metrolist's parsed response models while InnerTubeX owns
@@ -62,6 +67,7 @@ class InnerTube(
 ) {
     private var configuredProxy: Proxy? = null
     private var configuredProxyAuth: String? = null
+    private var ownsClient = client == null
     private var httpClient = client ?: createClient()
     private var innerTubeX = InnerTubeX(httpClient)
     private var transportGeneration = 0L
@@ -128,8 +134,9 @@ class InnerTube(
     private fun recreateTransport() {
         val session = innerTubeX.sessionSnapshot()
         innerTubeX.close()
-        httpClient.close()
+        if (ownsClient) httpClient.close()
         httpClient = createClient()
+        ownsClient = true
         innerTubeX =
             InnerTubeX(httpClient).also { replacement ->
                 replacement.locale = session.locale
@@ -182,7 +189,41 @@ class InnerTube(
                     writeTimeout(60, TimeUnit.SECONDS)
                     protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
                     retryOnConnectionFailure(true)
-                    cache(okhttp3.Cache(File(System.getProperty("java.io.tmpdir"), "http_cache"), 50L * 1024L * 1024L))
+                    addInterceptor { chain ->
+                        val response = chain.proceed(chain.request())
+                        if (!response.isSuccessful || !chain.request().url.encodedPath.endsWith("/player")) {
+                            return@addInterceptor response
+                        }
+                        val encoding = response.header("Content-Encoding")?.trim()?.lowercase(Locale.ROOT)
+                        if (!encoding.isNullOrEmpty() && encoding != "identity" && encoding != "gzip" && encoding != "deflate") {
+                            return@addInterceptor response
+                        }
+                        val body = response.body
+                        val declaredLen = body.contentLength()
+                        if (declaredLen > 10_000_000L) return@addInterceptor response
+                        val contentType = body.contentType()
+                        val rawBytes = body.bytes()
+                        if (rawBytes.size > 10_000_000) {
+                            return@addInterceptor response.newBuilder().body(rawBytes.toResponseBody(contentType)).build()
+                        }
+                        val text = runCatching {
+                            when (encoding) {
+                                "gzip" -> GZIPInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes().toString(Charsets.UTF_8) }
+                                "deflate" -> InflaterInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes().toString(Charsets.UTF_8) }
+                                else -> rawBytes.toString(Charsets.UTF_8)
+                            }
+                        }.getOrNull()
+                        val sanitized = text?.let { AudioFormatSanitizer.sanitizePlayerJson(it) }
+                        if (sanitized == null || sanitized === text) {
+                            return@addInterceptor response.newBuilder().body(rawBytes.toResponseBody(contentType)).build()
+                        }
+                        val outBytes = sanitized.toByteArray(Charsets.UTF_8)
+                        response.newBuilder()
+                            .removeHeader("Content-Encoding")
+                            .header("Content-Length", outBytes.size.toString())
+                            .body(outBytes.toResponseBody(contentType))
+                            .build()
+                    }
                     configuredProxy?.let(::proxy)
                     configuredProxyAuth?.let { auth ->
                         proxyAuthenticator { _, response ->
@@ -257,7 +298,18 @@ class InnerTube(
             if (done != null) {
                 pending -= done.first
                 if (done.second.isSuccess) {
-                    pending.forEach { it.cancel() }
+                    pending.forEach { d ->
+                        d.cancel()
+                        d.invokeOnCompletion {
+                            if (!d.isCancelled) {
+                                runCatching {
+                                    @Suppress("OPT_IN_USAGE")
+                                    val res = d.getCompleted().getOrNull()
+                                    if (res is HttpResponse) res.call.cancel()
+                                }
+                            }
+                        }
+                    }
                     return@coroutineScope done.second.getOrThrow()
                 }
                 last = done.second

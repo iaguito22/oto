@@ -63,14 +63,14 @@ class WholeSongLoadControl(private val mode: () -> QualityMode, private val play
         fun build(): LoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(WHOLE_MS, WHOLE_MS, START_MS, REBUFFER_MS)
             .setTargetBufferBytes(BUFFER_BYTES)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        // 20 min: cualquier canción entera (una sesión de DJ de una hora, a trozos de 20 min).
+        // 20 min: cualquier canción entera (en disco via SimpleCache; en heap acotado a 12 MiB).
         const val WHOLE_MS = 20 * 60 * 1000
         const val START_MS = 1_500
         const val REBUFFER_MS = 4_000
-        const val BUFFER_BYTES = 48 shl 20
+        const val BUFFER_BYTES = 12 shl 20
     }
 }
 

@@ -481,7 +481,7 @@ class Dj(
         /** La salida no puede empezar antes de esto (la que suena solo se alarga hacia delante). */
         minFadeStartMs: Long = 0L,
     ): AdhdSegment? {
-        if (track.id in fullTrackIds) return null
+        if (mode != DjMode.Adhd || track.id in fullTrackIds) return null
         return track.adhdSegment(durationMs, crossfadeMs, mood, sections, audio, fixedStartMs, minFadeStartMs)?.also { seg ->
             picks.lastOrNull { it.track.id == track.id }?.let { it.adhdSegment = seg }
         }
@@ -521,6 +521,8 @@ class Dj(
         outgoingLyrics: Lyrics.Synced? = null,
         incomingLyrics: Lyrics.Synced? = null,
         recentStyles: List<DjBridgeStyle> = emptyList(),
+        stemsAvailable: Boolean = false,
+        longClubFromMs: Long = Long.MAX_VALUE,
     ): DjTransitionPlan {
         val outTanda = tandaOf(outgoing.id)
         val inTanda = tandaOf(incoming.id)
@@ -551,6 +553,8 @@ class Dj(
             djMode = mode,
             isDjSession = true,
             recentStyles = recentStyles,
+            stemsAvailable = stemsAvailable,
+            longClubFromMs = longClubFromMs,
         )
     }
 
@@ -775,6 +779,7 @@ class Dj(
                 tempoOf(prev.candidate.track.id),
                 tempoOf(cur.candidate.track.id),
                 maxStretchPct = incomingStretchLimit(cur),
+                allowDualDeck = true,
             ).let { v ->
                 if (v.fit != DjTempoMatch.TempoFit.Fits) return@let v
                 fastMixBlock(prev.candidate.track.id, cur.candidate.track.id) { cur.adhdSegment?.startMs ?: 0L }
@@ -870,7 +875,7 @@ class Dj(
      * sabe). En el DJ normal no se mira: mezcla cada 3–4 minutos y elegir así le quitaría variedad.
      */
     private fun fastMixBlock(prevId: String, curId: String, entry: () -> Long): DjTempoMatch.TempoFit? {
-        if (mode != DjMode.Adhd) return null
+        if (mode != DjMode.Adhd && mode != DjMode.Club) return null
         val b = analysisCache?.get(curId) ?: return null
         if (DjHarmonic.harmonicCompatibility(analysisCache.get(prevId), b) < DjTempoMatch.MIN_BEAT_MATCH_HARMONY) {
             return DjTempoMatch.TempoFit.KeyClash
@@ -1379,20 +1384,39 @@ class Dj(
             .filter { it.songs.isNotEmpty() && allowed(it.key) }
             .toMutableList()
         while (artists.isNotEmpty()) {
-            val bases = artists.associateWith { artist ->
-                if (artist.songs.values.none(::ok)) 0.0 else (region[artist.key] ?: 0.0).coerceAtLeast(0.05) *
+            val valid = artists.associateWith { it.songs.values.filter(::ok) }.filterValues { it.isNotEmpty() }
+            val bases = valid.keys.associateWith { artist ->
+                (region[artist.key] ?: 0.0).coerceAtLeast(0.05) *
                     artist.affinity.pow(0.45) *
                     artistRepeatWeight(artist.key) *
                     branchMultiplier(artist.key, setOf(artist.key), artist.vibe) *
                     artistGenreShare(artist) *
                     looseArtistGenreFit(artist)
             }
-            val topBase = bases.values.maxOrNull() ?: 0.0
-            val a = weighted(artists) { artist ->
-                val base = bases[artist] ?: 0.0
-                if (base <= 0.0) 0.0 else base * artistTempoBias(artist.songs.values.filter(::ok), plausible = base >= STYLE_PLAUSIBLE * topBase)
-            } ?: return null
-            val t = styleThenTempo(a.songs.values.filter(::ok), { track ->
+            val topBase = bases.values.maxOrNull() ?: return null
+            val weights = valid.mapValues { (artist, songs) ->
+                val base = bases.getValue(artist)
+                if (base <= 0.0) 0.0 else base * artistTempoBias(songs, plausible = base >= STYLE_PLAUSIBLE * topBase)
+            }
+            val first = weighted(valid.keys) { weights.getValue(it) } ?: return null
+            // Con un solo tema por artista, filtrar por estilo después del sorteo ya no servía.
+            // Solo buscamos otra opción si todas las canciones del elegido chocan. Mantenemos
+            // la tanda y los pesos. Si no hay alternativa conservamos la primera elección.
+            val matching = matchingStyle(valid.getValue(first)) { it }
+            val alternatives = if (matching.isEmpty()) {
+                valid.filterKeys { it != first && bases.getValue(it) >= STYLE_PLAUSIBLE * topBase }
+                    .mapValues { (_, songs) -> matchingStyle(songs) { it } }
+                    .filterValues { it.isNotEmpty() }
+            } else emptyMap()
+            // Cuando hay que cambiar, una coincidencia conocida aporta más que una etiqueta ausente.
+            val sameGenre = if (alternatives.isEmpty()) null else effectiveLastPick()?.let { genreOf(it.track) }
+            val confirmed = if (sameGenre == null) emptyMap() else alternatives.mapValues { (_, songs) ->
+                songs.filter { genreOf(it) == sameGenre }
+            }.filterValues { it.isNotEmpty() }
+            val pool = confirmed.ifEmpty { alternatives }
+            val a = weighted(pool.keys) { weights.getValue(it) } ?: first
+            val songs = pool[a] ?: matching.ifEmpty { valid.getValue(first) }
+            val t = styleThenTempo(songs, { track ->
                 (profile.weight[track.key] ?: 1.0).pow(0.65) *
                     forgotten(track) *
                     moodFit(track, setOf(a.key)) *
@@ -1529,30 +1553,40 @@ class Dj(
 
         val prevGenre = genreOf(prev.track)
         val candGenre = genreOf(track)
-        val genreBonus = if (prevGenre != null && candGenre != null && prevGenre == candGenre) 0.14 else 0.0
-
         val prevAudio = analysisCache?.get(prev.track.id)
         val candAudio = analysisCache?.get(track.id)
         val contrastRelax = if (::anchor.isInitialized && block == 0) 0.5 else 1.0
+        val vibeMatch = VibeCompatibility.evaluate(prevAudio, candAudio, prevGenre, candGenre)
+        val genreBonus = when (vibeMatch.sameGenre) {
+            true -> 0.22
+            false -> -0.34 * contrastRelax
+            null -> 0.0
+        }
         val harmAdj = if (prevAudio != null && candAudio != null && prevAudio.keyConfidence >= 0.25 && candAudio.keyConfidence >= 0.25) {
-            ((DjHarmonic.harmonicCompatibility(prevAudio, candAudio) - 0.55) * 0.36 * contrastRelax)
+            val h = DjHarmonic.harmonicCompatibility(prevAudio, candAudio)
+            val clubBoost = if (mode == DjMode.Club && h >= 0.80) 0.22 else 0.0
+            ((h - 0.55) * (if (mode == DjMode.Club) 0.50 else 0.36) * contrastRelax) + clubBoost
         } else 0.0
 
         val lufsAdj = if (prevAudio != null && candAudio != null) {
             val ld = abs(prevAudio.integratedLufs - candAudio.integratedLufs)
             when {
                 ld <= 3.5 -> 0.05
-                ld >= 7.5 -> -0.09 * contrastRelax
+                ld >= 7.5 -> -0.10 * contrastRelax
                 else -> 0.0
             }
         } else 0.0
 
-        val timbreAdj = if (prevAudio != null && candAudio != null && prevAudio.bars.isNotEmpty() && candAudio.bars.isNotEmpty()) {
-            val tailA = prevAudio.bars.takeLast(minOf(8, prevAudio.bars.size))
-            val headB = candAudio.bars.take(minOf(8, candAudio.bars.size))
-            val hDiff = abs(tailA.map { it.harshness }.average() - headB.map { it.harshness }.average())
-            val tDiff = abs(tailA.map { it.tonalBrightness }.average() - headB.map { it.tonalBrightness }.average())
-            if (hDiff > 0.36 || tDiff > 1.70) -0.12 * contrastRelax else 0.0
+        val timbreAdj = if (prevAudio != null && candAudio != null) {
+            val acousticAdj = (vibeMatch.score - 0.58) * 0.32 * contrastRelax
+            val tailShock = if (prevAudio.bars.isNotEmpty() && candAudio.bars.isNotEmpty()) {
+                val tailA = prevAudio.bars.takeLast(minOf(8, prevAudio.bars.size))
+                val headB = candAudio.bars.take(minOf(8, candAudio.bars.size))
+                val hDiff = abs(tailA.map { it.harshness }.average() - headB.map { it.harshness }.average())
+                val tDiff = abs(tailA.map { it.tonalBrightness }.average() - headB.map { it.tonalBrightness }.average())
+                if (hDiff > 0.36 || tDiff > 1.70) -0.12 * contrastRelax else 0.0
+            } else 0.0
+            acousticAdj + tailShock
         } else 0.0
 
         val lyricAdj = if (lyricsPeek != null && DjLyricMatcher.hasSharedSingablePhrase(lyricsPeek.invoke(prev.track.id), lyricsPeek.invoke(track.id))) {
@@ -1612,37 +1646,59 @@ class Dj(
             b.kickKnown && a.kickKnown -> 1.1
             else -> 1.0
         }
-        // DJ rápido: con el tempo dentro, que tampoco lo cierren el tono o la falta de bombo donde entra. Si lo
-        // cierran, cuenta como un tempo lejos (por debajo de una sin medir, que aún puede encajar).
-        val fastBlocked = stretch <= DjTempoMatch.MAX_STRETCH_INSTRUMENTAL_PCT &&
+        // DJ ADHD / DJ Club: con el tempo dentro, que tampoco lo cierren el tono o la falta de bombo donde entra.
+        val dualAllowed = stretch <= DjTempoMatch.MAX_DUAL_STRETCH_VOCAL_PCT
+        val fastBlocked = dualAllowed &&
             fastMixBlock(prev.track.id, track.id) { entryOf(track) } != null
+        val effBpmB = DjHarmonic.bpmRelation(a.bpm, b.bpm).effectiveBpmB
+        val clubBpmLadder = if (mode == DjMode.Club && effBpmB in (a.bpm - 2.0)..(a.bpm + 6.0)) 0.28 else 0.0
+        val modeWeight = when (mode) {
+            DjMode.Club -> 1.45
+            DjMode.Adhd -> 1.25
+            DjMode.Normal -> 1.0
+        }
         val gain = when {
             fastBlocked -> -0.35
             stretch <= 4.0 -> 1.35
-            stretch <= DjTempoMatch.MAX_STRETCH_PCT -> 0.95
-            // Solo se cuadra si entra sin voz (mismo criterio que la revisión de la cola: si no, la elige y luego la cambia).
-            stretch <= DjTempoMatch.MAX_STRETCH_INSTRUMENTAL_PCT &&
-                stretchLimitOf(track.id, entryOf(track)) > DjTempoMatch.MAX_STRETCH_PCT -> 0.95
-            stretch <= 14.0 -> 0.10
-            stretch >= 20.0 -> -0.68
+            stretch <= DjTempoMatch.MAX_STRETCH_PCT -> 1.05
+            stretch <= DjTempoMatch.MAX_DUAL_STRETCH_VOCAL_PCT -> 0.88
+            stretch <= DjTempoMatch.MAX_DUAL_STRETCH_INSTRUMENTAL_PCT &&
+                stretchLimitOf(track.id, entryOf(track)) > DjTempoMatch.MAX_STRETCH_PCT -> 0.80
+            stretch <= 16.0 -> 0.08
+            stretch >= 22.0 -> -0.68
             else -> -0.35
-        }.let { if (it > 0.0) it * kickFactor * (if (sure) 1.0 else 0.65) else it } *
-            (if (mode == DjMode.Adhd) 1.25 else 1.0)
+        }.let { if (it > 0.0) (it + clubBpmLadder) * kickFactor * (if (sure) 1.0 else 0.65) else it } * modeWeight
         val lyric = if (lyricsPeek != null && DjLyricMatcher.hasSharedSingablePhrase(lyricsPeek.invoke(prev.track.id), lyricsPeek.invoke(track.id))) 0.35 else 0.0
         return (1.0 + gain + lyric).coerceIn(0.22, 3.0)
     }
 
     /**
      * Cómo encaja [track] en tempo detrás de la última de la cola (o la que suena), con los mismos límites que la
-     * revisión de la cola: Fits, lejos (estirar de más, sin bombo, sin pulso o, en DJ rápido, tonos que chocan) o Unknown
-     * (sin medir). null si el tempo no cuenta: la saliente no se puede cuadrar con nada o no hay saliente.
+     * revisión de la cola: Fits, lejos (estirar de más, sin bombo, sin pulso o, en DJ ADHD/Club, tonos que chocan) o
+     * Unknown (sin medir). null si el tempo no cuenta: la saliente no se puede cuadrar con nada o no hay saliente.
      */
     private fun tempoVerdictOf(track: Track): DjTempoMatch.TempoVerdict? {
         val prev = effectiveLastPick() ?: return null
-        val v = DjTempoMatch.tempoVerdict(tempoOf(prev.track.id), tempoOf(track.id), stretchLimitOf(track.id, entryOf(track)))
+        val v = DjTempoMatch.tempoVerdict(
+            tempoOf(prev.track.id),
+            tempoOf(track.id),
+            stretchLimitOf(track.id, entryOf(track)),
+            allowDualDeck = true,
+        )
         if (v.fit == DjTempoMatch.TempoFit.NotApplicable) return null
         if (v.fit != DjTempoMatch.TempoFit.Fits) return v
         return fastMixBlock(prev.track.id, track.id) { entryOf(track) }?.let { v.copy(fit = it) } ?: v
+    }
+
+    private fun <T> matchingStyle(items: List<T>, track: (T) -> Track): List<T> {
+        val prev = effectiveLastPick() ?: return items
+        val prevGenre = genreOf(prev.track)
+        val prevAudio = analysisCache?.get(prev.track.id)
+        if (prevGenre == null && prevAudio == null) return items
+        return items.filter { item ->
+            val tr = track(item)
+            VibeCompatibility.evaluate(prevAudio, analysisCache?.get(tr.id), prevGenre, genreOf(tr)).isCompatible
+        }
     }
 
     /**
@@ -1652,10 +1708,11 @@ class Dj(
      */
     private fun <T> tempoGate(items: List<T>, track: (T) -> Track): List<T> {
         if (items.size < 2) return items
-        val verdicts = items.map { it to tempoVerdictOf(track(it)) }
-        if (verdicts.all { it.second == null }) return items
+        val vibePool = matchingStyle(items, track).ifEmpty { items }
+        val verdicts = vibePool.map { it to tempoVerdictOf(track(it)) }
+        if (verdicts.all { it.second == null }) return vibePool
         verdicts.filter { it.second?.fit == DjTempoMatch.TempoFit.Fits }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return it }
-        return verdicts.filter { it.second?.fit == DjTempoMatch.TempoFit.Unknown || it.second == null }.map { it.first }.ifEmpty { items }
+        return verdicts.filter { it.second?.fit == DjTempoMatch.TempoFit.Unknown || it.second == null }.map { it.first }.ifEmpty { vibePool }
     }
 
     /**
@@ -2077,7 +2134,13 @@ class Dj(
         memory.anchors[a.key] = now
         block = 0
         skips = 0
-        blockLen = if (mode == DjMode.Adhd) random.nextInt(3, 6) else random.nextInt(4, 7)
+        // Tandas cohesionadas por vibe (en Descubrir más cortas para variar antes; el usuario tiene botón para saltar tanda).
+        blockLen = when {
+            mood == DjMood.Descubrir -> random.nextInt(4, 7)
+            mode == DjMode.Adhd -> random.nextInt(5, 9)
+            mode == DjMode.Club -> random.nextInt(7, 12)
+            else -> random.nextInt(5, 9)
+        }
         val before = region.keys.toSet()
         region.clear()
         region[a.key] = 1.0

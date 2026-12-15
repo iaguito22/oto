@@ -2,23 +2,30 @@ package io.github.iaguito22.oto.lyrics
 
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
-import java.io.FileNotFoundException
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -46,6 +53,8 @@ object LyricsSource {
         val transient = AtomicBoolean(false)
         suspend fun <T> attempt(name: String, block: suspend () -> T?): T? = try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             Timber.w(e, "Letra: $name no contesta")
             transient.set(true)
@@ -55,29 +64,34 @@ object LyricsSource {
             null
         }
         val title = cleanTitle(q.title)
-        // Las tres a la vez: una tras otra eran hasta 15 s cuando lyricsplus no la tenía (LRCLIB tarda a veces 9).
-        // Se sigue eligiendo en el mismo orden; lo que sobra se descarta.
-        // Van en [background] porque una petición en curso no se puede cortar: así no hay que esperarlas.
-        val lpA = background.async { attempt("lyricsplus") { lyricsPlus(title, q) } }
-        val neA = background.async { attempt("netease") { netease(title, q) } }
-        val lrcA = background.async { attempt("lrclib") { lrclib(title, q) } }
-        val lp = lpA.await()
-        if (lp.byWord()) return@withContext Fetched(lp, true)
-        val ne = neA.await()
-        if (ne.byWord()) return@withContext Fetched(ne, true)
-        val lrc = lrcA.await()
-        listOf(lp, lrc, ne).firstOrNull { it is Lyrics.Synced }?.let { return@withContext Fetched(it, !transient.get()) }
-        val plain = listOf(lp, lrc).firstOrNull { it is Lyrics.Plain } ?: attempt("youtube") { youtube(q.id) }
-        Fetched(plain ?: if (transient.get()) null else Lyrics.Missing, !transient.get())
+        // Las tres a la vez en un coroutineScope cancelable: en cuanto una da tiempos por palabra,
+        // se cancelan las demás peticiones HTTP en curso (ahorra red, batería y CPU en cada cambio de canción).
+        coroutineScope {
+            val lpA = async { attempt("lyricsplus") { lyricsPlus(title, q) } }
+            val neA = async { attempt("netease") { netease(title, q) } }
+            val lrcA = async { attempt("lrclib") { lrclib(title, q) } }
+            val lp = lpA.await()
+            if (lp.byWord()) {
+                neA.cancel(); lrcA.cancel()
+                return@coroutineScope Fetched(lp, true)
+            }
+            val ne = neA.await()
+            if (ne.byWord()) {
+                lrcA.cancel()
+                return@coroutineScope Fetched(ne, true)
+            }
+            val lrc = lrcA.await()
+            listOf(lp, lrc, ne).firstOrNull { it is Lyrics.Synced }?.let { return@coroutineScope Fetched(it, !transient.get()) }
+            val plain = listOf(lp, lrc).firstOrNull { it is Lyrics.Plain } ?: attempt("youtube") { youtube(q.id) }
+            Fetched(plain ?: if (transient.get()) null else Lyrics.Missing, !transient.get())
+        }
     }
-
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun Lyrics?.byWord() = this is Lyrics.Synced && wordByWord
 
     // ---- lyricsplus -------------------------------------------------------------------------------
 
-    internal fun lyricsPlus(title: String, q: LyricsQuery): Lyrics? {
+    internal suspend fun lyricsPlus(title: String, q: LyricsQuery): Lyrics? {
         val params = buildString {
             append("title=").append(enc(title)).append("&artist=").append(enc(firstArtist(q.artist)))
             append("&album=").append(enc(q.album.orEmpty()))
@@ -94,11 +108,13 @@ object LyricsSource {
                     get(url, timeout = 9000)
                 } catch (e: IOException) {
                     if (e.message != "HTTP 429") throw e
-                    Thread.sleep(LP_WAIT_MS)
+                    delay(LP_WAIT_MS)
                     get(url, timeout = 9000)
                 }
                 json = JSONObject(body ?: return null) // 404: el espejo tampoco la tiene
                 break
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.w(e, "Letra: lyricsplus %s", host)
                 lpDown[host] = System.currentTimeMillis() + if (e.message == "HTTP 429") LP_QUOTA_MS else LP_ERROR_MS
@@ -160,7 +176,7 @@ object LyricsSource {
 
     // ---- Netease ----------------------------------------------------------------------------------
 
-    internal fun netease(title: String, q: LyricsQuery): Lyrics? {
+    internal suspend fun netease(title: String, q: LyricsQuery): Lyrics? {
         val firstArtist = q.artist.split(", ", " & ", " x ").first()
         val search = JSONObject(get("https://music.163.com/api/search/get?type=1&limit=8&s=${enc("$title $firstArtist")}") ?: return null)
         val songs = search.optJSONObject("result")?.optJSONArray("songs") ?: return null
@@ -247,35 +263,39 @@ object LyricsSource {
 
     // ---- LRCLIB -----------------------------------------------------------------------------------
 
-    internal fun lrclib(title: String, q: LyricsQuery): Lyrics? {
+    internal suspend fun lrclib(title: String, q: LyricsQuery): Lyrics? = coroutineScope {
         val secs = (q.durationMs / 1000.0).roundToInt()
         val artist = firstArtist(q.artist)
-        // La exacta (título, artista y duración); si no, buscando, y si tampoco, buscando todo junto.
-        val direct = retry { get("https://lrclib.net/api/get?track_name=${enc(title)}&artist_name=${enc(artist)}" + (if (secs > 0) "&duration=$secs" else "")) }
-            ?.let(::JSONObject)
         fun matches(item: JSONObject): Boolean {
-            val foundTitle=item.optString("trackName")
-            val foundArtist=item.optString("artistName")
-            return foundTitle.isNotBlank() && sameTrackTitle(title,foundTitle) && sameTrackArtist(artist,foundArtist) && (secs <= 0 || abs(item.optDouble("duration") - secs) <= 3)
+            val foundTitle = item.optString("trackName")
+            val foundArtist = item.optString("artistName")
+            return foundTitle.isNotBlank() && sameTrackTitle(title, foundTitle) && sameTrackArtist(artist, foundArtist) && (secs <= 0 || abs(item.optDouble("duration") - secs) <= 3)
         }
-        val exact = direct?.takeIf(::matches)
-        // También con la exacta se buscan las demás: cada letra de LRCLIB la sube alguien y la exacta puede ir
-        // desplazada (medido 19/11: «Faint», la exacta a 30,58 s y otras 14 versiones a 29,0 ± 0,4 s).
-        val found = sequenceOf(
-            "https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(artist)}",
-            "https://lrclib.net/api/search?q=${enc("$title $artist")}",
-        ).map { url ->
-            val arr = retry { get(url) }?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return@map emptyList()
+        // En paralelo: /api/get y /api/search?track_name=... se necesitan ambos cuando hay consenso.
+        val directA = async {
+            retry { get("https://lrclib.net/api/get?track_name=${enc(title)}&artist_name=${enc(artist)}" + (if (secs > 0) "&duration=$secs" else "")) }
+                ?.let(::JSONObject)
+        }
+        val search1A = async {
+            val arr = retry { get("https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(artist)}") }
+                ?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return@async emptyList()
             (0 until arr.length()).map(arr::getJSONObject).filter(::matches)
-        }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        val hit = pickLrclib(exact, found, secs) ?: return null
+        }
+        val exact = directA.await()?.takeIf(::matches)
+        val firstFound = search1A.await()
+        val found = if (firstFound.isNotEmpty()) firstFound else {
+            val arr = retry { get("https://lrclib.net/api/search?q=${enc("$title $artist")}") }
+                ?.let { runCatching { JSONArray(it) }.getOrNull() }
+            if (arr == null) emptyList() else (0 until arr.length()).map(arr::getJSONObject).filter(::matches)
+        }
+        val hit = pickLrclib(exact, found, secs) ?: return@coroutineScope null
         val synced = hit.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
         if (synced != null) {
             val lines = parseLrc(synced)
-            if (lines.isNotEmpty()) return Lyrics.Synced(lines, "LRCLIB")
+            if (lines.isNotEmpty()) return@coroutineScope Lyrics.Synced(lines, "LRCLIB")
         }
-        val plain = hit.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" } ?: return null
-        return Lyrics.Plain(plain.trim().lines(), "LRCLIB")
+        val plain = hit.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" } ?: return@coroutineScope null
+        Lyrics.Plain(plain.trim().lines(), "LRCLIB")
     }
 
     private fun JSONObject.syncedOrNull(): String? = optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
@@ -290,12 +310,11 @@ object LyricsSource {
         val synced = all.filter { it.syncedOrNull() != null }
         if (synced.isEmpty()) return exact ?: all.firstOrNull()
         fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
-        val firstText = (exact?.takeIf { it.syncedOrNull() != null } ?: synced.first()).syncedOrNull()!!
-            .let { parseStamps(it).firstOrNull { (_, text) -> norm(text).isNotEmpty() }?.second }?.let(::norm)
-        val timed = if (firstText == null) emptyList() else synced.mapNotNull { item ->
-            parseStamps(item.syncedOrNull()!!).firstOrNull { (_, text) -> norm(text) == firstText }?.let { item to it.first }
-        }
         val preferred = exact?.takeIf { it.syncedOrNull() != null } ?: synced.first()
+        val firstText = firstNormalizedStamp(preferred.syncedOrNull()!!, ::norm)?.second
+        val timed = if (firstText == null) emptyList() else synced.mapNotNull { item ->
+            findStampTimeForText(item.syncedOrNull()!!, firstText, ::norm)?.let { item to it }
+        }
         if (timed.size < 3) return preferred
         val median = timed.map { it.second }.sorted()[timed.size / 2]
         val preferredAt = timed.firstOrNull { it.first === preferred }?.second
@@ -304,14 +323,37 @@ object LyricsSource {
             .thenBy { if (secs > 0) abs(it.first.optDouble("duration") - secs) else 0.0 }).first
     }
 
-    private const val LRC_AGREE_MS = 500L
+    /** Lee perezosamente solo las primeras líneas hasta encontrar la primera frase con texto, sin parsear ni ordenar toda la canción. */
+    private inline fun firstNormalizedStamp(src: String, norm: (String) -> String): Pair<Long, String>? {
+        for (raw in src.lineSequence()) {
+            val firstMatch = LRC_TIME.find(raw) ?: continue
+            var lastMatch = firstMatch
+            while (true) { lastMatch = lastMatch.next() ?: break }
+            val text = raw.substring(lastMatch.range.last + 1).trim()
+            val n = norm(text)
+            if (n.isNotEmpty()) {
+                val ms = firstMatch.groupValues[1].toLong() * 60_000 + (firstMatch.groupValues[2].replace(':', '.').toDouble() * 1000).toLong()
+                return ms to n
+            }
+        }
+        return null
+    }
 
-    private fun parseStamps(src: String): List<Pair<Long, String>> = src.lines().flatMap { raw ->
-        val times = LRC_TIME.findAll(raw).toList()
-        if (times.isEmpty()) return@flatMap emptyList()
-        val text = raw.substring(times.last().range.last + 1).trim()
-        times.map { (it.groupValues[1].toLong() * 60_000 + (it.groupValues[2].replace(':', '.').toDouble() * 1000).toLong()) to text }
-    }.sortedBy { it.first }
+    /** Busca perezosamente el primer sello temporal cuya frase normalizada coincide con [target]. */
+    private inline fun findStampTimeForText(src: String, target: String, norm: (String) -> String): Long? {
+        for (raw in src.lineSequence()) {
+            val firstMatch = LRC_TIME.find(raw) ?: continue
+            var lastMatch = firstMatch
+            while (true) { lastMatch = lastMatch.next() ?: break }
+            val text = raw.substring(lastMatch.range.last + 1).trim()
+            if (norm(text) == target) {
+                return firstMatch.groupValues[1].toLong() * 60_000 + (firstMatch.groupValues[2].replace(':', '.').toDouble() * 1000).toLong()
+            }
+        }
+        return null
+    }
+
+    private const val LRC_AGREE_MS = 500L
 
     private val LRC_TIME = Regex("""\[(\d+):(\d+(?:[.:]\d+)?)]""")
 
@@ -426,16 +468,24 @@ object LyricsSource {
      * La pronunciación debajo de cada línea en japonés, chino y coreano (Google Translate, una petición por cada 25
      * líneas) y en cirílico (tabla local). Clave: el texto de la voz. null si falló: se reintenta (3, 10 y 30 s).
      */
+    private val CJK_LANG_PREFIX = Regex("^(ja|zh|ko)")
+    private val PIPE_SEP = Regex("""\s*\|\s*""")
+
     suspend fun romanize(lines: List<Line>, lang: String?): Map<String, String>? = withContext(Dispatchers.IO) {
         val texts = lines.map { it.text }.filter { it.isNotBlank() }.distinct()
-        val out = HashMap<String, String>()
+        val out = ConcurrentHashMap<String, String>()
         texts.filter { !CJK.containsMatchIn(it) && CYRILLIC.containsMatchIn(it) }.forEach { out[it] = cyrLatin(it) }
         val cjk = texts.filter { CJK.containsMatchIn(it) }
-        val sl = lang?.takeIf { Regex("^(ja|zh|ko)").containsMatchIn(it) } ?: "auto"
+        if (cjk.isEmpty()) return@withContext out
+        val sl = lang?.takeIf { CJK_LANG_PREFIX.containsMatchIn(it) } ?: "auto"
         for (tries in 0..3) {
             try {
-                cjk.chunked(25).forEach { askRomanization(it, sl, out) }
+                coroutineScope {
+                    cjk.chunked(25).map { chunk -> async { askRomanization(chunk, sl, out) } }.awaitAll()
+                }
                 return@withContext out
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.w(e, "Romanización")
                 if (tries == 3) return@withContext null
@@ -446,12 +496,12 @@ object LyricsSource {
     }
 
     // Líneas separadas por « | », que sobrevive a la romanización; si un bloque no casa línea a línea, a mitades.
-    private fun askRomanization(part: List<String>, sl: String, out: MutableMap<String, String>) {
+    private suspend fun askRomanization(part: List<String>, sl: String, out: MutableMap<String, String>) {
         val q = part.joinToString(" | ") { it.replace('|', ' ') }
         val body = get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=en&dt=rm&q=${enc(q)}") ?: throw IOException("404")
         val first = JSONArray(body).optJSONArray(0) ?: JSONArray()
         val joined = (0 until first.length()).joinToString("") { i -> first.optJSONArray(i)?.optString(3)?.takeIf { it != "null" }.orEmpty() }
-        val res = joined.split(Regex("""\s*\|\s*"""))
+        val res = joined.split(PIPE_SEP)
         if (res.size == part.size) {
             // Las comillas japonesas 「」 vuelven como ` y ': se dejan como comillas de verdad.
             part.forEachIndexed { i, t ->
@@ -477,35 +527,78 @@ object LyricsSource {
 
     // ---- Red ------------------------------------------------------------------------------------
 
-    /** El cuerpo, o null si es un 404. Otros errores lanzan IOException. */
-    private fun get(url: String, timeout: Int = 7000): String? {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = timeout
-        c.readTimeout = timeout
-        c.setRequestProperty("User-Agent", "Oto (https://github.com/iaguito22/oto)")
-        try {
-            val code = c.responseCode
-            if (code == 404) return null
-            if (code !in 200..299) throw IOException("HTTP $code")
-            // lyricsplus manda gzip sin Content-Encoding: se mira la firma.
-            val bytes = c.inputStream.use { it.readBytes() }
-            val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) GZIPInputStream(bytes.inputStream()).use { it.readBytes() } else bytes
-            return String(raw, Charsets.UTF_8)
-        } catch (e: FileNotFoundException) {
-            return null
-        } finally {
-            c.disconnect()
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val httpClient9s: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(9, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** El cuerpo, o null si es un 404. Otros errores lanzan IOException. Cancelable con la corrutina. */
+    private suspend fun get(url: String, timeout: Int = 7000): String? {
+        val client = when (timeout) {
+            7000 -> httpClient
+            9000 -> httpClient9s
+            else -> httpClient.newBuilder()
+                .connectTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Oto (https://github.com/iaguito22/oto)")
+            .build()
+        val call = client.newCall(req)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            val code = res.code
+                            if (code == 404) {
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
+                            if (code !in 200..299) {
+                                if (cont.isActive) cont.resumeWithException(IOException("HTTP $code"))
+                                return
+                            }
+                            // lyricsplus manda gzip sin Content-Encoding: se mira la firma.
+                            val bytes = res.body?.bytes() ?: ByteArray(0)
+                            val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                                GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
+                            } else bytes
+                            if (cont.isActive) cont.resume(String(raw, Charsets.UTF_8))
+                        }
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                }
+            })
         }
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** LRCLIB a veces contesta 503 si se le pregunta seguido: un segundo y otra vez. */
-    private fun <T> retry(block: () -> T): T = try {
+    private suspend fun <T> retry(block: suspend () -> T): T = try {
         block()
     } catch (e: IOException) {
         if (e.message?.startsWith("HTTP 5") != true) throw e
-        Thread.sleep(1200)
+        delay(1200)
         block()
     }
 

@@ -7,14 +7,22 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -54,6 +62,7 @@ val LocalDesktopColors = staticCompositionLocalOf { DesktopColors() }
  * La carátula da un único acento ([primary]); [secondary] y [tertiary] se quedan igual para que ninguna vista
  * reintroduzca un segundo color fijo. [deep] es el fondo neutro, no un color sacado de la portada.
  */
+@Immutable
 data class ArtworkPalette(
     val primary: Color = DefaultAccent,
     val secondary: Color = DefaultAccent,
@@ -66,14 +75,20 @@ data class ArtworkPalette(
  * y el acento dinámico (sin depender de `androidx.palette` de Android).
  */
 object ArtworkLoader {
-    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(48L shl 20) {
+    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(24L shl 20, 64) {
         it.first.width.toLong()*it.first.height*4L
     }
-    // Un mismo mosaico puede pedir una portada varias veces a la vez. Compartir su
-    // carga evita descargas y decodificaciones duplicadas, con un número fijo de cerrojos.
-    private val loads = Array(8) { Mutex() }
+    // Single-flight por clave exacta: las portadas distintas descargan en paralelo sin bloquearse entre sí,
+    // y las peticiones simultáneas de la misma URL comparten una sola descarga y decodificación.
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Pair<ImageBitmap?, ArtworkPalette>>>()
+    private val httpClient: HttpClient by lazy {
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(8))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build()
+    }
     fun setRamSaver(enabled: Boolean) {
-        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(48L shl 20, 96)
+        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(24L shl 20, 64)
     }
 
     /** Suelta todas las carátulas guardadas; las vistas abiertas conservan sus propias referencias. */
@@ -87,32 +102,80 @@ object ArtworkLoader {
 
     suspend fun load(url: String?, size: Int = 544): Pair<ImageBitmap?, ArtworkPalette> {
         if (url.isNullOrBlank()) return null to ArtworkPalette()
-        val targetSize=artworkSize(size)
-        val hiUrl = artworkUrl(url,targetSize)
-        val key="$targetSize:$hiUrl"
+        val targetSize = artworkSize(size)
+        val hiUrl = artworkUrl(url, targetSize)
+        val key = "$targetSize:$hiUrl"
         cache.get(key)?.let { return it }
-        return loads[(key.hashCode() and Int.MAX_VALUE)%loads.size].withLock {
-            cache.get(key)?.let { return@withLock it }
-            withContext(Dispatchers.IO) {
+        val own = CompletableDeferred<Pair<ImageBitmap?, ArtworkPalette>>()
+        val existing = inFlight.putIfAbsent(key, own)
+        if (existing != null) return existing.await()
+        val result = try {
+            cache.get(key) ?: withContext(Dispatchers.IO) {
                 try {
-                    val connection=URI.create(hiUrl).toURL().openConnection().apply { connectTimeout=8000;readTimeout=10000 }
-                    val bytes = connection.getInputStream().use { it.readBytes() }
-                    val skiaImg = Image.makeFromEncoded(bytes)
-                    val bmp = skiaImg.toComposeImageBitmap()
-                    val pal = if(targetSize==544) extractPalette(bmp) else ArtworkPalette()
-                    (bmp to pal).also { cache.put(key,it) }
-                } catch(e:CancellationException) { throw e }
-                catch(_:Exception) { null to ArtworkPalette() }
+                    val req = HttpRequest.newBuilder(URI.create(hiUrl))
+                        .timeout(Duration.ofSeconds(10))
+                        .GET()
+                        .build()
+                    val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray())
+                    if (resp.statusCode() !in 200..299) return@withContext null to ArtworkPalette()
+                    val bytes = resp.body()
+                    Image.makeFromEncoded(bytes).use { skiaImg ->
+                        val pal = if (targetSize == 544) extractPaletteFromSkia(skiaImg) else ArtworkPalette()
+                        val maxDim = maxOf(skiaImg.width, skiaImg.height)
+                        val bmp = if (maxDim > targetSize * 5 / 4) {
+                            val scale = targetSize.toFloat() / maxDim
+                            val dstW = (skiaImg.width * scale).toInt().coerceAtLeast(1)
+                            val dstH = (skiaImg.height * scale).toInt().coerceAtLeast(1)
+                            org.jetbrains.skia.Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
+                                surface.canvas.drawImageRect(
+                                    skiaImg,
+                                    org.jetbrains.skia.Rect.makeWH(skiaImg.width.toFloat(), skiaImg.height.toFloat()),
+                                    org.jetbrains.skia.Rect.makeWH(dstW.toFloat(), dstH.toFloat()),
+                                    org.jetbrains.skia.SamplingMode.LINEAR,
+                                    null,
+                                    true,
+                                )
+                                surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+                            }
+                        } else {
+                            skiaImg.toComposeImageBitmap()
+                        }
+                        (bmp to pal).also { cache.put(key, it) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null to ArtworkPalette()
+                }
             }
+        } catch (e: CancellationException) {
+            inFlight.remove(key, own)
+            own.cancel(e)
+            throw e
         }
+        inFlight.remove(key, own)
+        own.complete(result)
+        return result
     }
 
     internal fun extractPalette(bmp: ImageBitmap): ArtworkPalette {
         val w = bmp.width
         val h = bmp.height
         if (w <= 0 || h <= 0) return ArtworkPalette()
-        val pixels = IntArray(w * h)
-        bmp.readPixels(pixels, 0, 0, w, h)
+        return Image.makeFromBitmap(bmp.asSkiaBitmap()).use { extractPaletteFromSkia(it) }
+    }
+
+    private fun extractPaletteFromSkia(skiaImg: Image): ArtworkPalette {
+        val sampleDim = 40
+        val pixels = IntArray(sampleDim * sampleDim)
+        Surface.makeRasterN32Premul(sampleDim, sampleDim).use { surface ->
+            val src = SkiaRect.makeWH(skiaImg.width.toFloat(), skiaImg.height.toFloat())
+            val dst = SkiaRect.makeWH(sampleDim.toFloat(), sampleDim.toFloat())
+            surface.canvas.drawImageRect(skiaImg, src, dst, SamplingMode.LINEAR, null, true)
+            surface.makeImageSnapshot().use { small ->
+                small.toComposeImageBitmap().readPixels(pixels, 0, 0, sampleDim, sampleDim)
+            }
+        }
 
         // 12 cubetas de tono (cada una cubre 30 grados del círculo cromático)
         val numBins = 12
@@ -124,12 +187,10 @@ object ArtworkLoader {
 
         var sampleCount = 0
         var chromaticCount = 0
-        val step = max(1, (w * h) / 1600)
         var i = 0
 
         while (i < pixels.size) {
-            val px = pixels[i]
-            i += step
+            val px = pixels[i++]
             if ((px ushr 24) < 128) continue
             val r = (px shr 16) and 0xFF
             val g = (px shr 8) and 0xFF
@@ -231,8 +292,5 @@ object ArtworkLoader {
 @Composable
 fun rememberAnimatedPalette(target: ArtworkPalette): ArtworkPalette {
     val p1 = animateColorAsState(target.primary, tween(900)).value
-    val p2 = animateColorAsState(target.secondary, tween(900)).value
-    val p3 = animateColorAsState(target.tertiary, tween(900)).value
-    val deep = animateColorAsState(target.deep, tween(900)).value
-    return ArtworkPalette(primary = p1, secondary = p2, tertiary = p3, deep = deep)
+    return ArtworkPalette(primary = p1, secondary = p1, tertiary = p1, deep = target.deep)
 }

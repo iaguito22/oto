@@ -38,6 +38,7 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
             return JSONObject().put("name", "Oto Desktop").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
                 .put("playing", player.wantsPlayback()).put("buffering", s.buffering).put("duration", s.durationMs).put("position", player.position())
                 .put("volume",player.volume.value).put("index", s.index).put("shuffle", player.shuffle.value).put("loop", player.loop.value)
+                .put("wholeTracks", player.wholeTracks.value.takeIf { it || player.listMixAvailable.value })
                 .put("queue", queueJson(player.queue.value))
                 .put("radioSeed", player.radioSeed())
                 .put("sourceKind", player.source.value?.kind).put("sourceTitle", player.source.value?.title).put("sourceLocal", player.source.value?.local)
@@ -48,6 +49,9 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
         override fun next() = player.next()
         override fun previous() = player.previous()
         override fun seek(ms: Long) = player.seekTo(ms)
+        override fun queueShuffle(on: Boolean) = player.setShuffle(on, null, temporary = true)
+        override fun queueLoop(on: Boolean) = player.setLoop(if (on) LoopMode.All else LoopMode.Off, temporary = true)
+        override fun wholeTracks(on: Boolean) = player.setWholeTracks(on)
         override fun shuffle(on: Boolean) = player.setShuffle(on)
         override fun loop(on: Boolean) = player.setLoop(on)
         override fun skip(index: Int) = player.skipTo(index)
@@ -123,10 +127,22 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
         }
     }
     // Rango fijo antes que aleatorio: así una regla de cortafuegos lo cubre (ver LinkPorts y FirewallHint).
-    val port = LinkPorts.bind(kv.getLong("port", LinkPorts.FIRST.toLong()).toInt()) { link.listen(secret, it) }.also { kv.putLong("port", it.toLong()) }
+    // Inicialización en IO para no bloquear el primer fotograma con bind de sockets ni probe UDP.
+    @Volatile var port: Int = LinkPorts.FIRST
+        private set
     val discoveryPort = LocalDiscovery.PORT
-    private val discovery = LocalDiscovery(scope).also { it.advertise(identity, port) }
-    val host: String = runCatching { DatagramSocket().use { it.connect(InetAddress.getByName("8.8.8.8"), 53); it.localAddress.hostAddress } }.getOrDefault("127.0.0.1")
+    private val discovery = LocalDiscovery(scope)
+    @Volatile var host: String = "127.0.0.1"
+        private set
+    private val networkInit = scope.launch(Dispatchers.IO) {
+        val bound = runCatching {
+            LinkPorts.bind(kv.getLong("port", LinkPorts.FIRST.toLong()).toInt()) { link.listen(secret, it) }
+                .also { kv.putLong("port", it.toLong()) }
+        }.getOrDefault(LinkPorts.FIRST)
+        port = bound
+        discovery.advertise(identity, bound)
+        host = runCatching { DatagramSocket().use { it.connect(InetAddress.getByName("8.8.8.8"), 53); it.localAddress.hostAddress } }.getOrDefault("127.0.0.1")
+    }
     val pairing: String get() = JSONObject().put("oto", 1).put("identity",identity).put("host", host).put("port", port).put("secret", secret).toString()
     suspend fun send(action: String) = link.command(JSONObject().put("action", action))
     suspend fun transferThere() {

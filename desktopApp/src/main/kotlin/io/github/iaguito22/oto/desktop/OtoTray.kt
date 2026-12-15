@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,16 +44,31 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import javax.imageio.ImageIO
 
+/** Alto de cada fila del menú (34 dp + 1 dp de separación). */
+private const val TRAY_ROW = 35
+
+/**
+ * Alto del menú de la bandeja: con canción lleva arriba su tarjeta; con ventanas modulares, las cuatro entradas
+ * (Reproductor, Tu música, Letra, Cola); en Windows, las tres del escritorio (fondo vivo, hora y controles).
+ */
+internal fun trayMenuHeight(hasCard: Boolean, windowEntries: Boolean, desktopEntries: Boolean): Int =
+    (if (hasCard) 385 else 329) - (if (windowEntries) 0 else 4 * TRAY_ROW) + (if (desktopEntries) 3 * TRAY_ROW else 0)
+
+/**
+ * [library], [lyrics] y [queue] son las entradas de las ventanas modulares: en «Una ventana» se pasan a `null`
+ * y no salen (la tarjeta de arriba y el clic en el icono ya abren la ventana).
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: () -> Unit, lyrics: () -> Unit, queue: () -> Unit, quit: () -> Unit,
+internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: (() -> Unit)?, lyrics: (() -> Unit)?, queue: (() -> Unit)?, quit: () -> Unit,
     playing: Boolean, hasSong: Boolean, previous: () -> Unit, playPause: () -> Unit, next: () -> Unit,
     volume: Float, setVolume: (Float) -> Unit, title: String = "", artist: String = "", artwork: String? = null) {
     var menuOpen by remember { mutableStateOf(false) }
     // Con canción, el menú lleva arriba su tarjeta: la altura debe saberse al colocarlo.
     val wallpaperOn by io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore.enabled.collectAsState()
-    val wallpaperRow = if (io.github.iaguito22.oto.desktop.wallpaper.wallpaperSupported) 35 else 0
-    val menuHeight = (if (hasSong && title.isNotBlank()) 385 else 329) + wallpaperRow
+    val widgets by io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore.settings.collectAsState()
+    val windowEntries = library != null && lyrics != null && queue != null
+    val menuHeight = trayMenuHeight(hasSong && title.isNotBlank(), windowEntries, io.github.iaguito22.oto.desktop.wallpaper.wallpaperSupported)
     val currentHeight by rememberUpdatedState(menuHeight)
     var trayIcon by remember { mutableStateOf<TrayIcon?>(null) }
     LaunchedEffect(trayIcon, hasSong, title, artist) {
@@ -96,7 +113,7 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: () -> Unit
                 window.addWindowFocusListener(listener)
                 onDispose { window.removeWindowFocusListener(listener) }
             }
-            Surface(Modifier.fillMaxSize().border(1.dp,Color.White.copy(alpha=.10f),RoundedCornerShape(16.dp)),shape=RoundedCornerShape(16.dp),color=Color(0xFF202520)) {
+            Surface(Modifier.fillMaxSize().border(1.dp,Color.White.copy(alpha=.10f),RoundedCornerShape(16.dp)),shape=RoundedCornerShape(16.dp),color=io.github.iaguito22.oto.desktop.ui.LocalDesktopColors.current.bgSurface) {
                 Column(Modifier.padding(8.dp),verticalArrangement=Arrangement.spacedBy(1.dp)) {
                     Text("Oto",Modifier.padding(start=10.dp,top=4.dp,bottom=5.dp),style=OtoType.rowTitle,color=Color.White)
                     if (hasSong && title.isNotBlank()) {
@@ -104,7 +121,7 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: () -> Unit
                         val interaction=remember { MutableInteractionSource() }
                         val hovered by interaction.collectIsHoveredAsState()
                         Row(Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha=if(hovered) .09f else .05f)).hoverable(interaction)
+                            .background(Color.White.copy(alpha=if(hovered) .105f else .065f)).hoverable(interaction)
                             .clickable(interactionSource=interaction,indication=null,onClickLabel="Abrir reproductor") { menuOpen=false; player() }
                             .padding(horizontal=7.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             LibraryArt(artwork,Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
@@ -143,13 +160,19 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: () -> Unit
                             Text(label,style=OtoType.rowSub,color=Color.White.copy(alpha=.9f))
                         }
                     }
-                    Entry(MobileIcons.play,"Reproductor",player)
-                    Entry(MobileIcons.libraryMusic,"Tu música",library)
-                    Entry(MobileIcons.lyrics,"Letra",lyrics)
-                    Entry(MobileIcons.queueMusic,"Cola",queue)
-                    // fondo de escritorio vivo (Ajustes → Extras): encender y apagar desde aquí
-                    if (io.github.iaguito22.oto.desktop.wallpaper.wallpaperSupported)
+                    // Ventanas modulares: en «Una ventana» no hay varias a las que ir.
+                    if (library != null && lyrics != null && queue != null) {
+                        Entry(MobileIcons.play,"Reproductor",player)
+                        Entry(MobileIcons.libraryMusic,"Tu música",library)
+                        Entry(MobileIcons.lyrics,"Letra",lyrics)
+                        Entry(MobileIcons.queueMusic,"Cola",queue)
+                    }
+                    // fondo de escritorio vivo, hora y controles (Ajustes → Extras): encender y apagar desde aquí
+                    if (io.github.iaguito22.oto.desktop.wallpaper.wallpaperSupported) {
                         Entry(MobileIcons.graphicEq, if (wallpaperOn) "Quitar fondo vivo" else "Poner fondo vivo") { io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore.setEnabled(!wallpaperOn) }
+                        Entry(Icons.Rounded.Schedule, if (widgets.reloj) "Ocultar hora" else "Mostrar hora") { io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore.update { it.copy(reloj = !it.reloj) } }
+                        Entry(Icons.Rounded.MusicNote, if (widgets.controles) "Ocultar controles" else "Mostrar controles") { io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore.update { it.copy(controles = !it.controles) } }
+                    }
                     HorizontalDivider(Modifier.padding(vertical=4.dp),color=Color.White.copy(alpha=.08f))
                     Entry(MobileIcons.close,"Salir de Oto",quit)
                 }

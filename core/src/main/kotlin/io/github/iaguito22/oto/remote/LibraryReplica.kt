@@ -23,90 +23,268 @@ data class LinkedLibraryState(val lists: List<LocalPlaylist>, val likes: List<He
 /** Registros por campo y por canción: dos adiciones simultáneas no se sobrescriben. */
 class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private val lock = Mutex()
-    private var records = runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
-    private val noticeMutable = MutableStateFlow<String?>(records.optString("notice").takeIf { it.isNotBlank() })
+    private var loaded = false
+    private var records = JSONObject()
+    private val noticeMutable = MutableStateFlow<String?>(null)
     val notice = noticeMutable.asStateFlow()
-    private val device = records.optString("device").ifBlank { UUID.randomUUID().toString() }.also { records.put("device",it) }
-    private val entries get() = records.optJSONObject("entries") ?: JSONObject().also { records.put("entries", it) }
+    private var device = ""
+    private val entries: JSONObject
+        get() = records.optJSONObject("entries") ?: JSONObject().also { records.put("entries", it) }
     private var previous: JSONObject? = null
     private var observedVersion: List<Any?>? = null
     private var cachedDigest: String? = null
-    private var needsPersist = true
-    private var clock = entries.keys().asSequence().map { entries.getJSONObject(it).optLong("t") }.maxOrNull() ?: 0L
-    private fun key(vararg fields:String) = JSONArray(fields).toString()
-    private fun song(h:Heard) = JSONObject().put("id",h.id).put("title",h.title).put("artist",h.artist).put("artwork",h.artwork).put("artistId",h.artistId)
-    private lateinit var observed: LinkedLibraryState
-    private suspend fun read():JSONObject {
-        observed = prefs.linkedLibrarySnapshot()
-        val out=JSONObject()
-        observed.lists.forEach { l ->
-            out.put(key("list",l.id),true)
-            out.put(key("name",l.id),l.name);l.folder?.let { out.put(key("folder",l.id),it) };l.from?.let { out.put(key("from",l.id),it) }
-            out.put(key("order",l.id),JSONArray(l.songs.map { it.id }))
-            l.songs.forEach { out.put(key("song",l.id,it.id),song(it)) }
+    private var needsPersist = false
+    private var clock = 0L
+
+    private fun ensureLoaded() {
+        if (loaded) return
+        val existed = file.exists()
+        val parsed = if (existed) runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() } else JSONObject()
+        records = parsed
+        noticeMutable.value = parsed.optString("notice").takeIf { it.isNotBlank() }
+        val existingDevice = parsed.optString("device")
+        if (existingDevice.isBlank()) {
+            device = UUID.randomUUID().toString()
+            parsed.put("device", device)
+            needsPersist = true
+        } else {
+            device = existingDevice
+            needsPersist = !existed
         }
-        observed.likes.forEach { out.put(key("liked",it.id),song(it)) }
-        observed.folders.forEach { out.put(key("folders",it),true) }
-        observed.pinned.forEach { out.put(key("pinned",it),true) }
-        observed.flipped.forEach { out.put(key("flipped",it),true) }
+        val ent = parsed.optJSONObject("entries")
+        var maxT = 0L
+        if (ent != null) {
+            val it = ent.keys()
+            while (it.hasNext()) {
+                val t = ent.getJSONObject(it.next()).optLong("t")
+                if (t > maxT) maxT = t
+            }
+        }
+        clock = maxT
+        loaded = true
+    }
+
+    /** Extrae elementos de claves `["a","b"]` o `["a","b","c"]` sin instanciar `JSONTokener` si no hay escapes. */
+    private fun keyPart(raw: String, index: Int): String {
+        if (raw.indexOf('\\') >= 0) return JSONArray(raw).getString(index)
+        var pos = 0
+        var cur = 0
+        val len = raw.length
+        while (pos < len) {
+            val q1 = raw.indexOf('"', pos)
+            if (q1 < 0) break
+            val q2 = raw.indexOf('"', q1 + 1)
+            if (q2 < 0) break
+            if (cur == index) return raw.substring(q1 + 1, q2)
+            cur++
+            pos = q2 + 1
+        }
+        return JSONArray(raw).getString(index)
+    }
+
+    private fun key(a: String, b: String): String =
+        buildString(a.length + b.length + 8) {
+            append('[').append(JSONObject.quote(a)).append(',').append(JSONObject.quote(b)).append(']')
+        }
+
+    private fun key(a: String, b: String, c: String): String =
+        buildString(a.length + b.length + c.length + 12) {
+            append('[').append(JSONObject.quote(a)).append(',').append(JSONObject.quote(b)).append(',').append(JSONObject.quote(c)).append(']')
+        }
+
+    private fun song(h: Heard) = JSONObject().put("id", h.id).put("title", h.title).put("artist", h.artist).put("artwork", h.artwork).put("artistId", h.artistId)
+    private lateinit var observed: LinkedLibraryState
+
+    private suspend fun read(): JSONObject {
+        observed = prefs.linkedLibrarySnapshot()
+        val out = JSONObject()
+        observed.lists.forEach { l ->
+            out.put(key("list", l.id), true)
+            out.put(key("name", l.id), l.name)
+            l.folder?.let { out.put(key("folder", l.id), it) }
+            l.from?.let { out.put(key("from", l.id), it) }
+            val ord = JSONArray()
+            for (s in l.songs) {
+                ord.put(s.id)
+                out.put(key("song", l.id, s.id), song(s))
+            }
+            out.put(key("order", l.id), ord)
+        }
+        observed.likes.forEach { out.put(key("liked", it.id), song(it)) }
+        observed.folders.forEach { out.put(key("folders", it), true) }
+        observed.pinned.forEach { out.put(key("pinned", it), true) }
+        observed.flipped.forEach { out.put(key("flipped", it), true) }
         return out
     }
-    private fun canonical(value: Any?): String = when(value) {
-        null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().sorted().joinToString(prefix="{",postfix="}") { JSONObject.quote(it)+":"+canonical(value.get(it)) }
-        is JSONArray -> (0 until value.length()).joinToString(prefix="[",postfix="]") { canonical(value.get(it)) }
-        is String -> JSONObject.quote(value)
-        else -> value.toString()
+
+    /** Comparación estructural sin serializar a String canónico. */
+    private fun same(a: Any?, b: Any?): Boolean {
+        val na = a == null || a === JSONObject.NULL
+        val nb = b == null || b === JSONObject.NULL
+        if (na && nb) return true
+        if (na || nb) return false
+        if (a === b) return true
+        return when {
+            a is JSONObject && b is JSONObject -> {
+                if (a.length() != b.length()) return false
+                val keys = a.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (!b.has(k) || !same(a.get(k), b.get(k))) return false
+                }
+                true
+            }
+            a is JSONArray && b is JSONArray -> {
+                val n = a.length()
+                if (n != b.length()) return false
+                for (i in 0 until n) if (!same(a.get(i), b.get(i))) return false
+                true
+            }
+            a is String && b is String -> a == b
+            else -> a == b || a.toString() == b.toString()
+        }
     }
-    private fun same(a:Any?,b:Any?)=canonical(a)==canonical(b)
+
+    /** Alimenta SHA-256 directamente en trozos pequeños con el mismo formato canónico sin crear un String gigante. */
+    private fun updateCanonicalDigest(md: MessageDigest, buf: StringBuilder, value: Any?) {
+        fun flushIfLarge() {
+            if (buf.length >= 8192) {
+                md.update(buf.toString().toByteArray(Charsets.UTF_8))
+                buf.setLength(0)
+            }
+        }
+        when (value) {
+            null, JSONObject.NULL -> buf.append("null")
+            is JSONObject -> {
+                val keys = ArrayList<String>(value.length())
+                val it = value.keys()
+                while (it.hasNext()) keys.add(it.next())
+                keys.sort()
+                buf.append('{')
+                for (i in keys.indices) {
+                    if (i > 0) buf.append(", ")
+                    val k = keys[i]
+                    buf.append(JSONObject.quote(k)).append(':')
+                    updateCanonicalDigest(md, buf, value.get(k))
+                    flushIfLarge()
+                }
+                buf.append('}')
+            }
+            is JSONArray -> {
+                buf.append('[')
+                val n = value.length()
+                for (i in 0 until n) {
+                    if (i > 0) buf.append(", ")
+                    updateCanonicalDigest(md, buf, value.get(i))
+                    flushIfLarge()
+                }
+                buf.append(']')
+            }
+            is String -> buf.append(JSONObject.quote(value))
+            else -> buf.append(value.toString())
+        }
+    }
+
+    private fun computeDigest(ent: JSONObject): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = StringBuilder(8192)
+        updateCanonicalDigest(md, buf, ent)
+        if (buf.isNotEmpty()) md.update(buf.toString().toByteArray(Charsets.UTF_8))
+        val hash = md.digest()
+        val hex = CharArray(hash.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in hash.indices) {
+            val v = hash[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
+    }
+
     private suspend fun capture() {
+        ensureLoaded()
         val version = prefs.linkedLibraryVersion()
         if (version == observedVersion) return
         observedVersion = version
-        val now=read()
-        val before=previous ?: materialize()
-        val first=entries.length()==0
+        val now = read()
+        val before = previous ?: materialize()
+        val ent = entries
+        val first = ent.length() == 0
         // Las decisiones se fechan al tocar el corazón, no al reconectar. Incluye
         // desmarcados de canciones ausentes y cambios hechos antes de la primera conexión.
         observed.likeChanges.forEach { (id, change) ->
-            val k=key("liked",id)
-            val old=entries.optJSONObject(k)
-            if(old==null || change.time>old.getLong("t") || (change.time==old.getLong("t") && change.token>old.getString("d"))) {
-                entries.put(k,JSONObject().put("t",change.time).put("d",change.token).put("v",now.opt(k) ?: JSONObject.NULL))
-                cachedDigest=null;needsPersist=true
-            }
-            clock=maxOf(clock,change.time)
-        }
-        (now.keys().asSequence().toSet()+before.keys().asSequence().toSet()).forEach { k ->
-            val fields=JSONArray(k)
-            if(fields.getString(0)=="liked" && fields.getString(1) in observed.likeChanges) return@forEach
-            if(!same(now.opt(k),before.opt(k))) {
+            val k = key("liked", id)
+            val old = ent.optJSONObject(k)
+            if (old == null || change.time > old.getLong("t") || (change.time == old.getLong("t") && change.token > old.getString("d"))) {
+                ent.put(k, JSONObject().put("t", change.time).put("d", change.token).put("v", now.opt(k) ?: JSONObject.NULL))
                 cachedDigest = null; needsPersist = true
-                clock=maxOf(clock+1,System.currentTimeMillis())
-                entries.put(k,JSONObject().put("t",if(first) 0 else clock).put("d",device).put("v",now.opt(k) ?: JSONObject.NULL))
+            }
+            clock = maxOf(clock, change.time)
+        }
+        fun processKey(k: String) {
+            if (k.startsWith("[\"liked\",") && observed.likeChanges.isNotEmpty()) {
+                val id = keyPart(k, 1)
+                if (id in observed.likeChanges) return
+            }
+            if (!same(now.opt(k), before.opt(k))) {
+                cachedDigest = null; needsPersist = true
+                clock = maxOf(clock + 1, System.currentTimeMillis())
+                ent.put(k, JSONObject().put("t", if (first) 0 else clock).put("d", device).put("v", now.opt(k) ?: JSONObject.NULL))
             }
         }
-        previous=now
+        val nowKeys = now.keys()
+        while (nowKeys.hasNext()) processKey(nowKeys.next())
+        val beforeKeys = before.keys()
+        while (beforeKeys.hasNext()) {
+            val k = beforeKeys.next()
+            if (!now.has(k)) processKey(k)
+        }
+        previous = now
     }
-    private fun materialize():JSONObject=JSONObject().also { out ->
-        entries.keys().forEach { k -> val e=entries.getJSONObject(k);if(!e.isNull("v"))out.put(k,e.get("v")) }
-        // Decodificar una sola vez: volver a parsear toda la biblioteca por cada lista
-        // bloqueaba la sincronización inicial en teléfonos con colecciones grandes.
-        val keys=out.keys().asSequence().map { JSONArray(it) }.toList()
-        val songsByList=keys.filter { it.getString(0)=="song" }.groupBy { it.getString(1) }
-        keys.filter { it.getString(0)=="list" }.forEach { list ->
-            val id=list.getString(1)
-            val members=songsByList[id].orEmpty().map { it.getString(2) }.toSet()
-            val order=out.optJSONArray(key("order",id))?:JSONArray()
-            val known=(0 until order.length()).map { order.getString(it) }.filter { it in members }
-            out.put(key("order",id),JSONArray(known+(members-known.toSet()).sorted()))
+
+    private fun materialize(): JSONObject = JSONObject().also { out ->
+        val ent = entries
+        val songsByList = HashMap<String, MutableList<String>>()
+        val listIds = ArrayList<String>()
+        val it = ent.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            val e = ent.getJSONObject(k)
+            if (!e.isNull("v")) {
+                out.put(k, e.get("v"))
+                when {
+                    k.startsWith("[\"song\",") -> {
+                        songsByList.getOrPut(keyPart(k, 1)) { ArrayList() }.add(keyPart(k, 2))
+                    }
+                    k.startsWith("[\"list\",") -> listIds.add(keyPart(k, 1))
+                }
+            }
+        }
+        for (id in listIds) {
+            val members = songsByList[id]?.toHashSet().orEmpty()
+            val orderKey = key("order", id)
+            val order = out.optJSONArray(orderKey)
+            val knownSet = HashSet<String>(members.size)
+            val merged = JSONArray()
+            if (order != null) {
+                for (i in 0 until order.length()) {
+                    val sid = order.getString(i)
+                    if (sid in members && knownSet.add(sid)) merged.put(sid)
+                }
+            }
+            if (knownSet.size < members.size) {
+                val extra = ArrayList<String>(members.size - knownSet.size)
+                for (sid in members) if (sid !in knownSet) extra.add(sid)
+                extra.sort()
+                for (sid in extra) merged.put(sid)
+            }
+            out.put(orderKey, merged)
         }
     }
-    private var persisted = ""
+
     private fun persist() {
         if (!needsPersist) return
         val text = records.toString()
-        if (text == persisted) { needsPersist = false; return }
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".tmp")
         tmp.writeText(text)
@@ -117,56 +295,123 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         } catch (_: AtomicMoveNotSupportedException) {
             Files.move(tmp.toPath(), file.toPath(), REPLACE_EXISTING)
         }
-        persisted = text
         needsPersist = false
     }
-    suspend fun export():JSONObject=withContext(Dispatchers.IO) { lock.withLock { capture();persist();JSONObject(entries.toString()) } }
-    suspend fun digest():String=withContext(Dispatchers.IO) { lock.withLock {
-        capture();persist()
-        cachedDigest ?: MessageDigest.getInstance("SHA-256").digest(canonical(entries).toByteArray()).joinToString("") { "%02x".format(it) }.also { cachedDigest=it }
-    } }
 
-    suspend fun merge(remote:JSONObject)=withContext(Dispatchers.IO) { lock.withLock {
-      repeat(4) {
-        capture()
-        val expected = observed
-        remote.keys().forEach { k ->
-            val incoming=remote.getJSONObject(k);val old=entries.optJSONObject(k)
-            val field=JSONArray(k).getString(0)
-            if(old!=null && field in setOf("name","folder","from","order") && old.optString("d")!=incoming.optString("d") && !same(old.opt("v"),incoming.opt("v"))) {
-                val label=when(field) { "name" -> "el nombre de una lista"; "folder" -> "la carpeta de una lista"; "order" -> "el orden de una lista"; else -> "una lista" }
-                val note="Se recibieron cambios distintos en $label. Se han conservado las canciones de ambos dispositivos y una copia de las dos versiones."
-                val conflicts=records.optJSONObject("conflicts")?:JSONObject().also { records.put("conflicts",it) }
-                conflicts.put(k,JSONObject().put("local",old).put("remote",incoming))
-                noticeMutable.value=note;records.put("notice",note);needsPersist=true
+    suspend fun export(): JSONObject = withContext(Dispatchers.IO) {
+        lock.withLock {
+            capture(); persist()
+            val ent = entries
+            val copy = JSONObject()
+            val it = ent.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                copy.put(k, ent.get(k))
             }
-            if(old==null || incoming.getLong("t")>old.getLong("t") || (incoming.getLong("t")==old.getLong("t") && incoming.getString("d")>old.getString("d"))) { entries.put(k,incoming);cachedDigest=null;needsPersist=true }
-            clock=maxOf(clock,incoming.getLong("t"))
+            copy
         }
-        val result=materialize()
-        val all=result.keys().asSequence().associateWith { JSONArray(it) }
-        fun get(kind:String,id:String)=result.opt(key(kind,id))?.takeUnless { it==JSONObject.NULL }
-        fun heard(o:JSONObject)=Heard(o.getString("id"),o.getString("title"),o.getString("artist"),o.optString("artwork").takeUnless { it.isBlank()||it=="null" },o.optString("artistId").takeUnless { it.isBlank()||it=="null" })
-        val lists=all.filter { (_,k)->k.getString(0)=="list" }.map { (_,k)->
-            val id=k.getString(1)
-            val songs=all.filter { (_,k2)->k2.getString(0)=="song" && k2.getString(1)==id }.map { (s,_)->heard(result.getJSONObject(s)) }
-            val order=get("order",id) as? JSONArray
-            val positions=(0 until (order?.length()?:0)).associate { order!!.getString(it) to it }
-            LocalPlaylist(id,get("name",id)?.toString()?:"Lista",songs.sortedWith(compareBy({positions[it.id]?:Int.MAX_VALUE},{it.id})),get("from",id)?.toString(),get("folder",id)?.toString())
+    }
+
+    suspend fun digest(): String = withContext(Dispatchers.IO) {
+        lock.withLock {
+            capture(); persist()
+            cachedDigest ?: computeDigest(entries).also { cachedDigest = it }
         }
-        val likeKeys=entries.keys().asSequence().filter { JSONArray(it).getString(0)=="liked" }.toList()
-        val likeChanges=likeKeys.associate { k ->
-            val e=entries.getJSONObject(k)
-            JSONArray(k).getString(1) to LikeChange(e.getLong("t"),e.getString("d"),!e.isNull("v"))
+    }
+
+    suspend fun merge(remote: JSONObject) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            repeat(4) {
+                capture()
+                val expected = observed
+                val ent = entries
+                val rKeys = remote.keys()
+                while (rKeys.hasNext()) {
+                    val k = rKeys.next()
+                    val incoming = remote.getJSONObject(k)
+                    val old = ent.optJSONObject(k)
+                    if (old != null && old.optString("d") != incoming.optString("d")) {
+                        val field = when {
+                            k.startsWith("[\"name\",") -> "name"
+                            k.startsWith("[\"folder\",") -> "folder"
+                            k.startsWith("[\"from\",") -> "from"
+                            k.startsWith("[\"order\",") -> "order"
+                            else -> null
+                        }
+                        if (field != null && !same(old.opt("v"), incoming.opt("v"))) {
+                            val label = when (field) {
+                                "name" -> "el nombre de una lista"
+                                "folder" -> "la carpeta de una lista"
+                                "order" -> "el orden de una lista"
+                                else -> "una lista"
+                            }
+                            val note = "Se recibieron cambios distintos en $label. Se han conservado las canciones de ambos dispositivos y una copia de las dos versiones."
+                            val conflicts = records.optJSONObject("conflicts") ?: JSONObject().also { records.put("conflicts", it) }
+                            conflicts.put(k, JSONObject().put("local", old).put("remote", incoming))
+                            noticeMutable.value = note; records.put("notice", note); needsPersist = true
+                        }
+                    }
+                    val incT = incoming.getLong("t")
+                    if (old == null || incT > old.getLong("t") || (incT == old.getLong("t") && incoming.getString("d") > old.getString("d"))) {
+                        ent.put(k, incoming); cachedDigest = null; needsPersist = true
+                    }
+                    clock = maxOf(clock, incT)
+                }
+                val result = materialize()
+                fun get(kind: String, id: String) = result.opt(key(kind, id))?.takeUnless { it == JSONObject.NULL }
+                fun heard(o: JSONObject) = Heard(
+                    o.getString("id"),
+                    o.getString("title"),
+                    o.getString("artist"),
+                    o.optString("artwork").takeUnless { it.isBlank() || it == "null" },
+                    o.optString("artistId").takeUnless { it.isBlank() || it == "null" },
+                )
+                // Una sola pasada O(N) sobre result en lugar de O(L * N).
+                val listIds = ArrayList<String>()
+                val songsByList = HashMap<String, MutableList<Heard>>()
+                val folders = HashSet<String>()
+                val pinned = HashSet<String>()
+                val flipped = HashSet<String>()
+                val resKeys = result.keys()
+                while (resKeys.hasNext()) {
+                    val rawKey = resKeys.next()
+                    when (keyPart(rawKey, 0)) {
+                        "list" -> listIds.add(keyPart(rawKey, 1))
+                        "song" -> songsByList.getOrPut(keyPart(rawKey, 1)) { ArrayList() }.add(heard(result.getJSONObject(rawKey)))
+                        "folders" -> folders.add(keyPart(rawKey, 1))
+                        "pinned" -> pinned.add(keyPart(rawKey, 1))
+                        "flipped" -> flipped.add(keyPart(rawKey, 1))
+                    }
+                }
+                val lists = listIds.map { id ->
+                    val songs = songsByList[id].orEmpty()
+                    val order = get("order", id) as? JSONArray
+                    val positions = HashMap<String, Int>((order?.length() ?: 0) * 2)
+                    if (order != null) {
+                        for (i in 0 until order.length()) positions[order.getString(i)] = i
+                    }
+                    val sorted = if (songs.size > 1) songs.sortedWith(compareBy({ positions[it.id] ?: Int.MAX_VALUE }, { it.id })) else songs
+                    LocalPlaylist(id, get("name", id)?.toString() ?: "Lista", sorted, get("from", id)?.toString(), get("folder", id)?.toString())
+                }
+                val likeChanges = HashMap<String, LikeChange>()
+                val activeLikes = ArrayList<Pair<String, JSONObject>>()
+                val eKeys = ent.keys()
+                while (eKeys.hasNext()) {
+                    val k = eKeys.next()
+                    if (!k.startsWith("[\"liked\",")) continue
+                    val e = ent.getJSONObject(k)
+                    val songId = keyPart(k, 1)
+                    val present = !e.isNull("v")
+                    likeChanges[songId] = LikeChange(e.getLong("t"), e.getString("d"), present)
+                    if (present) activeLikes.add(k to e)
+                }
+                activeLikes.sortWith(compareByDescending<Pair<String, JSONObject>> { it.second.getLong("t") }.thenBy { it.first })
+                val likes = activeLikes.map { heard(it.second.getJSONObject("v")) }
+                if (prefs.applyLinkedLibrary(expected, lists, likes, folders, pinned, flipped, likeChanges)) {
+                    previous = read(); persist(); return@withLock
+                }
+            }
+            error("La biblioteca está cambiando; se reintentará la sincronización")
         }
-        val likes=likeKeys.filter { !entries.getJSONObject(it).isNull("v") }
-            .sortedWith(compareByDescending<String> { entries.getJSONObject(it).getLong("t") }.thenBy { it })
-            .map { heard(entries.getJSONObject(it).getJSONObject("v")) }
-        fun set(kind:String)=all.values.filter { it.getString(0)==kind }.map { it.getString(1) }.toSet()
-        if (prefs.applyLinkedLibrary(expected,lists,likes,set("folders"),set("pinned"),set("flipped"),likeChanges)) {
-            previous=read();persist();return@withLock
-        }
-      }
-      error("La biblioteca está cambiando; se reintentará la sincronización")
-    } }
+    }
 }

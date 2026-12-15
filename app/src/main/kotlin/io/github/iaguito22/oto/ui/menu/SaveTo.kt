@@ -56,11 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -202,19 +204,34 @@ fun ToggleRow(art: @Composable () -> Unit, title: String, sub: String?, on: Bool
 @Composable
 internal fun Check(on: Boolean) {
     val c = Oto.colors
-    val f by animateFloatAsState(if (on) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "check")
+    val f = animateFloatAsState(if (on) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "check")
     Box(
         Modifier
             .size(26.dp)
-            .graphicsLayer { val s = 1f + 0.12f * (f * (1f - f) * 4f); scaleX = s; scaleY = s }
-            .clip(CircleShape)
-            .border(1.5.dp, lerp(c.textFaint, c.accent, f.coerceIn(0f, 1f)), CircleShape)
-            .background(c.accent.copy(alpha = f.coerceIn(0f, 1f))),
+            .graphicsLayer {
+                val fv = f.value
+                val s = 1f + 0.12f * (fv * (1f - fv) * 4f)
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val fv = f.value.coerceIn(0f, 1f)
+                val stroke = 1.5.dp.toPx()
+                val radius = size.minDimension / 2f
+                if (fv > 0f) drawCircle(c.accent.copy(alpha = fv), radius = radius)
+                drawCircle(lerp(c.textFaint, c.accent, fv), radius = radius - stroke / 2f, style = Stroke(stroke))
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painterResource(R.drawable.ic_check), null,
-            Modifier.size(18.dp).graphicsLayer { val s = f.coerceIn(0f, 1.2f); scaleX = s; scaleY = s; alpha = f.coerceIn(0f, 1f) },
+            Modifier.size(18.dp).graphicsLayer {
+                val fv = f.value
+                val s = fv.coerceIn(0f, 1.2f)
+                scaleX = s
+                scaleY = s
+                alpha = fv.coerceIn(0f, 1f)
+            },
             tint = c.onAccent,
         )
     }
@@ -309,8 +326,9 @@ fun LikedArt(size: Dp, modifier: Modifier = Modifier) {
 @Composable
 fun Mosaic(songs: List<Heard>, size: Dp, corner: Dp = if (size < 64.dp) Radius.sm else Radius.md) {
     val c = Oto.colors
-    val arts = songs.mapNotNull { it.artwork }.distinct()
-    Box(Modifier.size(size).clip(RoundedCornerShape(corner)).background(c.field), contentAlignment = Alignment.Center) {
+    val arts = remember(songs) { songs.asSequence().mapNotNull { it.artwork }.distinct().take(4).toList() }
+    val shape = remember(corner) { RoundedCornerShape(corner) }
+    Box(Modifier.size(size).clip(shape).background(c.field), contentAlignment = Alignment.Center) {
         when {
             arts.size >= 4 -> Column {
                 Row { Art(arts[0], size / 2, 0.dp); Art(arts[1], size / 2, 0.dp) }

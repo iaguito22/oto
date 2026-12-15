@@ -3,6 +3,7 @@ package io.github.iaguito22.oto.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.AudioEffect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -53,6 +54,7 @@ import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.DEFAULT_SMART_MIX_SECONDS
 import io.github.iaguito22.oto.SmartMixMode
+import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.MainActivity
 import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.QualityMode
@@ -66,6 +68,7 @@ import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjGenre
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.dj.DjMood
+import io.github.iaguito22.oto.dj.stems.StemTiming
 import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.DjReaction
 import io.github.iaguito22.oto.dj.DjTransitionPlan
@@ -195,15 +198,19 @@ class PlaybackService : MediaLibraryService() {
     private var liveTrackId: String? = null
     private var liveTrackDurMs = 0L
     private var liveSampleRate = 0
-    private val liveBass = ArrayList<Float>(1024)
-    private val liveFull = ArrayList<Float>(1024)
+    private var liveBass = FloatArray(0)
+    private var liveFull = FloatArray(0)
+    private var liveCount = 0
     @Volatile private var djMood = DjMood.Auto
     @Volatile private var djGenreName: String? = null
     /** Tus gustos tal como los vio el DJ al empezar: para saber tus géneros sin rehacerlos. */
     private var djProfile: Profile? = null
     @Volatile private var djMode = DjMode.Normal
     @Volatile private var smartMixMode = SmartMixMode.Always
-    private val smartMix: Boolean get() = smartMixMode.enabled(dj != null && djMode == DjMode.Adhd && player.currentMediaItem?.isDjItem == true)
+    @Volatile private var stemMixMode = StemMixMode.DjOnly
+    private val stemSeparator by lazy { AndroidOnnxStemSeparator(app.stemModelManager) }
+    private val wholeTracks get() = app.player.localWholeTracks.value
+    private val smartMix: Boolean get() = !wholeTracks && smartMixMode.enabled(if (dj != null && player.currentMediaItem?.isDjItem == true) djMode else null)
     // Tiempo real reproducido en la pista actual (descuenta pausas e intros saltadas en modo ADHD).
     private var playAccumMs = 0L
     private var playStartedAtMs = 0L
@@ -218,7 +225,7 @@ class PlaybackService : MediaLibraryService() {
     private val outgoingEcho = EchoOutFilterSweepAudioProcessor()
     private lateinit var crossfade: Crossfade
     @Volatile private var classicFadeMs = 0L
-    private val fadeMs: Long get() = if (smartMix) DEFAULT_SMART_MIX_SECONDS * 1000L else classicFadeMs
+    private val fadeMs: Long get() = if (wholeTracks) 0L else if (smartMix) DEFAULT_SMART_MIX_SECONDS * 1000L else classicFadeMs
     @Volatile private var isMixing = false
     // La próxima mezcla tal como la ve [Crossfade] (inicio, cambio, estilo, si está lista) y para qué pareja.
     private val mixPublication = MixUiPublication()
@@ -270,6 +277,7 @@ class PlaybackService : MediaLibraryService() {
             djMixPlan = ::djMixPlanFor,
             sectionsFor = { sectionsOf(it).orEmpty() },
             sessionGate = captureGate,
+            audioSessionId = { player.audioSessionId },
             onMixingChanged = { active ->
                 isMixing = active
                 if (active) {
@@ -296,6 +304,8 @@ class PlaybackService : MediaLibraryService() {
                 publishDjSessionExtras()
             },
             sliceDecoder = sliceDecoder,
+            stemSeparator = stemSeparator,
+            stemsAllowed = { stemMixMode.allows(dj != null) },
             cacheKeyFor = { item -> item.localConfiguration?.customCacheKey ?: keyOf(item.mediaId) },
             gainFor = ::gainForTrack,
             bridgeCacheDir = File(cacheDir, "dj_bridges"),
@@ -319,6 +329,7 @@ class PlaybackService : MediaLibraryService() {
             },
         )
         crossfade.start()
+        scope.launch { app.player.localWholeTracks.collect { publishDjSessionExtras() } }
         AudioLevels.onChunk = { sr, bass, full -> recordLiveAudioChunk(sr, bass, full) }
 
         val sessionPlayer = object : ForwardingSimpleBasePlayer(player) {
@@ -338,6 +349,7 @@ class PlaybackService : MediaLibraryService() {
             override fun handleStop(): ListenableFuture<*> {
                 val result = super.handleStop()
                 transportFade.reset()
+                closeAudioEffectSession()
                 return result
             }
         }
@@ -372,6 +384,7 @@ class PlaybackService : MediaLibraryService() {
                 publishDjSessionExtras()
             }
         }
+        scope.launch { prefs.stemMixMode.collect { stemMixMode = it } }
         scope.launch { prefs.djMood.collect { djMood = it; dj?.setMood(it) } }
         scope.launch { prefs.djGenre.collect { djGenreName = it } }
         scope.launch { prefs.djMode.collect { updateDjMode(it) } }
@@ -408,9 +421,42 @@ class PlaybackService : MediaLibraryService() {
         writer?.cancel()
         wholeNextWriter?.cancel()
         crossfade.release()
+        stemSeparator.close()
         session.release()
+        closeAudioEffectSession()
         player.release()
         super.onDestroy()
+    }
+
+    private var openEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+
+    private fun openAudioEffectSession(sessionId: Int) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0 || sessionId == openEffectSessionId) return
+        if (openEffectSessionId != C.AUDIO_SESSION_ID_UNSET) closeAudioEffectSession()
+        openEffectSessionId = sessionId
+        runCatching {
+            sendBroadcast(
+                Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                },
+            )
+        }
+    }
+
+    private fun closeAudioEffectSession() {
+        val sid = openEffectSessionId
+        if (sid == C.AUDIO_SESSION_ID_UNSET) return
+        openEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+        runCatching {
+            sendBroadcast(
+                Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sid)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                },
+            )
+        }
     }
 
     // --- Streams ---
@@ -503,6 +549,9 @@ class PlaybackService : MediaLibraryService() {
         val metadata = cache.getContentMetadata(cacheKey)
         val length = ContentMetadata.getContentLength(metadata)
         Quality.decode(metadata.get(QUALITY_KEY, null as String?))?.let { StreamInfo.put(id, it) }
+        metadata.get(LOUDNESS_KEY, null as String?)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { db ->
+            if (loudness.putIfAbsent(id, db) == null) scope.launch { applyLoudness() }
+        }
         if (length > 0 && cache.isCached(cacheKey, spec.position, length - spec.position)) return keyed
 
         urls[cacheKey]?.let { return keyed.withResolvedStream(it) }
@@ -525,10 +574,9 @@ class PlaybackService : MediaLibraryService() {
         StreamInfo.put(id, stream.quality)
         stream.tracking?.let { tracking[id] = it }
         runCatching {
-            cache.applyContentMetadataMutations(
-                cacheKey,
-                ContentMetadataMutations().set(QUALITY_KEY, stream.quality.encode()).set(ITAG_KEY, stream.itag.toLong()),
-            )
+            val mutations = ContentMetadataMutations().set(QUALITY_KEY, stream.quality.encode()).set(ITAG_KEY, stream.itag.toLong())
+            stream.loudnessDb?.takeIf { it.isFinite() }?.let { mutations.set(LOUDNESS_KEY, it.toString()) }
+            cache.applyContentMetadataMutations(cacheKey, mutations)
         }
         stream.loudnessDb?.let {
             loudness[id] = it
@@ -688,10 +736,10 @@ class PlaybackService : MediaLibraryService() {
         return length > 0 && cache.isCached(cacheKey, 0, length)
     }
 
-    /** Lo que cuenta para elegir calidad, leído en el momento (en el hilo de carga: aquí se puede esperar a Prefs). */
+    /** Lo que cuenta para elegir calidad, leído desde los campos en memoria (evita `runBlocking` en el hilo de carga). */
     private fun conditions() = Conditions(
-        mode = runBlocking { prefs.quality.first() },
-        dataSaver = runBlocking { prefs.dataSaver.first() },
+        mode = mode,
+        dataSaver = saver,
         metered = connectivity.isActiveNetworkMetered,
         bandwidthBps = bandwidth.bitrateEstimate,
     )
@@ -727,12 +775,15 @@ class PlaybackService : MediaLibraryService() {
     private fun gainForTrack(id: String?): Float {
         if (id == null) return 1f
         val db = loudness[id]
+            ?: app.downloads.loudness(id)
+            ?: cache.getContentMetadata(keyOf(id)).get(LOUDNESS_KEY, null as String?)?.toDoubleOrNull()?.takeIf { it.isFinite() }
         return when {
             db != null -> if (db <= 0) 1f else 10f.pow(-db.toFloat() / 20f).coerceIn(MIN_GAIN, 1f)
             else -> {
-                val rms = analysisCache.get(id)?.rmsDb
-                if (rms != null && rms > TARGET_RMS_DB) {
-                    10f.pow(-((rms - TARGET_RMS_DB).toFloat()) / 20f).coerceIn(MIN_GAIN, 1f)
+                val metrics = analysisCache.get(id)
+                val refDb = metrics?.integratedLufs?.takeIf { it.isFinite() } ?: metrics?.rmsDb?.takeIf { it.isFinite() }
+                if (refDb != null && refDb > TARGET_RMS_DB) {
+                    10f.pow(-((refDb - TARGET_RMS_DB).toFloat()) / 20f).coerceIn(MIN_GAIN, 1f)
                 } else {
                     1f
                 }
@@ -749,11 +800,21 @@ class PlaybackService : MediaLibraryService() {
     private fun recordLiveAudioChunk(sampleRate: Int, bassRms: Float, fullRms: Float) {
         if (sampleRate <= 0 || !bassRms.isFinite() || !fullRms.isFinite()) return
         synchronized(liveLock) {
-            if (liveTrackId == null || liveBass.size >= MAX_LIVE_CHUNKS) return
+            if (liveTrackId == null || liveCount >= MAX_LIVE_CHUNKS) {
+                AudioLevels.wantLiveChunks = false
+                return
+            }
             if (liveSampleRate == 0) liveSampleRate = sampleRate
             if (liveSampleRate == sampleRate) {
-                liveBass.add(bassRms)
-                liveFull.add(fullRms)
+                if (liveCount == liveBass.size) {
+                    val nextCap = if (liveBass.isEmpty()) 1024 else minOf(MAX_LIVE_CHUNKS, liveBass.size * 2)
+                    liveBass = liveBass.copyOf(nextCap)
+                    liveFull = liveFull.copyOf(nextCap)
+                }
+                liveBass[liveCount] = bassRms
+                liveFull[liveCount] = fullRms
+                liveCount++
+                if (liveCount >= MAX_LIVE_CHUNKS) AudioLevels.wantLiveChunks = false
             }
         }
     }
@@ -768,9 +829,9 @@ class PlaybackService : MediaLibraryService() {
             prevId = liveTrackId
             prevDur = liveTrackDurMs
             sr = liveSampleRate
-            if (prevId != null && prevId != nextId && sr > 0 && liveBass.size >= MIN_LIVE_CHUNKS && analysisCache.get(prevId) == null) {
-                bassCopy = liveBass.toFloatArray()
-                fullCopy = liveFull.toFloatArray()
+            if (prevId != null && prevId != nextId && sr > 0 && liveCount >= MIN_LIVE_CHUNKS && analysisCache.get(prevId) == null) {
+                bassCopy = liveBass.copyOf(liveCount)
+                fullCopy = liveFull.copyOf(liveCount)
             } else {
                 bassCopy = null
                 fullCopy = null
@@ -779,8 +840,13 @@ class PlaybackService : MediaLibraryService() {
                 liveTrackId = nextId
                 liveTrackDurMs = nextDurMs
                 liveSampleRate = 0
-                liveBass.clear()
-                liveFull.clear()
+                liveCount = 0
+                val need = nextId != null && analysisCache.get(nextId) == null
+                AudioLevels.wantLiveChunks = need
+                if (!need && liveBass.isNotEmpty()) {
+                    liveBass = FloatArray(0)
+                    liveFull = FloatArray(0)
+                }
             } else if (nextDurMs > 0L) {
                 liveTrackDurMs = nextDurMs
             }
@@ -1212,7 +1278,7 @@ class PlaybackService : MediaLibraryService() {
             seg.fromAudio -> if (audio?.coversWholeSong == true) "por análisis entero" else "por análisis de audio"
             else -> "a ojo"
         }
-        MixLog.i("DJ rápido: trozo de ${track.title} ${seg.startMs / 1000}–${seg.endMs / 1000} s de ${durMs / 1000} s ($kindLabel)")
+        MixLog.i("DJ ADHD: trozo de ${track.title} ${seg.startMs / 1000}–${seg.endMs / 1000} s de ${durMs / 1000} s ($kindLabel)")
         return seg
     }
 
@@ -1240,7 +1306,7 @@ class PlaybackService : MediaLibraryService() {
         adhdSegments[item.mediaId] = fresh
         adhdCheckedSections[item.mediaId] = sections
         d.picks.lastOrNull { it.track.id == item.mediaId }?.adhdSegment = fresh
-        MixLog.i("DJ rápido: salida de ${track.title} recolocada ${cached.fadeOutStartMs / 1000} → ${fresh.fadeOutStartMs / 1000} s (llegó ${if (needLyrics) "la letra" else "el análisis"}; en frase: ${fresh.exitOnPhrase})")
+        MixLog.i("DJ ADHD: salida de ${track.title} recolocada ${cached.fadeOutStartMs / 1000} → ${fresh.fadeOutStartMs / 1000} s (llegó ${if (needLyrics) "la letra" else "el análisis"}; en frase: ${fresh.exitOnPhrase})")
         return fresh
     }
 
@@ -1290,13 +1356,14 @@ class PlaybackService : MediaLibraryService() {
                 outgoingVocals = outVocals,
                 incomingVocals = inVocals,
                 autoLength = true,
-                incomingFromStart = true,
+                incomingFromStart = !smartMix,
                 incomingDurationMs = nonDjInDur,
                 outgoingLyrics = app.lyrics.peekAligned(outgoing.mediaId) as? Lyrics.Synced,
                 incomingLyrics = app.lyrics.peekAligned(incoming.mediaId) as? Lyrics.Synced,
                 djMode = DjMode.Normal,
                 isDjSession = false,
                 recentStyles = recentStyles,
+                stemsAvailable = stemSeparator.isAvailable && stemMixMode.allows(false) && stemsInTime(outgoing, outgoingDurMs),
             )
         }
         val outTrack = djTracks[outgoing.mediaId] ?: outgoing.toHeard().toDjFallbackTrack(outgoingDurMs)
@@ -1326,7 +1393,15 @@ class PlaybackService : MediaLibraryService() {
             outgoingLyrics = app.lyrics.peekAligned(outgoing.mediaId) as? Lyrics.Synced,
             incomingLyrics = app.lyrics.peekAligned(incoming.mediaId) as? Lyrics.Synced,
             recentStyles = recentStyles,
+            stemsAvailable = stemSeparator.isAvailable && stemMixMode.allows(true) && stemsInTime(outgoing, outgoingDurMs),
         )
+    }
+
+    /** Si los stems de la mezcla llegarían: lo que queda de la que suena da para separar la mezcla más larga del modo. */
+    private fun stemsInTime(outgoing: MediaItem, outgoingDurMs: Long): Boolean {
+        val pos = if (player.currentMediaItem?.mediaId == outgoing.mediaId) player.currentPosition else 0L
+        val worst = if (djMode == DjMode.Club) StemTiming.WORST_CASE_CHUNKS else StemTiming.NORMAL_WORST_CASE_CHUNKS
+        return StemTiming.canPlanStems(outgoingDurMs - pos, stemSeparator.msPerChunk, StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK, worst)
     }
 
     // Bloques de la letra por canción (el plan se rehace en cada vistazo del fundido: no volver a trocear la letra).
@@ -1395,10 +1470,10 @@ class PlaybackService : MediaLibraryService() {
                     if (candidate != null) adhdCheckedSections[item.mediaId] = sections
                     adhdExitTried.remove(item.mediaId)
                     d.picks.lastOrNull { it.track.id == item.mediaId }?.adhdSegment = seg
-                    MixLog.i("DJ rápido: ${if (crossfade.handingOver) "entró por el fundido" else "ya iba"} en $pos ms, trozo recolocado hasta ${seg.endMs} ms")
+                    MixLog.i("DJ ADHD: ${if (crossfade.handingOver) "entró por el fundido" else "ya iba"} en $pos ms, trozo recolocado hasta ${seg.endMs} ms")
                 }
             } else if (AdhdPlayback.shouldSkipIntro(seg, pos)) {
-                MixLog.i("DJ rápido: salta la intro de $pos a ${seg.startMs} ms")
+                MixLog.i("DJ ADHD: salta la intro de $pos a ${seg.startMs} ms")
                 player.seekTo(seg.startMs)
             }
         }
@@ -1468,7 +1543,7 @@ class PlaybackService : MediaLibraryService() {
                     val live = liveAdhdSegment(key, seg)
                     val sections = sectionsOf(key.first).orEmpty()
                     val jumpAt = AdhdForcedExitGate.jumpAtMs(target, pos, DUCK_MS) { live.forcedExitTargetMs(it, sections, guardMs = DUCK_MS, duckBefore = true) }
-                    MixLog.i("DJ rápido: fin del trozo sin fundido, salto en ${jumpAt} ms (objetivo $target, ahora $pos)")
+                    MixLog.i("DJ ADHD: fin del trozo sin fundido, salto en ${jumpAt} ms (objetivo $target, ahora $pos)")
                     // En aleatorio la siguiente no es la contigua de la lista.
                     val nextIdx = player.nextMediaItemIndex
                     duckAndAdvanceAdhd(key, seg, jumpAt, nextIdx)
@@ -1511,7 +1586,7 @@ class PlaybackService : MediaLibraryService() {
         duckJob = scope.launch {
             // La salida forzada se retira: la canción sigue y, si sigue siendo DJ rápido, se vuelve a vigilar.
             fun retire(why: String) {
-                MixLog.i("DJ rápido: salida forzada retirada ($why)")
+                MixLog.i("DJ ADHD: salida forzada retirada ($why)")
                 if (adhdStillOwns(key)) startAdhdMonitor(key, seg)
             }
             // El punto de salto se calculó con la posición de antes: una pausa, atasco o búsqueda lo invalida (se
@@ -1601,6 +1676,8 @@ class PlaybackService : MediaLibraryService() {
     /** Arranca el DJ (ver [Dj]): la primera suena al momento y el resto se elige de una en una, sobre la marcha. */
     private fun startDj(requestedMode: DjMode? = null): ListenableFuture<SessionResult> {
         val modeToUse = requestedMode ?: djMode
+        app.player.resetQueueOptions(inDj = true)
+        djGenreName = app.player.djGenre.value
         djMode = modeToUse
         val done = SettableFuture.create<SessionResult>()
         firstOfDj(modeToUse) { first ->
@@ -1685,6 +1762,8 @@ class PlaybackService : MediaLibraryService() {
         val modeToUse = args.getString(EXTRA_DJ_MODE)
             ?.let { name -> DjMode.entries.firstOrNull { it.name == name } }
             ?: djMode
+        app.player.resetQueueOptions(inDj = true)
+        djGenreName = app.player.djGenre.value
         djMode = modeToUse
         val seed = Track(
             id = trackId,
@@ -1755,7 +1834,7 @@ class PlaybackService : MediaLibraryService() {
         adhdCheckedSections.remove(current.mediaId)
         adhdExitTried.remove(current.mediaId)
         adhdMonitorJob?.cancel()
-        MixLog.i("DJ rápido: oír esta entera → ${current.mediaMetadata.title}")
+        MixLog.i("DJ ADHD: oír esta entera → ${current.mediaMetadata.title}")
         publishDjSessionExtras()
     }
 
@@ -2147,6 +2226,10 @@ class PlaybackService : MediaLibraryService() {
             scope.launch(Dispatchers.IO) { prefs.addHeard(mediaItem.toHeard()) }
         }
 
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            openAudioEffectSession(audioSessionId)
+        }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady && transportFade.requestedPlaying == true) transportFade.reset()
             if (playWhenReady && preserveTransferredQueue) {preserveTransferredQueue=false;autoplay()}
@@ -2156,6 +2239,7 @@ class PlaybackService : MediaLibraryService() {
             analysisWatch?.cancel()
             analysisWatch = if (isPlaying) watchAnalysisWhilePlaying() else null
             if (isPlaying) {
+                openAudioEffectSession(player.audioSessionId)
                 if (playStartedAtMs == 0L) playStartedAtMs = SystemClock.elapsedRealtime()
                 player.currentMediaItem?.mediaId?.let(::countInHistory)
                 prefetch()
@@ -2405,6 +2489,7 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            app.player.resetQueueOptions(inDj = false)
             val request = mediaItems.firstOrNull()?.requestMetadata?.extras
             if (request?.getBoolean("oto_exact_transfer") == true) {
                 stopDj()
@@ -2421,8 +2506,7 @@ class PlaybackService : MediaLibraryService() {
             // Desde Android Auto: el DJ, una canción de una lista (suena la lista desde ella) o lo pedido por voz.
             val djAsk = one?.let { Library.djRequest(it.mediaId) }
             if (djAsk != null) {
-                val (fast, genreName) = djAsk
-                val mode = if (fast) DjMode.Adhd else DjMode.Normal
+                val (mode, genreName) = djAsk
                 // Lo elegido en el coche queda elegido también en la app.
                 djGenreName = genreName
                 djMode = mode

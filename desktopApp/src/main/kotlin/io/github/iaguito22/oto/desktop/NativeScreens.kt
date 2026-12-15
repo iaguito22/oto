@@ -131,8 +131,12 @@ private fun subclass(hwnd: WinDef.HWND, caption: SingleCaptionZones? = null, man
     }
     val previous = procs.GetWindowLongPtrW(hwnd, -4) ?: return false
     val proc = object : WndProc {
+        private val hitBounds = WinDef.RECT()
+        private val hitClient = WinDef.POINT()
+        private var cachedBorder = -1
+
         override fun callback(hwnd: WinDef.HWND, msg: Int, wParam: WinDef.WPARAM, lParam: WinDef.LPARAM): WinDef.LRESULT {
-            if (dispatchTaskbarThumbnailMessage(key, msg, wParam.toInt())) return WinDef.LRESULT(0)
+            if ((msg == 0x0111 || msg >= 0xC000) && dispatchTaskbarThumbnailMessage(key, msg, wParam.toInt())) return WinDef.LRESULT(0)
             when (msg) {
                 WM_OTO_MOVE -> {
                     procs.ReleaseCapture()
@@ -184,18 +188,19 @@ private fun subclass(hwnd: WinDef.HWND, caption: SingleCaptionZones? = null, man
                     }
                     return WinDef.LRESULT(0)
                 }
+                0x02E0 -> cachedBorder = -1 // WM_DPICHANGED
                 WM_NCHITTEST -> if (caption != null) {
-                    val bounds = WinDef.RECT()
-                    if (User32.INSTANCE.GetWindowRect(hwnd, bounds)) {
+                    if (User32.INSTANCE.GetWindowRect(hwnd, hitBounds)) {
                         val x = lParam.toLong().toShort().toInt()
                         val y = (lParam.toLong() shr 16).toShort().toInt()
                         if (!deferPos.IsZoomed(hwnd)) {
-                            val result = resizeHit(x, y, bounds, singleResizeBorder(hwnd), caption.fixedHeight || caption.onMiniDoubleClick != null,
+                            val border = if (cachedBorder > 0) cachedBorder else singleResizeBorder(hwnd).also { cachedBorder = it }
+                            val result = resizeHit(x, y, hitBounds, border, caption.fixedHeight || caption.onMiniDoubleClick != null,
                                 singleRegions[key]?.radius ?: 0)
                             if (result != 0) return WinDef.LRESULT(result.toLong())
                         }
-                        val client = WinDef.POINT(x, y)
-                        if (procs.ScreenToClient(hwnd, client) && caption.contains(client.x, client.y)) {
+                        hitClient.x = x; hitClient.y = y
+                        if (procs.ScreenToClient(hwnd, hitClient) && caption.contains(hitClient.x, hitClient.y)) {
                             return WinDef.LRESULT(2) // HTCAPTION
                         }
                     }
@@ -306,9 +311,8 @@ internal fun enableSingleWindowFrame(window: Window, caption: SingleCaptionZones
         if (style and frame != frame) user.SetWindowLong(hwnd, -16, style or frame)
         setSnappable(window, true)
         runCatching {
-            val dwm = Native.load("dwmapi", SingleWindowDwm::class.java)
-            dwm.DwmSetWindowAttribute(hwnd, 33, com.sun.jna.ptr.IntByReference(2), 4) // DWMWCP_ROUND
-            dwm.DwmSetWindowAttribute(hwnd, 20, com.sun.jna.ptr.IntByReference(1), 4) // modo oscuro
+            singleWindowDwm.DwmSetWindowAttribute(hwnd, 33, com.sun.jna.ptr.IntByReference(2), 4) // DWMWCP_ROUND
+            singleWindowDwm.DwmSetWindowAttribute(hwnd, 20, com.sun.jna.ptr.IntByReference(1), 4) // modo oscuro
         }
         true
     }.getOrDefault(false)
@@ -414,8 +418,9 @@ private fun applySingleWindowRegion(hwnd: WinDef.HWND, radiusPx: Int?) {
         }
         singleRegions[hwnd.pointer] = shape
         runCatching {
-            val dwm = Native.load("dwmapi", SingleWindowDwm::class.java)
-            dwm.DwmSetWindowAttribute(hwnd, 33, com.sun.jna.ptr.IntByReference(if (radiusPx == null) 2 else 1), 4)
+            singleWindowDwm.DwmSetWindowAttribute(hwnd, 33, com.sun.jna.ptr.IntByReference(if (radiusPx == null) 2 else 1), 4)
         }
     }
 }
+
+private val singleWindowDwm by lazy { Native.load("dwmapi", SingleWindowDwm::class.java) }

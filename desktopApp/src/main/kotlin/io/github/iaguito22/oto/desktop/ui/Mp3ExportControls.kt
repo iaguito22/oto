@@ -4,16 +4,26 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import io.github.iaguito22.oto.desktop.playback.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -21,7 +31,7 @@ import kotlinx.coroutines.*
 @Composable
 internal fun Mp3ExportControls(downloads: DesktopDownloads) {
     val entries by downloads.entries.collectAsState()
-    val ready = entries.values.filter { it.state == DesktopDownloads.State.Done }.sortedBy { it.title }
+    val ready = remember(entries) { entries.values.filter { it.state == DesktopDownloads.State.Done }.sortedBy { it.title } }
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
 
@@ -42,32 +52,138 @@ internal fun Mp3ExportControls(downloads: DesktopDownloads) {
             finally { choosing = false }
         }
     }
-    Column {
-        TextButton(enabled = ready.isNotEmpty() && !busy, onClick = { expanded = true }) {
-            Icon(MobileIcons.download, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (busy) "Exportando MP3…" else "Exportar como MP3…")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("Todas las descargadas (${ready.size})") }, onClick = { export(ready) })
-            HorizontalDivider()
-            ready.forEach { entry ->
-                DropdownMenuItem(text = { Text("${entry.artist} - ${entry.title}") }, onClick = { export(listOf(entry)) })
+    val colors = LocalDesktopColors.current
+    val enabled = ready.isNotEmpty() && !busy
+    val status = selectionError.ifEmpty { progress.message }
+    LaunchedEffect(enabled) { if (!enabled) expanded = false }
+    Column(Modifier.fillMaxWidth().onPreviewKeyEvent {
+        if (expanded && it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
+            expanded = false
+            true
+        } else false
+    }) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .clickable(enabled = enabled, onClickLabel = if (expanded) "Cerrar selección" else "Elegir canciones") { expanded = !expanded }
+            .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).background(colors.field, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.AudioFile, null, Modifier.size(21.dp), tint = if (enabled || busy) colors.accent else colors.textMuted)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(when {
+                    choosing -> "Elige la carpeta de destino"
+                    progress.running -> "Exportación MP3"
+                    else -> "Exportar como MP3"
+                }, style = OtoType.rowTitle, color = if (enabled || busy) colors.text else colors.textMuted)
+                Text(when {
+                    choosing -> "Guarda una copia de tu música"
+                    progress.running -> status.ifEmpty { "Preparando la exportación…" }
+                    ready.isEmpty() -> "Descarga una canción para exportarla"
+                    ready.size == 1 -> "1 canción disponible"
+                    expanded -> "Elige qué canciones guardar"
+                    else -> "Todas las canciones o una concreta"
+                }, style = OtoType.rowSub, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (progress.running) TextButton(onClick = { downloads.mp3Export.cancel() }) {
+                Text("Cancelar", style = OtoType.rowSub)
+            }
+            else if (enabled) {
+                val angle by androidx.compose.animation.core.animateFloatAsState(if (expanded) 90f else 0f, Motion.spatialFast(), label = "mp3")
+                Icon(MobileIcons.chevronRight, null, Modifier.size(20.dp).rotate(angle), tint = colors.textMuted)
             }
         }
-        if (progress.running) {
-            LinearProgressIndicator(
-                progress = { if (progress.total > 0) progress.completed.toFloat() / progress.total else 0f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            TextButton(onClick = { downloads.mp3Export.cancel() }) { Text("Cancelar exportación") }
+        if (progress.running) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+            DownloadProgress(progress.completed.toFloat() / progress.total.coerceAtLeast(1))
         }
-        val status = selectionError.ifEmpty { progress.message }
-        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
-        if (progress.failures.isNotEmpty()) {
+        AnimatedVisibility(expanded && enabled) { Mp3Selection(ready, ::export) }
+        if (!busy && !expanded && status.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.border)
+            Text(status, Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                color = if (selectionError.isNotEmpty()) MaterialTheme.colorScheme.error else colors.textMuted, style = OtoType.rowSub)
+        }
+        if (!expanded && progress.failures.isNotEmpty()) {
             var showFailures by remember { mutableStateOf(false) }
-            TextButton(onClick = { showFailures = !showFailures }) { Text(if (showFailures) "Ocultar errores" else "Ver errores") }
-            if (showFailures) Text(progress.failures.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { showFailures = !showFailures }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text(if (showFailures) "Ocultar errores" else "Ver errores (${progress.failures.size})", color = MaterialTheme.colorScheme.error, style = OtoType.rowSub)
+            }
+            if (showFailures) Text(progress.failures.joinToString("\n"), Modifier.padding(16.dp), style = OtoType.rowSub)
+        }
+    }
+}
+
+@Composable
+private fun Mp3Selection(ready: List<DesktopDownloads.Entry>, export: (List<DesktopDownloads.Entry>) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val colors = LocalDesktopColors.current
+    val results = remember(ready, query) {
+        val term = query.trim()
+        if (ready.size <= 1 || term.isEmpty()) ready else ready.filter { it.title.contains(term, true) || it.artist.contains(term, true) }
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (ready.size > 1) {
+            @Composable fun ExportAll() {
+                TextButton(onClick = { export(ready) }, shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.textButtonColors(containerColor = colors.accent.copy(alpha = .10f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                    Icon(MobileIcons.folder, null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Exportar todas (${ready.size})", style = OtoType.rowSub)
+                }
+            }
+            @Composable fun Search(fieldModifier: Modifier) {
+                BasicTextField(query, { query = it }, singleLine = true,
+                    modifier = fieldModifier.background(colors.field, RoundedCornerShape(14.dp)),
+                    textStyle = OtoType.body.copy(color = colors.text), cursorBrush = SolidColor(colors.accent),
+                    decorationBox = { input ->
+                        Row(Modifier.padding(horizontal = 12.dp).heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(MobileIcons.search, null, Modifier.size(18.dp), tint = colors.textMuted)
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) Text("Buscar canción o artista", style = OtoType.body, color = colors.textMuted, maxLines = 1)
+                                input()
+                            }
+                            if (query.isNotEmpty()) HoverAction(MobileIcons.close, "Limpiar búsqueda", onClick = { query = "" }, size = 28.dp)
+                        }
+                    })
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 402.dp) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Search(Modifier.weight(1f))
+                    ExportAll()
+                } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Search(Modifier.fillMaxWidth())
+                    ExportAll()
+                }
+            }
+        }
+        if (results.isEmpty()) Text("No hay coincidencias", Modifier.padding(12.dp), style = OtoType.rowSub, color = colors.textMuted)
+        val listState = rememberLazyListState()
+        LaunchedEffect(query) { listState.scrollToItem(0) }
+        Box(Modifier.fillMaxWidth().heightIn(max = 216.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().padding(end = 8.dp), state = listState) {
+                items(results, key = { it.id }) { song ->
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pointerHoverIcon(PointerIcon.Hand)
+                        .background(if (hovered) colors.bgCardHover else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable(interaction, null, onClickLabel = "Exportar ${song.title}") { export(listOf(song)) }.padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LibraryArt(song.artwork, Modifier.size(38.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(song.title, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, style = OtoType.rowSub, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(MobileIcons.chevronRight, null, Modifier.size(17.dp), tint = colors.textMuted)
+                    }
+                }
+            }
+            if (listState.canScrollForward || listState.canScrollBackward) {
+                VerticalScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    style = LocalScrollbarStyle.current.copy(thickness = 5.dp, unhoverColor = colors.text.copy(alpha = .18f),
+                        hoverColor = colors.accent.copy(alpha = .7f)))
+            }
         }
     }
 }

@@ -61,8 +61,8 @@ class CaptureGateTest {
         while (original.hasRemaining()) sink.handleBuffer(original, 0L, 1)
         assertEquals(1, output.flushes)
         assertEquals(0, output.samples[0])
-        assertEquals(5_000, output.samples[32 * 2])
-        assertEquals(5_000, output.samples[32 * 2 + 1])
+        assertTrue(output.samples[32 * 2] in 4_999..5_001)
+        assertTrue(output.samples[32 * 2 + 1] in 4_999..5_001)
         assertEquals(10_000, output.samples.last())
         assertEquals(10_000, sample(original, 0))
     }
@@ -155,18 +155,18 @@ class CaptureGateTest {
         g.onStreamOutput(1_000L)
         val a = pcm16(100)
         g.apply(a, 0, a.limit())
-        assertEquals(5_000, sample(a, 0))
+        assertTrue(sample(a, 0) in 4_999..5_001)
         // Frontera: la siguiente canción sale ya a su nivel, sin rampa desde la anterior.
         g.onStreamOutput(2_000L)
         val b = pcm16(100)
         g.apply(b, 0, b.limit())
-        assertEquals(2_500, sample(b, 0))
+        assertTrue(sample(b, 0) in 2_499..2_501)
         // Nivel desconocido: se queda el último.
         g.onStreamRead(3_000L, "pC")
         g.onStreamOutput(3_000L)
         val c = pcm16(100)
         g.apply(c, 0, c.limit())
-        assertEquals(2_500, sample(c, 99))
+        assertTrue(sample(c, 99) in 2_499..2_501)
     }
 
     @Test
@@ -193,7 +193,7 @@ class CaptureGateTest {
         val first = pcm16(1_536)
         g.apply(first, 0, first.limit())
         assertEquals(0, sample(first, 0))
-        assertTrue(sample(first, 1_535) in 4_980..5_000)
+        assertTrue(sample(first, 1_535) in 4_980..5_001)
         val second = pcm16(2_000)
         g.apply(second, 0, second.limit())
         assertTrue(sample(second, 0) in 4_990..5_010)
@@ -222,5 +222,24 @@ class CaptureGateTest {
         assertEquals(0.25f, b.getFloat(32 * 8), 0.001f)
         assertEquals(b.getFloat(32 * 8), b.getFloat(32 * 8 + 4), 0f)
         assertEquals(0.5f, b.getFloat(79 * 8), 0f)
+    }
+
+    @Test
+    fun attenuatedLowLevelSignalHasNoZeroTruncationBias() {
+        val g = CaptureGate().apply { configure(C.ENCODING_PCM_16BIT, 1, 48_000) }
+        g.periodIds = mapOf("pA" to "a")
+        g.levels = mapOf("a" to 0.5f)
+        g.onStreamRead(1_000L, "pA")
+        g.onStreamOutput(1_000L)
+        val frames = 4_096
+        val b = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames) { b.putShort(3) }
+        b.flip()
+        g.apply(b, 0, b.limit())
+        var sum = 0.0
+        val view = b.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames) { sum += view.getShort().toDouble() }
+        val avg = sum / frames
+        assertTrue("La atenuación en CaptureGate debe evitar sesgo a cero (avg=$avg)", avg in 1.3..1.7)
     }
 }

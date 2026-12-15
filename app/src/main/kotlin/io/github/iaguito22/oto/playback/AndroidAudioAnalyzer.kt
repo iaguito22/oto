@@ -44,7 +44,8 @@ class AndroidAudioAnalyzer(
      */
     suspend fun analyzeIfCached(trackId: String, cacheKey: String): AudioMetrics? {
         val existing = analysisCache.get(trackId)
-        if (existing?.coversWholeSong == true) return existing
+        val needsUpgrade = existing != null && existing.analysisVersion < AudioMetrics.VERSION
+        if (existing?.coversWholeSong == true && !needsUpgrade) return existing
         if (!inFlight.add(trackId)) return analysisCache.get(trackId)
         return try {
             withContext(Dispatchers.Default) {
@@ -53,10 +54,11 @@ class AndroidAudioAnalyzer(
                 val before = triedBytes[trackId]
                 val total = ContentMetadata.getContentLength(sourceCache.getContentMetadata(key))
                 val whole = total > 0 && have >= total
-                if (before != null && !(whole && have > before) && have < before + before / 4) return@withContext existing
+                // Máximo 1 análisis parcial al principio y el definitivo al completarse (evita 6–10 decodificaciones completas por tema).
+                if (!needsUpgrade && before != null && !(whole && have > before)) return@withContext existing
                 triedBytes[trackId] = have
                 val metrics = decodeAndAnalyze(trackId, sourceCache, key) ?: return@withContext existing
-                if (existing != null && existing.analyzedMs > metrics.analyzedMs) return@withContext existing
+                if (existing != null && existing.analyzedMs > metrics.analyzedMs && metrics.analysisVersion <= existing.analysisVersion) return@withContext existing
                 analysisCache.put(metrics)
                 analysisCache.save()
                 MixLog.i(

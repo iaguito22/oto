@@ -72,9 +72,11 @@ class DjBridgeVoiceTest {
     }
 
     @Test
-    fun withoutAnyGapItCutsWithEchoWhenABlockEnds() {
+    fun withoutAnyGapItLeavesWhenABlockEnds() {
         // Estribillo que se repite sin pausa hasta casi el final (180–196 s), y antes versos seguidos: ni un hueco de voz
-        // en toda la ventana. Antes: «Enlace al final» (A entera) o un fundido encima de la letra.
+        // en toda la ventana. Antes: «Enlace al final» (A entera) o un fundido encima de la letra. Luego, corte con eco al
+        // acabar un bloque; desde la escucha del 11/12, frenazo de vinilo en ese sitio si cabe (`EchoCutReplacementTest`;
+        // el corte con eco que queda en el DJ rápido, ahí también).
         val chorus = (0 until 6).flatMap { round ->
             val s = 150_000L + round * 8_000L
             listOf(line(s, s + 3_600L, "oh oh esto es el estribillo", lineEnd = s + 4_000L), line(s + 4_000L, s + 7_600L, "y aquí se repite otra vez", lineEnd = s + 8_000L))
@@ -85,15 +87,12 @@ class DjBridgeVoiceTest {
             outgoingAudio = metrics("a", 200_000L), incomingAudio = metrics("b", 200_000L, bpm = 140.0),
             outgoingLyrics = a, djMode = DjMode.Normal,
         )
-        assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.EnergyDropCut, spec.style)
-        // Suena como el corte (eco y reverb), pero no hay drop: ni la cola ni `oto.mix` lo llaman «Corte en drop» (issue #5).
-        assertTrue(spec.phraseEndCut)
-        assertEquals("Corte al acabar la frase", spec.label)
-        assertEquals("Corte al acabar la frase", DjTransitionPlanner.fromBridgeSpec(spec, null, null).label)
-        assertFalse("corta una palabra en ${spec.cueOutEndMs}", DjLyricMatcher.cutsWordOrPhrase(a, spec.cueOutEndMs))
-        assertEquals("tras el corte A no vuelve a cantar en el respiro", 0L, sungIn(a, spec.cueOutEndMs, spec.cueOutEndMs + 120L))
-        // Y las guardas del PC y del móvil lo dejan empezar: el corte no interrumpe ningún estribillo aunque su arranque
-        // (el último beat) sea estribillo. Antes la mezcla nunca empezaba.
+        assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.BrakeCut, spec.style)
+        assertEquals("Frenazo de vinilo", spec.label)
+        assertFalse("frena una palabra en ${spec.cueOutStartMs}", DjLyricMatcher.cutsWordOrPhrase(a, spec.cueOutStartMs))
+        assertEquals("A canta durante el frenazo o el respiro", 0L, sungIn(a, spec.cueOutStartMs, spec.cueOutEndMs + 120L))
+        // Y las guardas del PC y del móvil lo dejan empezar: no interrumpe ningún estribillo aunque su arranque sea
+        // estribillo. Antes la mezcla nunca empezaba.
         val sections = SongSections.of(a.lines)
         assertTrue(ChorusSafety.allows(spec, sections, emptyList()))
         val plan = DjTransitionPlanner.fromBridgeSpec(spec, null, null)
@@ -123,9 +122,35 @@ class DjBridgeVoiceTest {
             outgoingAudio = metrics("a", 200_000L), incomingAudio = metrics("b", 200_000L, bpm = 140.0),
             outgoingLyrics = a, incomingLyrics = b, djMode = DjMode.Normal,
         )
-        assertTrue("${spec.reason} · ${spec.tempoNote}", spec.phraseEndCut)
+        // El corte al acabar la frase, o el vinilo que lo sustituye (misma entrada de B).
+        assertTrue("${spec.reason} · ${spec.tempoNote}", spec.phraseEndCut || spec.reason.contains("en vez de corte con eco"))
         val startsPhrase = b.lines.any { l -> l.words.first().start in (spec.entryInMs - 60L)..(spec.entryInMs + 250L) }
         assertTrue("B entra a mitad de frase en ${spec.entryInMs}", startsPhrase || sungIn(b, spec.entryInMs, spec.entryInMs + 1L) == 0L)
+    }
+
+    @Test
+    fun aBeatMatchLetsBSingOverTheInstrumentalEndOfA() {
+        // Examen con las mezclas de Iago (Titanium → Where Have You Been, 11/12): A ya no canta y B canta frases cortas
+        // con huecos de ~1,8 s. El cuadre se encogía a 3,8 s para que B no cantase antes de mandar, aunque esa voz suena
+        // sobre la base de A sin chocar con nada. Iago mezcló 7,6 s con la voz de B entrando.
+        fun withBars(m: AudioMetrics) = m.copy(
+            bars = (0L until m.durationMs step 2_000L).map { s -> m.bars.first().copy(startMs = s, endMs = minOf(s + 2_000L, m.durationMs)) },
+            downbeats = (0L until m.durationMs step 2_000L).toList(),
+        )
+        val a = Lyrics.Synced(verses(100_000L, 170_000L, "a"), "t")
+        // Sus frases empiezan entre pulsos (350 ms tras uno): entrar justo al empezar una no es posible.
+        val b = Lyrics.Synced((2_350L until 80_000L step 3_500L).mapIndexed { i, s -> line(s, s + 1_700L, "b frase corta $i") }, "t")
+        val spec = DjBridgePlanner.plan(
+            outgoingDurationMs = 200_000L, incomingDurationMs = 200_000L, configuredFadeMs = 10_000L,
+            outgoingAudio = withBars(metrics("a", 200_000L, bpm = 120.0)), incomingAudio = withBars(metrics("b", 200_000L, bpm = 120.0)),
+            outgoingLyrics = a, incomingLyrics = b, djMode = DjMode.Normal,
+        )
+        assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.BeatMatchLongMix, spec.style)
+        assertTrue("cuadre de ${spec.transitionDurationMs} ms (B entra en ${spec.entryInMs})", spec.transitionDurationMs >= 8_000L)
+        val audible = (spec.transitionDurationMs * 0.72).toLong()
+        assertEquals("A canta al irse", 0L, sungIn(a, spec.cueOutStartMs, spec.cueOutStartMs + audible))
+        val startsPhrase = b.lines.any { l -> l.words.first().start in (spec.entryInMs - 60L)..(spec.entryInMs + 250L) }
+        assertTrue("B entra cantando: ${spec.entryInMs}", startsPhrase || sungIn(b, spec.entryInMs, spec.entryInMs + 1L) == 0L)
     }
 
     @Test

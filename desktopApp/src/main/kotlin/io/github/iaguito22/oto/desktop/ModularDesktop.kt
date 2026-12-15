@@ -146,6 +146,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         if (!windowsHidden && docking.layout.bounds.isEmpty()) docking.open(DockId.Player)
     }
     val source by player.source.collectAsState()
+    val wholeTracks by player.wholeTracks.collectAsState()
+    val listMixAvailable by player.listMixAvailable.collectAsState()
     var jump by remember { mutableStateOf(LibraryJump()) }
     val coverBeat by prefs.coverBeat.collectAsState(initial = true)
     val showRemaining by prefs.showRemaining.collectAsState(initial = false)
@@ -168,7 +170,10 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
     val nothingShown = windowsHidden || (!playerOpen && !menuOpen && !lyricsOpen && !queueOpen && !devicesOpen && savingTrack == null)
     val extrasOnScreen = rememberExtrasOnScreen()
-    LaunchedEffect(ramSaver, nothingShown, extrasOnScreen) { if (RamSaverRules.trimWhileHidden(ramSaver, nothingShown, extrasOnScreen)) RamSaver.whileHidden() }
+    LaunchedEffect(ramSaver, nothingShown, extrasOnScreen) {
+        if (RamSaverRules.trimWhileHidden(ramSaver, nothingShown, extrasOnScreen)) RamSaver.whileHidden()
+        else if (!ramSaver && nothingShown && !extrasOnScreen) RamSaver.whileHiddenGentle()
+    }
     val nextArtwork = if(ramSaver) emptyList() else queue.filter { it.index > localNow.index }.take(2).mapNotNull { it.artwork }
     LaunchedEffect(nextArtwork) {
         nextArtwork.forEach { ArtworkLoader.load(it) }
@@ -359,7 +364,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         val quality by player.currentQuality.collectAsState()
         val qualityLabel = quality?.let { q -> listOfNotNull(q.codec.uppercase(),q.bitrate?.let { "${(it+500)/1000} kbps" },q.sampleRate?.let { if(it%1000==0) "${it/1000} kHz" else "${it/1000f} kHz" }).joinToString(" · ") }
         val m = mirrored
-        PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null,isLiked,showRemaining,
+        PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null && !playerWindow.isMinimized,isLiked,showRemaining,
             ::playPause,::skipPrevious,::skipNext,::seek,menuOpen,lyricsOpen,queueOpen,
             {menuOpen=!menuOpen},{lyricsOpen=!lyricsOpen},{queueOpen=!queueOpen},::like,
             {nowPlaying.id?.let{openSave(Heard(it,nowPlaying.title,nowPlaying.artist,nowPlaying.artwork,nowPlaying.artists.firstOrNull()?.second), "reproductor")}}, if(m != null) m.source else source, {
@@ -420,16 +425,22 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 ContextMenuItem("Letra más pequeña") { changeLyricsScale(-.1f) },
                 ContextMenuItem("Restablecer tamaño") { lyricsScale=1.2f; kv.putString("lyrics_scale","1.2") },
             )) {
-                MobileLyrics(localNow.id, lyrics, lyricsLoading, localNow.playing && !localNow.buffering, player::position, player::seekTo, lyricsStore, prefs, lyricsScale)
+                MobileLyrics(localNow.id, lyrics, lyricsLoading, localNow.playing && !localNow.buffering && !lyricsWindow.isMinimized, player::position, player::seekTo, lyricsStore, prefs, lyricsScale)
             }
         }
     }
     ModuleWindow("Cola", queueWindow, queueOpen && !windowsHidden, { queueOpen = false }, dock=docking, dockId=DockId.Queue, taskbarPlayback = taskbarPlayback, keys = ::shortcuts, typingShortcuts = typingShortcuts, backgroundArtwork = backdrop, backgroundOpacity=backdropOpacity) {
         Box(Modifier.fillMaxSize().padding(start=20.dp,end=20.dp,bottom=20.dp,top=4.dp)) {
-            QueuePane(
+            if (mirrored != null) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    RemoteActions(devices.link, queueInitiallyExpanded = true, showTransport = false)
+                }
+            } else QueuePane(
                 queue, localNow.id, shuffle, loop, palette,
-                { player.setShuffle(!shuffle) }, { player.cycleLoop() },
+                { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
                 player::move, player::remove, player::clearQueue, player::skipTo,
+                wholeTracks = wholeTracks,
+                onWholeTracks = if ((listMixAvailable || wholeTracks) && localNow.id != null && source?.kind != "Radio" && source?.kind != "DJ") player::setWholeTracks else null,
                 currentIndex = localNow.index, loopMode = loopMode,
                 djActive = djActive && mirrored == null,
                 djMode = djMode,
@@ -439,12 +450,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 onPlayDjFullOnce = player::playDjFullOnce,
                 onVetoDjNextUp = player::vetoDjNextUp,
                 nextMix = if (mirrored == null) nextMix else null,
-                onToggleAdhd = {
-                    player.setDjMode(
-                        if (djMode == io.github.iaguito22.oto.dj.DjMode.Adhd) io.github.iaguito22.oto.dj.DjMode.Normal
-                        else io.github.iaguito22.oto.dj.DjMode.Adhd
-                    )
-                },
+                onSelectDjMode = { player.setDjMode(it, temporary = true) },
             )
         }
     }
@@ -654,14 +660,22 @@ internal fun ModuleWindow(title: String, state: WindowState, visible: Boolean, c
         }
         val density = LocalDensity.current
         var tooltipEpoch by remember { mutableIntStateOf(0) }
-        LaunchedEffect(window) {
-            var wasInside = false
-            while (true) {
-                val point = java.awt.MouseInfo.getPointerInfo()?.location
-                val inside = point != null && window.isShowing && window.bounds.contains(point)
-                if (wasInside && !inside) tooltipEpoch++
-                wasInside = inside
-                kotlinx.coroutines.delay(100)
+        DisposableEffect(window) {
+            val mouse = object : java.awt.event.MouseAdapter() {
+                override fun mouseExited(e: java.awt.event.MouseEvent) {
+                    val p = e.locationOnScreen
+                    if (!window.bounds.contains(p)) tooltipEpoch++
+                }
+            }
+            val focus = object : java.awt.event.WindowFocusListener {
+                override fun windowGainedFocus(e: java.awt.event.WindowEvent) = Unit
+                override fun windowLostFocus(e: java.awt.event.WindowEvent) { tooltipEpoch++ }
+            }
+            window.addMouseListener(mouse)
+            window.addWindowFocusListener(focus)
+            onDispose {
+                window.removeMouseListener(mouse)
+                window.removeWindowFocusListener(focus)
             }
         }
         SideEffect {
@@ -698,13 +712,13 @@ internal fun ModuleWindow(title: String, state: WindowState, visible: Boolean, c
                 WindowWorkTrace.measure("$title/draw") { drawContent() }
                 firstDraw.compareAndSet(0L,System.nanoTime())
             }.then(
-                if(group == null || group.members.size == 1 || highlighted) Modifier.border(if(highlighted) 3.dp else 1.dp, if(highlighted) accent else Color.White.copy(alpha=.12f), shape)
+                if(group == null || group.members.size == 1 || highlighted) Modifier.border(if(highlighted) 3.dp else 1.dp, if(highlighted) accent else Color.White.copy(alpha=.095f), shape)
                 else Modifier.drawWithContent {
                     drawContent()
                     val half = .5.dp.toPx()
                     val r = 22.dp.toPx().coerceAtMost(size.minDimension / 2)
                     fun outline() {
-                        drawRoundRect(Color.White.copy(alpha=.12f), topLeft=Offset(half,half),
+                        drawRoundRect(Color.White.copy(alpha=.095f), topLeft=Offset(half,half),
                             size=Size(size.width-2*half,size.height-2*half), cornerRadius=CornerRadius((r-half).coerceAtLeast(0f)),
                             style=Stroke(width=1.dp.toPx()))
                     }

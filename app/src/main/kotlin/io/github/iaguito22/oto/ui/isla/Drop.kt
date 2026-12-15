@@ -76,6 +76,9 @@ class DropState {
     /** Cuánto está la gota llevada a un lado: -1 (izquierda) … 1 (derecha). Al soltar vuelve a 0 con su muelle. */
     val lean: Float get() = (px / leanPx).coerceIn(-1f, 1f)
     internal var leanPx = 1f
+    internal var leanFrame by mutableLongStateOf(0L)
+        private set
+    private var lastLean = 0f
 
     /** El dedo está tocando la gota (para el tutorial). */
     val touching get() = target != null || pressTarget > 1f
@@ -111,6 +114,11 @@ class DropState {
         val l = if (playing) level else 0f
         pulse = if (l > pulse) pulse + (l - pulse) * min(1f, dt / 0.025f) else pulse * exp(-dt / 0.16f)
         alpha += ((if (playing) 1f else 0.7f) - alpha) * (1 - exp(-dt / 0.2f))
+        val curLean = lean
+        if (abs(curLean - lastLean) > 1e-4f) {
+            lastLean = curLean
+            leanFrame++
+        }
         frame++
     }
 
@@ -155,6 +163,8 @@ fun Drop(
     val gesture by rememberUpdatedState(onGesture)
     val shown by rememberUpdatedState(visible)
 
+    LaunchedEffect(state, playing) { if (playing) state.poke.trySend(Unit) }
+
     // Solo corre mientras la app se ve: con la pantalla apagada no se gasta ni un fotograma.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(state, lifecycle) {
@@ -167,6 +177,9 @@ fun Drop(
                     snapshotFlow { shown() > 0f }.first { it }
                     last = withFrameNanos { it }
                     continue
+                }
+                if (!isPlaying && state.resting) {
+                    withTimeoutOrNull(IDLE_FRAME_MS) { state.poke.receive() }
                 }
                 withFrameNanos { now ->
                     state.step((now - last) / 1e9f, isPlaying, AudioLevels.now())
@@ -213,23 +226,34 @@ fun Drop(
 
             val wx = sin(state.phase * 1.6f) * px.wobbleX * state.wobble
             val wy = cos(state.phase * 1.3f) * px.wobbleY * state.wobble
-            shader.setFloatUniform("b0", cx + state.px * 0.16f, cy + state.py * 0.16f, (px.body + px.bodyBeat * state.pulse) * s)
-            shader.setFloatUniform("b1", cx + state.px * 0.52f, cy + state.py * 0.52f, px.mid * s)
-            shader.setFloatUniform("b2", cx + state.px + wx, cy + state.py + wy, (px.core + px.coreBeat * state.pulse) * s)
+            val x0 = cx + state.px * 0.16f; val y0 = cy + state.py * 0.16f; val r0 = (px.body + px.bodyBeat * state.pulse) * s
+            val x1 = cx + state.px * 0.52f; val y1 = cy + state.py * 0.52f; val r1 = px.mid * s
+            val x2 = cx + state.px + wx; val y2 = cy + state.py + wy; val r2 = (px.core + px.coreBeat * state.pulse) * s
+            shader.setFloatUniform("b0", x0, y0, r0)
+            shader.setFloatUniform("b1", x1, y1, r1)
+            shader.setFloatUniform("b2", x2, y2, r2)
             shader.setFloatUniform("k", px.smooth)
             shader.setFloatUniform("alpha", state.alpha * v)
+            // Caja ajustada alrededor de las 3 bolas + suavizado + sombra: evita ejecutar el shader AGSL sobre el 80 % vacío.
+            val pad = px.smooth + px.soft * 3.2f + px.shadow
+            val left = (minOf(x0 - r0, x1 - r1, x2 - r2) - pad).coerceIn(0f, size.width)
+            val right = (maxOf(x0 + r0, x1 + r1, x2 + r2) + pad).coerceIn(left, size.width)
+            val top = (minOf(y0 - r0, y1 - r1, y2 - r2) - pad).coerceIn(-px.bleed, size.height + px.bleed)
+            val bottom = (maxOf(y0 + r0, y1 + r1, y2 + r2) + pad).coerceIn(top, size.height + px.bleed)
+            val rectOffset = Offset(left, top)
+            val rectSize = Size(right - left, bottom - top)
             val a = accent()
             if (style == DropStyle.Ring) {
                 shader.setFloatUniform("width", px.ringStroke)
                 shader.setColorUniform("color", a.toArgb())
-                drawRect(brush, Offset(0f, -px.bleed), Size(size.width, size.height + 2 * px.bleed))
+                drawRect(brush, rectOffset, rectSize)
                 return@drawBehind
             }
             shader.setFloatUniform("soft", px.soft)
             shader.setFloatUniform("shadowY", px.shadow)
             shader.setColorUniform("body", lerp(BodyBase, a, 0.26f).toArgb())
             shader.setColorUniform("bright", lerp(Color.White, a, 0.82f).toArgb())
-            drawRect(brush, Offset(0f, -px.bleed), Size(size.width, size.height + 2 * px.bleed))
+            drawRect(brush, rectOffset, rectSize)
         }
         .pointerInput(state) {
             awaitEachGesture {
@@ -326,6 +350,7 @@ float field(float2 p) { return smin(smin(circle(p, b0), circle(p, b1), k), circl
 
 half4 main(float2 p) {
     float d = field(p);
+    if (d > soft * 3.0 + shadowY) return half4(0.0);
     float shade = (1.0 - smoothstep(-soft, soft * 2.8, field(p - float2(0.0, shadowY)))) * 0.34;
     if (d > 1.0) return half4(0.0, 0.0, 0.0, shade * alpha);
 
