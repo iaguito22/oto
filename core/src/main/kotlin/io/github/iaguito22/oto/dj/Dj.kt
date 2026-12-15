@@ -133,6 +133,19 @@ class Dj(
         var onlyVibeMatched: Boolean = false,
     )
 
+    private data class MoodProfile(
+        val genre: String?,
+        val avgDrum: Double,
+        val kickShare: Double,
+        val lufs: Double,
+        val harshness: Double,
+        val brightness: Double,
+        val vocalDensity: Double,
+        val bassRatio: Double,
+        val highRatio: Double,
+        val hasAudio: Boolean,
+    )
+
     private data class AnchorSnapshot(
         val anchor: Profile.Artist,
         val region: Map<String, Double>,
@@ -140,6 +153,7 @@ class Dj(
         val blockLen: Int,
         val skips: Int,
         val jumpAway: Boolean,
+        val moodAnchor: MoodProfile? = null,
     )
 
     private data class StagedPick(
@@ -298,6 +312,148 @@ class Dj(
     private var skips = 0
     private var relaxLevel = 0
     private var committedSnapshot: AnchorSnapshot? = null
+    /** Ancla de mood/género de la sesión actual: se mantiene estable hasta que el usuario cambia de ambiente ([skipTanda]). */
+    private var moodAnchor: MoodProfile? = null
+
+    private fun spectralRatios(m: AudioMetrics?): Pair<Double, Double> {
+        val bars = m?.bars ?: return 0.35 to 0.25
+        if (bars.isEmpty()) return 0.35 to 0.25
+        val body = bars.filter { it.lufs >= m.integratedLufs - 10.0 }.ifEmpty { bars }
+        var bass = 0.0
+        var high = 0.0
+        for (b in body) {
+            val sum = (b.lowRms + b.midRms + b.highRms).coerceAtLeast(1e-6)
+            bass += b.lowRms / sum
+            high += b.highRms / sum
+        }
+        return (bass / body.size) to (high / body.size)
+    }
+
+    private fun moodProfileOf(track: Track, fallbackGenre: String? = null): MoodProfile {
+        val g = genre?.name ?: genreOf(track) ?: fallbackGenre
+        val m = analysisCache?.get(track.id)
+        val fp = VibeCompatibility.fingerprintOf(m)
+        if (fp == null) {
+            return MoodProfile(g, 0.35, 0.0, -12.0, 0.35, 1.0, 0.4, 0.35, 0.25, hasAudio = false)
+        }
+        val (bass, high) = spectralRatios(m)
+        return MoodProfile(g, fp.avgDrum, fp.kickShare, fp.lufs, fp.harshness, fp.brightness, fp.vocalDensity, bass, high, hasAudio = true)
+    }
+
+    private fun blendMoodAnchor(track: Track, reset: Boolean = false) {
+        val cur = moodAnchor
+        val incoming = moodProfileOf(track, fallbackGenre = if (reset) null else cur?.genre)
+        if (reset || cur == null) {
+            moodAnchor = incoming
+            return
+        }
+        val lockedGenre = genre?.name ?: cur.genre ?: incoming.genre
+        if (!cur.hasAudio) {
+            moodAnchor = incoming.copy(genre = lockedGenre)
+            return
+        }
+        if (!incoming.hasAudio) {
+            moodAnchor = cur.copy(genre = lockedGenre)
+            return
+        }
+        val a = 0.20
+        val k = 1.0 - a
+        moodAnchor = MoodProfile(
+            genre = lockedGenre,
+            avgDrum = k * cur.avgDrum + a * incoming.avgDrum,
+            kickShare = k * cur.kickShare + a * incoming.kickShare,
+            lufs = k * cur.lufs + a * incoming.lufs,
+            harshness = k * cur.harshness + a * incoming.harshness,
+            brightness = k * cur.brightness + a * incoming.brightness,
+            vocalDensity = k * cur.vocalDensity + a * incoming.vocalDensity,
+            bassRatio = k * cur.bassRatio + a * incoming.bassRatio,
+            highRatio = k * cur.highRatio + a * incoming.highRatio,
+            hasAudio = true,
+        )
+    }
+
+    /** Género activo del mood actual (fijado por el usuario o por la tanda/semilla en curso). */
+    private fun activeMoodGenre(): String? =
+        genre?.name ?: moodAnchor?.genre ?: if (::anchor.isInitialized) mainGenre(anchor) else null
+
+    /** Similitud acústica (0..1) de [m] frente al centroide de mood actual (ritmo, timbre y balance espectral). */
+    private fun moodAcousticSim(m: AudioMetrics?): Double {
+        val anchorMp = moodAnchor?.takeIf { it.hasAudio } ?: return 0.78
+        val fp = VibeCompatibility.fingerprintOf(m) ?: return 0.72
+        val (bass, high) = spectralRatios(m)
+        val drumDiff = (abs(anchorMp.avgDrum - fp.avgDrum) / 0.42).coerceIn(0.0, 1.0)
+        val kickDiff = (abs(anchorMp.kickShare - fp.kickShare) / 0.60).coerceIn(0.0, 1.0)
+        val lufsDiff = (abs(anchorMp.lufs - fp.lufs) / 8.5).coerceIn(0.0, 1.0)
+        val harshDiff = (abs(anchorMp.harshness - fp.harshness) / 0.38).coerceIn(0.0, 1.0)
+        val brightDiff = (abs(anchorMp.brightness - fp.brightness) / 1.6).coerceIn(0.0, 1.0)
+        val vocalDiff = (abs(anchorMp.vocalDensity - fp.vocalDensity) / 0.60).coerceIn(0.0, 1.0)
+        val bassDiff = (abs(anchorMp.bassRatio - bass) / 0.24).coerceIn(0.0, 1.0)
+        val highDiff = (abs(anchorMp.highRatio - high) / 0.22).coerceIn(0.0, 1.0)
+        val rhythm = 0.46 * drumDiff + 0.34 * kickDiff + 0.20 * lufsDiff
+        val timbre = 0.34 * harshDiff + 0.26 * brightDiff + 0.20 * bassDiff + 0.12 * highDiff + 0.08 * vocalDiff
+        return (1.0 - (0.48 * rhythm + 0.52 * timbre)).coerceIn(0.0, 1.0)
+    }
+
+    private fun sameBpmBand(a: AudioMetrics?, b: AudioMetrics?): Boolean {
+        val ba = a?.bpm?.takeIf { it > 20.0 } ?: return true
+        val bb = b?.bpm?.takeIf { it > 20.0 } ?: return true
+        val hi = maxOf(ba, bb)
+        return abs(ba - bb) / hi <= 0.16
+    }
+
+    /** Filtra candidatas que mantienen el género y el mood acústico actual (evita saltos canción a canción incluso sin género). */
+    private fun <T> matchingMood(
+        items: List<T>,
+        track: (T) -> Track,
+        strictAcoustic: Boolean = true,
+        tightAcoustic: Boolean = false,
+    ): List<T> {
+        val prev = effectiveLastPick()
+        val prevAudio = prev?.let { analysisCache?.get(it.track.id) }
+        val prevGenre = prev?.let { genreOf(it.track) }
+        val activeG = activeMoodGenre()
+
+        val genreSafe = if (activeG != null) {
+            items.filter { item ->
+                val g = genreOf(track(item))
+                g == null || g == activeG
+            }
+        } else items
+
+        val minVibe = if (tightAcoustic) TIGHT_UNKNOWN_MIN_VIBE else UNKNOWN_GENRE_MIN_VIBE
+        val maxTimbre = if (tightAcoustic) TIGHT_UNKNOWN_MAX_TIMBRE else UNKNOWN_GENRE_MAX_TIMBRE
+        val maxRhythm = if (tightAcoustic) TIGHT_UNKNOWN_MAX_RHYTHM else UNKNOWN_GENRE_MAX_RHYTHM
+        val minCentroid = if (tightAcoustic) TIGHT_MOOD_CENTROID_MIN_SIM else MOOD_CENTROID_MIN_SIM
+
+        val base = genreSafe.filter { item ->
+            val tr = track(item)
+            val candAudio = analysisCache?.get(tr.id)
+            val candGenre = genreOf(tr)
+            val effectivePrevGenre = if (moodAnchor == null) null else prevGenre
+            val vm = VibeCompatibility.evaluate(prevAudio, candAudio, effectivePrevGenre, candGenre)
+            if (!vm.isCompatible) return@filter false
+            // Ronda 54: dentro de un género, el idioma de la letra también es mood (Melendi → GODS, «Pop» y «Pop»).
+            // Sin género de la candidata ya filtra la acústica: ahí exigirlo dejaba sin tempo (91 → 80 % en Club) y solo
+            // se prefiere ([sameLanguage], nivel Gold). Relajado, vale.
+            if (strictAcoustic && activeG != null && candGenre != null && prev != null && languageChange(prev.track.id, tr.id)) return@filter false
+            val sameConfirmed = activeG != null && candGenre == activeG
+            if (!strictAcoustic || sameConfirmed) return@filter true
+            // Sin género confirmado: exigir cercanía acústica real tanto a la anterior como al centroide del mood.
+            val prevOk = prevAudio == null || candAudio == null ||
+                (vm.score >= minVibe && vm.timbreDiff <= maxTimbre && vm.rhythmDiff <= maxRhythm &&
+                    (!tightAcoustic || sameBpmBand(prevAudio, candAudio)))
+            val centroidOk = candAudio == null || moodAcousticSim(candAudio) >= minCentroid
+            prevOk && centroidOk
+        }
+
+        // Si el mood actual tiene género conocido, priorizar canciones de ese mismo género sobre las sin género
+        // (evita «blanquear» saltos de género pasando por una canción sin etiqueta).
+        if (activeG != null) {
+            val same = base.filter { genreOf(track(it)) == activeG }
+            if (same.isNotEmpty()) return same
+        }
+        return base
+    }
 
     /** Cambia el mood en vivo para que la siguiente canción ya se adapte sin reiniciar la sesión. */
     fun setMood(newMood: DjMood) {
@@ -319,6 +475,7 @@ class Dj(
     fun setGenre(newGenre: DjGenre?) {
         if (genre?.name == newGenre?.name) return
         genre = newGenre
+        moodAnchor = moodAnchor?.copy(genre = newGenre?.name)
         log("género: ${newGenre?.name ?: "todos"}")
         invalidateUpcoming()
         blockLen = minOf(blockLen, block)
@@ -373,6 +530,7 @@ class Dj(
         for (c in pool.values) if (c.vias.any { it in skippedRegion }) c.weight *= 0.3
         log("salto de tanda: ${anchor.name}")
         jumpAway = true
+        moodAnchor = null
         block = blockLen
         committedSnapshot = snapshot()
     }
@@ -410,7 +568,7 @@ class Dj(
      */
     private fun looseGenreFit(track: Track): Double {
         if (!::anchor.isInitialized) return 1.0
-        val tandaGenre = mainGenre(anchor) ?: return 1.0
+        val tandaGenre = activeMoodGenre() ?: return 1.0
         val known = genreOf(track) ?: return LOOSE_UNKNOWN_GENRE_FIT
         return if (known == tandaGenre) 1.0 else LOOSE_OTHER_GENRE_FIT
     }
@@ -422,7 +580,7 @@ class Dj(
      */
     private fun looseArtistGenreFit(a: Profile.Artist): Double {
         if (genre != null || !::anchor.isInitialized || a.key == anchor.key) return 1.0
-        val tandaGenre = mainGenre(anchor) ?: return 1.0
+        val tandaGenre = activeMoodGenre() ?: return 1.0
         val g = mainGenre(a) ?: return LOOSE_UNKNOWN_GENRE_FIT
         return if (g == tandaGenre) 1.0 else LOOSE_OTHER_ARTIST_FIT
     }
@@ -876,11 +1034,17 @@ class Dj(
      */
     private fun fastMixBlock(prevId: String, curId: String, entry: () -> Long): DjTempoMatch.TempoFit? {
         if (mode != DjMode.Adhd && mode != DjMode.Club) return null
-        val b = analysisCache?.get(curId) ?: return null
-        if (DjHarmonic.harmonicCompatibility(analysisCache.get(prevId), b) < DjTempoMatch.MIN_BEAT_MATCH_HARMONY) {
+        val cache = analysisCache ?: return null
+        val b = cache.get(curId) ?: return null
+        if (DjHarmonic.harmonicCompatibility(cache.get(prevId), b) < DjTempoMatch.MIN_BEAT_MATCH_HARMONY) {
             return DjTempoMatch.TempoFit.KeyClash
         }
-        if (b.bars.isEmpty()) return null
+        if (mode == DjMode.Club && camelotClash(prevId, curId)) {
+            return DjTempoMatch.TempoFit.KeyClash
+        }
+        // En DJ Club la entrada puede caer en los primeros 50 s (y una intro sin golpe vale sobre A);
+        // solo en DJ ADHD la entrada es fija en el segmento y exige bombo inmediato.
+        if (mode != DjMode.Adhd || b.bars.isEmpty()) return null
         val entryMs = entry()
         val until = entryMs + ENTRY_KICK_WINDOW_MS
         val window = b.bars.filter { it.endMs > entryMs && it.startMs < until }
@@ -1228,7 +1392,8 @@ class Dj(
             .mapNotNull(profile.artists::get)
             .filter { it.key !in region && it.songs.isNotEmpty() && allowed(it.key) && profile.sim(anchor, it) < FAR && it.songs.values.any(::ok) }
         val farGenre = if (genre == null) mainGenre(anchor) else null
-        val linked = weighted(far) { it.affinity.pow(0.7) * artistMoodAndCooldownWeight(it) * genreContinuity(it, farGenre) }
+        val farPool = preferMixableArtists(far)
+        val linked = weighted(farPool) { it.affinity.pow(0.7) * artistMoodAndCooldownWeight(it) * genreContinuity(it, farGenre) }
         val from = anchor
         val skipped = skips >= 2
         setAnchor(linked ?: chooseAnchor(anchor, requireAvailableTrack = true) ?: chooseAnchor(anchor) ?: return null)
@@ -1375,14 +1540,113 @@ class Dj(
             }
         }
 
-        return weighted(scoredBridges) { it.second }?.first
+        // Fase 2+: entre los puentes plausibles, mantener el mood/género actual antes que el tempo.
+        val topBridge = scoredBridges.maxOfOrNull { it.second } ?: return null
+        val plausibleBridges = scoredBridges.filter { it.second >= STYLE_PLAUSIBLE * topBridge }
+        val moodBridges = matchingMood(plausibleBridges, { it.first.first.track }, strictAcoustic = true)
+            .ifEmpty { matchingMood(plausibleBridges, { it.first.first.track }, strictAcoustic = false) }
+            .ifEmpty { plausibleBridges }
+        val goldBridges = moodBridges.filter { mixTier(it.first.first.track) >= MIX_TIER_GOLD }
+        val harmonicBridges = moodBridges.filter { mixTier(it.first.first.track) >= MIX_TIER_SILVER }
+        val mixableBridges = when {
+            goldBridges.size >= 2 -> goldBridges
+            harmonicBridges.isNotEmpty() -> harmonicBridges
+            else -> moodBridges.filter { mixTier(it.first.first.track) >= MIX_TIER_BRONZE }
+        }
+        return weighted(mixableBridges.ifEmpty { moodBridges }) { it.second }?.first
     }
 
-    /** Una tuya de la tanda: combina afinidad de tanda, continuidad N→N+1, arco de energía, mood/hora y refuerzos. */
+    /** Filtra artistas destino que mantienen el mood/género actual y tienen al menos un tema mezclable con la anterior. */
+    private fun preferMixableArtists(artists: List<Profile.Artist>): List<Profile.Artist> {
+        if (artists.size < 2) return artists
+        val moodByArtist = artists.associateWith { a -> matchingMood(a.songs.values.filter(::ok), { it }, strictAcoustic = true) }
+        val moodAligned = artists.filter { moodByArtist.getValue(it).isNotEmpty() }
+            .ifEmpty {
+                val relaxed = artists.associateWith { a -> matchingMood(a.songs.values.filter(::ok), { it }, strictAcoustic = false) }
+                artists.filter { relaxed.getValue(it).isNotEmpty() }
+            }
+            .ifEmpty { artists }
+        if (effectiveLastPick() == null || analysisCache == null) return moodAligned
+        val prev = effectiveLastPick() ?: return moodAligned
+        val prevTempo = tempoOf(prev.track.id) ?: return moodAligned
+        if (!DjTempoMatch.isBeatMatchReady(prevTempo)) return moodAligned
+        val byArtist = moodAligned.associateWith { a ->
+            moodByArtist[a]?.takeIf { it.isNotEmpty() } ?: matchingMood(a.songs.values.filter(::ok), { it }, strictAcoustic = false)
+        }
+        val gold = moodAligned.filter { a -> byArtist.getValue(a).any { mixTier(it) >= MIX_TIER_GOLD } }
+        if (gold.size >= 2) return gold
+        val silver = moodAligned.filter { a -> byArtist.getValue(a).any { mixTier(it) >= MIX_TIER_SILVER } }
+        if (silver.isNotEmpty()) return silver
+        val bronze = moodAligned.filter { a -> byArtist.getValue(a).any { mixTier(it) >= MIX_TIER_BRONZE } }
+        if (bronze.isNotEmpty()) return bronze
+        return moodAligned
+    }
+
+    /**
+     * Rescate de biblioteca cuando la tanda actual no tiene ningún tema del mismo mood/género que encaje en tempo.
+     * Nunca sacrifica género ni mood acústico para cuadrar el tempo: exige mismo género (si se conoce) y alta cercanía
+     * acústica al centroide del mood y a la canción anterior.
+     */
+    private fun libraryMixableFallback(minTier: Int = MIX_TIER_BRONZE, tightAcoustic: Boolean = false): Candidate? {
+        if (effectiveLastPick() == null || analysisCache == null) return null
+        val activeG = activeMoodGenre()
+        val extras = profile.core.filter { a ->
+            a.key !in region && a.songs.isNotEmpty() && allowed(a.key) &&
+                artistGenreShare(a) >= 0.15 &&
+                if (activeG != null) {
+                    // Con género conocido: el género confirmado manda (no descartar por heurística de texto).
+                    mainGenre(a) == activeG || a.songs.values.any { genreOf(it) == activeG }
+                } else {
+                    !::anchor.isInitialized || anchor.vibe.synergyWith(a.vibe) >= 0.60
+                }
+        }
+        if (extras.isEmpty()) return null
+        val valid = extras.associateWith { a ->
+            val strict = matchingMood(a.songs.values.filter(::ok), { it }, strictAcoustic = true, tightAcoustic = tightAcoustic)
+            if (activeG != null) strict.filter { genreOf(it) == activeG }
+            else strict.filter { t ->
+                val m = analysisCache.get(t.id)
+                val minSim = if (tightAcoustic) TIGHT_MOOD_CENTROID_MIN_SIM else LIBRARY_FALLBACK_MIN_MOOD_SIM
+                m != null && moodAcousticSim(m) >= minSim
+            }
+        }.filterValues { it.isNotEmpty() }
+        if (valid.isEmpty()) return null
+        val gold = valid.filterValues { songs -> songs.any { mixTier(it) >= MIX_TIER_GOLD } }
+        val silver = if (gold.isNotEmpty()) gold else if (minTier <= MIX_TIER_SILVER) valid.filterValues { songs -> songs.any { mixTier(it) >= MIX_TIER_SILVER } } else emptyMap()
+        val bronze = if (silver.isNotEmpty()) silver else if (minTier <= MIX_TIER_BRONZE) valid.filterValues { songs -> songs.any { mixTier(it) >= MIX_TIER_BRONZE } } else emptyMap()
+        val pool = bronze
+        if (pool.isEmpty()) return null
+        val chosenArtist = weighted(pool.keys) { a ->
+            val bestTier = pool.getValue(a).maxOf { mixTier(it) }
+            val tierBoost = if (bestTier >= MIX_TIER_GOLD) 1.4 else 1.0
+            val bestAc = pool.getValue(a).maxOf { moodAcousticSim(analysisCache.get(it.id)) }
+            a.affinity.pow(0.55) *
+                artistMoodAndCooldownWeight(a) *
+                artistRepeatWeight(a.key) *
+                artistGenreShare(a) *
+                bestAc.pow(if (activeG == null) 4.0 else 1.5) *
+                tierBoost
+        } ?: return null
+        val t = styleThenTempo(pool.getValue(chosenArtist), { track ->
+            (profile.weight[track.key] ?: 1.0).pow(0.65) *
+                forgotten(track) *
+                moodFit(track, setOf(chosenArtist.key)) *
+                energyArcFit(track, setOf(chosenArtist.key)) *
+                smooth(track, Kind.FAMILIAR, setOf(chosenArtist.key)) *
+                boostMultiplier(track, setOf(chosenArtist.key)) *
+                branchMultiplier(track.who, setOf(chosenArtist.key), effectiveVibe(track, setOf(chosenArtist.key))) *
+                (if (track.key in inRadio) 1.55 else 1.0) *
+                genreFit(track, setOf(chosenArtist.key))
+        }) { it } ?: return null
+        return Candidate(t, Kind.FAMILIAR, setOf(chosenArtist.key), 1.0)
+    }
+
+    /** Una tuya de la tanda: combina afinidad de tanda, continuidad de género/mood, tempo/clave y refuerzos. */
     private fun familiar(): Candidate? {
         val artists = region.keys.mapNotNull(profile.artists::get)
             .filter { it.songs.isNotEmpty() && allowed(it.key) }
             .toMutableList()
+        val activeG = activeMoodGenre()
         while (artists.isNotEmpty()) {
             val valid = artists.associateWith { it.songs.values.filter(::ok) }.filterValues { it.isNotEmpty() }
             val bases = valid.keys.associateWith { artist ->
@@ -1394,15 +1658,85 @@ class Dj(
                     looseArtistGenreFit(artist)
             }
             val topBase = bases.values.maxOrNull() ?: return null
+            // Sin género conocido, probar primero el núcleo acústico muy cercano (tightAcoustic) antes de relajar.
+            val tightByArtist = if (activeG == null) {
+                valid.mapValues { (_, songs) -> matchingMood(songs, { it }, strictAcoustic = true, tightAcoustic = true) }
+            } else emptyMap()
+            val hasTightMixable = activeG == null && tightByArtist.values.any { songs -> songs.any { mixTier(it) >= MIX_TIER_SILVER } }
+            val strictByArtist = if (hasTightMixable) {
+                tightByArtist
+            } else {
+                valid.mapValues { (_, songs) -> matchingMood(songs, { it }, strictAcoustic = true, tightAcoustic = false) }
+            }
+            val styledByArtist = if (strictByArtist.values.any { it.isNotEmpty() }) {
+                strictByArtist
+            } else {
+                valid.mapValues { (_, songs) -> matchingMood(songs, { it }, strictAcoustic = false) }
+            }
             val weights = valid.mapValues { (artist, songs) ->
                 val base = bases.getValue(artist)
-                if (base <= 0.0) 0.0 else base * artistTempoBias(songs, plausible = base >= STYLE_PLAUSIBLE * topBase)
+                val poolSongs = styledByArtist.getValue(artist).ifEmpty { songs }
+                val acBias = if (activeG == null && analysisCache != null) {
+                    poolSongs.maxOf { moodAcousticSim(analysisCache.get(it.id)) }.pow(3.5)
+                } else 1.0
+                if (base <= 0.0) 0.0 else base * acBias * artistTempoBias(poolSongs, plausible = base >= STYLE_PLAUSIBLE * topBase)
             }
-            val first = weighted(valid.keys) { weights.getValue(it) } ?: return null
-            // Con un solo tema por artista, filtrar por estilo después del sorteo ya no servía.
-            // Solo buscamos otra opción si todas las canciones del elegido chocan. Mantenemos
-            // la tanda y los pesos. Si no hay alternativa conservamos la primera elección.
-            val matching = matchingStyle(valid.getValue(first)) { it }
+            // Selección por niveles de mezcla DENTRO del mood/género actual (el tempo nunca se compra cambiando de género).
+            val plausibleArtists = valid.keys.filter { bases.getValue(it) >= STYLE_PLAUSIBLE * topBase }
+            val wider = valid.keys.filter {
+                bases.getValue(it) >= TEMPO_PLAUSIBLE * topBase && looseArtistGenreFit(it) >= LOOSE_UNKNOWN_GENRE_FIT
+            }
+            val gold = plausibleArtists.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_GOLD } }
+            val widerGold = if (gold.size >= 2) gold else (gold + wider.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_GOLD } }).distinct()
+            val silver = plausibleArtists.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_SILVER } }
+            val bronze = plausibleArtists.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_BRONZE } }
+            val mixable = when {
+                widerGold.isNotEmpty() -> widerGold
+                silver.isNotEmpty() -> silver
+                else -> {
+                    val widerSilver = wider.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_SILVER } }
+                    if (widerSilver.isNotEmpty()) {
+                        widerSilver
+                    } else {
+                        // Rescate en biblioteca: con género conocido exige exactamente ese género; sin género exige cercanía acústica estricta.
+                        libraryMixableFallback(minTier = MIX_TIER_SILVER, tightAcoustic = activeG == null)?.let { return it }
+                        bronze.ifEmpty {
+                            wider.filter { a -> styledByArtist.getValue(a).any { mixTier(it) >= MIX_TIER_BRONZE } }
+                        }
+                    }
+                }
+            }
+            // Si ningún artista de la tanda tiene un tema del mood actual que encaje en tempo, rescate estricto en biblioteca.
+            if (mixable.isEmpty()) {
+                libraryMixableFallback(minTier = MIX_TIER_BRONZE, tightAcoustic = false)?.let { return it }
+                // Si el género activo es pequeño y ninguna canción etiquetada cuadra en tempo, permitir una canción sin etiqueta
+                // de género (nunca de otro género conocido) que encaje en tempo y en el núcleo acústico del mood actual.
+                if (activeG != null) {
+                    val tightUnlabeled = valid.mapValues { (_, songs) ->
+                        val unlabeled = songs.filter { genreOf(it) == null }
+                        matchingMood(unlabeled, { it }, strictAcoustic = true, tightAcoustic = true)
+                    }.filterValues { songs -> songs.any { mixTier(it) >= MIX_TIER_BRONZE } }
+                    if (tightUnlabeled.isNotEmpty()) {
+                        val uArtist = weighted(tightUnlabeled.keys) { weights.getValue(it) }
+                        if (uArtist != null) {
+                            val uTrack = styleThenTempo(tightUnlabeled.getValue(uArtist), { track ->
+                                (profile.weight[track.key] ?: 1.0).pow(0.65) *
+                                    forgotten(track) *
+                                    moodFit(track, setOf(uArtist.key)) *
+                                    energyArcFit(track, setOf(uArtist.key)) *
+                                    smooth(track, Kind.FAMILIAR, setOf(uArtist.key)) *
+                                    boostMultiplier(track, setOf(uArtist.key)) *
+                                    branchMultiplier(track.who, setOf(uArtist.key), effectiveVibe(track, setOf(uArtist.key))) *
+                                    (if (track.key in inRadio) 1.55 else 1.0)
+                            }) { it }
+                            if (uTrack != null) return Candidate(uTrack, Kind.FAMILIAR, setOf(uArtist.key), 1.0)
+                        }
+                    }
+                }
+            }
+            val moodFallback = valid.keys.filter { styledByArtist.getValue(it).isNotEmpty() }
+            val first = weighted(mixable.ifEmpty { moodFallback.ifEmpty { valid.keys } }) { weights.getValue(it) } ?: return null
+            val matching = styledByArtist[first].orEmpty().ifEmpty { matchingStyle(valid.getValue(first)) { it } }
             val alternatives = if (matching.isEmpty()) {
                 valid.filterKeys { it != first && bases.getValue(it) >= STYLE_PLAUSIBLE * topBase }
                     .mapValues { (_, songs) -> matchingStyle(songs) { it } }
@@ -1443,7 +1777,10 @@ class Dj(
         val scored = items.map { it to weight(it) }.filter { it.second > 0.0 }
         val top = scored.maxOfOrNull { it.second } ?: return null
         val plausible = scored.filter { it.second >= STYLE_PLAUSIBLE * top }
-        return weighted(tempoGate(plausible) { track(it.first) }) { it.second }?.first
+        // Fase 2: si ninguna plausible se cuadra pero alguna algo menos pesada sí (ya son de su estilo), esas.
+        val fits = { x: Pair<T, Double> -> tempoVerdictOf(track(x.first))?.fit == DjTempoMatch.TempoFit.Fits || tempoOnlyFits(track(x.first)) }
+        val pool = if (plausible.none(fits)) scored.filter { it.second >= TEMPO_PLAUSIBLE * top && fits(it) }.ifEmpty { plausible } else plausible
+        return weighted(tempoGate(pool) { track(it.first) }) { it.second }?.first
     }
 
     private fun eligible(kind: Kind) = pool.values.filter { it.kind == kind && ok(it.track) && near(it) > 0 }
@@ -1565,28 +1902,32 @@ class Dj(
         val harmAdj = if (prevAudio != null && candAudio != null && prevAudio.keyConfidence >= 0.25 && candAudio.keyConfidence >= 0.25) {
             val h = DjHarmonic.harmonicCompatibility(prevAudio, candAudio)
             val clubBoost = if (mode == DjMode.Club && h >= 0.80) 0.22 else 0.0
-            ((h - 0.55) * (if (mode == DjMode.Club) 0.50 else 0.36) * contrastRelax) + clubBoost
+            val clashPenalty = if (camelotClash(prev.track.id, track.id)) -0.22 * contrastRelax else 0.0
+            ((h - 0.55) * (if (mode == DjMode.Club) 0.50 else 0.40) * contrastRelax) + clubBoost + clashPenalty
         } else 0.0
 
         val lufsAdj = if (prevAudio != null && candAudio != null) {
-            val ld = abs(prevAudio.integratedLufs - candAudio.integratedLufs)
+            val delta = candAudio.integratedLufs - prevAudio.integratedLufs
+            val ld = abs(delta)
             when {
-                ld <= 3.5 -> 0.05
-                ld >= 7.5 -> -0.10 * contrastRelax
+                delta <= -4.5 -> -0.14 * contrastRelax
+                ld <= 3.5 -> 0.06
+                ld >= 7.5 -> -0.12 * contrastRelax
                 else -> 0.0
             }
         } else 0.0
 
         val timbreAdj = if (prevAudio != null && candAudio != null) {
-            val acousticAdj = (vibeMatch.score - 0.58) * 0.32 * contrastRelax
+            val acousticAdj = (vibeMatch.score - 0.58) * (if (vibeMatch.sameGenre == null) 0.52 else 0.32) * contrastRelax
+            val centroidAdj = (moodAcousticSim(candAudio) - 0.65) * (if (vibeMatch.sameGenre == null) 0.45 else 0.22)
             val tailShock = if (prevAudio.bars.isNotEmpty() && candAudio.bars.isNotEmpty()) {
                 val tailA = prevAudio.bars.takeLast(minOf(8, prevAudio.bars.size))
                 val headB = candAudio.bars.take(minOf(8, candAudio.bars.size))
                 val hDiff = abs(tailA.map { it.harshness }.average() - headB.map { it.harshness }.average())
                 val tDiff = abs(tailA.map { it.tonalBrightness }.average() - headB.map { it.tonalBrightness }.average())
-                if (hDiff > 0.36 || tDiff > 1.70) -0.12 * contrastRelax else 0.0
+                if (hDiff > 0.36 || tDiff > 1.70) -0.14 * contrastRelax else 0.0
             } else 0.0
-            acousticAdj + tailShock
+            acousticAdj + centroidAdj + tailShock
         } else 0.0
 
         val lyricAdj = if (lyricsPeek != null && DjLyricMatcher.hasSharedSingablePhrase(lyricsPeek.invoke(prev.track.id), lyricsPeek.invoke(track.id))) {
@@ -1659,12 +2000,13 @@ class Dj(
         }
         val gain = when {
             fastBlocked -> -0.35
-            stretch <= 4.0 -> 1.35
-            stretch <= DjTempoMatch.MAX_STRETCH_PCT -> 1.05
-            stretch <= DjTempoMatch.MAX_DUAL_STRETCH_VOCAL_PCT -> 0.88
+            stretch <= 3.5 -> 1.50
+            stretch <= DjTempoMatch.MAX_STRETCH_PCT -> 1.20
+            stretch <= TIGHT_STRETCH_PCT -> 0.92
+            stretch <= DjTempoMatch.MAX_DUAL_STRETCH_VOCAL_PCT -> 0.48
             stretch <= DjTempoMatch.MAX_DUAL_STRETCH_INSTRUMENTAL_PCT &&
-                stretchLimitOf(track.id, entryOf(track)) > DjTempoMatch.MAX_STRETCH_PCT -> 0.80
-            stretch <= 16.0 -> 0.08
+                stretchLimitOf(track.id, entryOf(track)) > DjTempoMatch.MAX_STRETCH_PCT -> 0.45
+            stretch <= 16.0 -> 0.05
             stretch >= 22.0 -> -0.68
             else -> -0.35
         }.let { if (it > 0.0) (it + clubBpmLadder) * kickFactor * (if (sure) 1.0 else 0.65) else it } * modeWeight
@@ -1690,6 +2032,13 @@ class Dj(
         return fastMixBlock(prev.track.id, track.id) { entryOf(track) }?.let { v.copy(fit = it) } ?: v
     }
 
+    /** Encaja en tempo sin mirar tono ni bombo de entrada (lo que [fastMixBlock] añade en DJ rápido y Club). */
+    private fun tempoOnlyFits(track: Track): Boolean {
+        val prev = effectiveLastPick() ?: return false
+        return DjTempoMatch.tempoVerdict(tempoOf(prev.track.id), tempoOf(track.id), stretchLimitOf(track.id, entryOf(track)), allowDualDeck = true)
+            .fit == DjTempoMatch.TempoFit.Fits
+    }
+
     private fun <T> matchingStyle(items: List<T>, track: (T) -> Track): List<T> {
         val prev = effectiveLastPick() ?: return items
         val prevGenre = genreOf(prev.track)
@@ -1701,31 +2050,138 @@ class Dj(
         }
     }
 
-    /**
-     * Tempo casi obligatorio (Iago, 24/11: en DJ normal 17 de 18 mezclas salieron «tempo lejos» y casi nunca hubo cuadre
-     * de beats, lo que más gusta). Si alguna de [items] encaja, solo esas; si no, ninguna que se sepa lejana mientras
-     * quede alguna sin medir. Si nada encaja ni queda sin medir, todas (mejor una lejana que parar).
-     */
-    private fun <T> tempoGate(items: List<T>, track: (T) -> Track): List<T> {
-        if (items.size < 2) return items
-        val vibePool = matchingStyle(items, track).ifEmpty { items }
-        val verdicts = vibePool.map { it to tempoVerdictOf(track(it)) }
-        if (verdicts.all { it.second == null }) return vibePool
-        verdicts.filter { it.second?.fit == DjTempoMatch.TempoFit.Fits }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return it }
-        return verdicts.filter { it.second?.fit == DjTempoMatch.TempoFit.Unknown || it.second == null }.map { it.first }.ifEmpty { vibePool }
+    /** Choque tonal fuerte en la rueda Camelot (≥ 4 pasos con confianza ≥ 0,35): cierra `ClubMashup` en el planificador. */
+    private fun camelotClash(prevId: String, curId: String): Boolean {
+        val cache = analysisCache ?: return false
+        val a = cache.get(prevId) ?: return false
+        val b = cache.get(curId) ?: return false
+        if (a.camelot.isBlank() || b.camelot.isBlank()) return false
+        if (minOf(a.keyConfidence, b.keyConfidence) < KEY_CLASH_MIN_CONF) return false
+        return DjHarmonic.camelotDistance(a.camelot, b.camelot) >= KEY_CLASH_STEPS
+    }
+
+    /** En DJ Club, `ClubMashup` exige 3 compases seguidos estables (±12 % del compás típico) desde el inicio de B. */
+    private fun hasSteadyClubEntry(b: AudioMetrics?): Boolean {
+        val bars = b?.bars ?: return true
+        if (bars.size < 4) return true
+        val typical = bars.map { it.durationMs }.sorted()[bars.size / 2].toDouble()
+        if (typical <= 0.0) return true
+        val entryMs = b.firstSoundMs.coerceAtLeast(0L)
+        val first = bars.indexOfFirst { it.endMs > entryMs }.takeIf { it >= 0 } ?: 0
+        val end = minOf(bars.size, first + 3)
+        return (first until end).all { abs(bars[it].durationMs - typical) <= 0.12 * typical }
     }
 
     /**
-     * Peso de un artista según lo que puede poner a tempo: con alguna que encaja, más; con todas lejanas, menos. Solo
-     * sube a los que ya pesan en la tanda ([plausible]): antes ×2,6 frente a ×0,12 hacía que mandaran los artistas del
-     * borde de la tanda con una canción a tempo y salían «canciones muy diferentes» (escucha del 25/11).
+     * Nivel de mezclabilidad de [track] tras la anterior:
+     *  - [MIX_TIER_GOLD] (4): encaja en tempo con estiramiento limpio (≤ 6,5 %), armonía ≥ 0,48 y sin choque Camelot (y rejilla estable en Club),
+     *    sin cambiar de idioma de letra.
+     *  - Con B mucho más floja de batería al entrar que el final de A ([entryDrumDrop]), como mucho [MIX_TIER_BRONZE].
+     *  - [MIX_TIER_SILVER] (3): encaja en tempo y tono (≥ 0,45 sin choque Camelot), aunque estire 6,5–10 %.
+     *  - [MIX_TIER_BRONZE] (2): encaja en tempo (con choque tonal o solo tempo ≤ 6,5 %).
+     *  - [MIX_TIER_TEMPO_ONLY] (1): encaja solo en tempo (> 6,5 %).
+     *  - [MIX_TIER_UNKNOWN] (0): sin medir o no aplica.
+     *  - [MIX_TIER_FAR] (-1): tempo lejos / sin bombo / sin pulso.
+     */
+    private fun mixTier(track: Track): Int {
+        val prev = effectiveLastPick() ?: return MIX_TIER_UNKNOWN
+        val v = tempoVerdictOf(track) ?: return MIX_TIER_UNKNOWN
+        if (v.fit == DjTempoMatch.TempoFit.Unknown) return MIX_TIER_UNKNOWN
+        val a = analysisCache?.get(prev.track.id)
+        val b = analysisCache?.get(track.id)
+        val harm = if (a != null && b != null) DjHarmonic.harmonicCompatibility(a, b) else 1.0
+        val harmOk = harm >= DjTempoMatch.MIN_BEAT_MATCH_HARMONY
+        val noClash = !camelotClash(prev.track.id, track.id)
+        val steadyOk = mode != DjMode.Club || hasSteadyClubEntry(b)
+        if (v.fit == DjTempoMatch.TempoFit.Fits) {
+            return when {
+                entryDrumDrop(prev.track.id, track) >= ENTRY_DRUM_DROP_MAX -> MIX_TIER_BRONZE
+                harm >= 0.48 && noClash && steadyOk && v.stretchPct <= TIGHT_STRETCH_PCT &&
+                    !languageChange(prev.track.id, track.id) -> MIX_TIER_GOLD
+                harmOk && noClash -> MIX_TIER_SILVER
+                else -> MIX_TIER_BRONZE
+            }
+        }
+        if ((v.fit == DjTempoMatch.TempoFit.KeyClash || v.fit == DjTempoMatch.TempoFit.NoKick) && tempoOnlyFits(track)) {
+            return if (v.stretchPct <= TIGHT_STRETCH_PCT) MIX_TIER_BRONZE else MIX_TIER_TEMPO_ONLY
+        }
+        return MIX_TIER_FAR
+    }
+
+    /**
+     * Tempo y tono casi obligatorios: prioriza candidatas de nivel Gold (tempo limpio ≤ 7,5 % + tono + bombo), luego
+     * Silver, luego Bronze, luego sin medir; solo cae a lejanas si no queda ninguna alternativa.
+     */
+    private fun <T> tempoGate(items: List<T>, track: (T) -> Track): List<T> {
+        if (items.size < 2) return items
+        val vibePool = matchingMood(items, track, strictAcoustic = true)
+            .ifEmpty { matchingMood(items, track, strictAcoustic = false) }
+            .ifEmpty { items }
+        val tiered = vibePool.map { it to mixTier(track(it)) }
+        if (tiered.all { it.second == MIX_TIER_UNKNOWN }) return sameLanguage(vibePool, track)
+        tiered.filter { it.second >= MIX_TIER_GOLD }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return sameLanguage(it, track) }
+        tiered.filter { it.second >= MIX_TIER_SILVER }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return sameLanguage(it, track) }
+        tiered.filter { it.second >= MIX_TIER_BRONZE }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return sameLanguage(it, track) }
+        tiered.filter { it.second >= MIX_TIER_TEMPO_ONLY }.map { it.first }.takeIf { it.isNotEmpty() }?.let { return sameLanguage(it, track) }
+        return sameLanguage(tiered.filter { it.second == MIX_TIER_UNKNOWN }.map { it.first }.ifEmpty { vibePool }, track)
+    }
+
+    /** Idioma de la letra en caché (ver [LyricLanguage]); solo se recuerdan los que se saben (la letra puede llegar luego). */
+    private fun languageOf(id: String): String? {
+        val peek = lyricsPeek ?: return null
+        val now = System.currentTimeMillis()
+        languageMemo[id]?.let { (lang, at) -> if (lang != null || now - at < LANGUAGE_RETRY_MS) return lang }
+        if (languageMemo.size > 4_000) languageMemo.clear()
+        return LyricLanguage.of(peek(id)).also { languageMemo[id] = it to now }
+    }
+    private val languageMemo = HashMap<String, Pair<String?, Long>>()
+
+    /** Las dos letras se saben y son de idiomas distintos. */
+    private fun languageChange(prevId: String, curId: String): Boolean {
+        val a = languageOf(prevId) ?: return false
+        val b = languageOf(curId) ?: return false
+        return a != b
+    }
+
+    /**
+     * Ronda 54: dentro del mismo nivel de mezcla, sigue el idioma de la anterior (Melendi → GODS era «Pop» y «Pop», pero
+     * de español a inglés). Las de idioma desconocido valen; si ninguna cumple, todas.
+     */
+    private fun <T> sameLanguage(items: List<T>, track: (T) -> Track): List<T> {
+        if (items.size < 2 || lyricsPeek == null) return items
+        val prev = effectiveLastPick() ?: return items
+        val lang = languageOf(prev.track.id) ?: return items
+        return items.filter { languageOf(track(it).id).let { l -> l == null || l == lang } }.ifEmpty { items }
+    }
+
+    /**
+     * Ronda 54 (Ashes To Glory → Happier Than Ever, Bad → Warriors): batería del final de A menos la del tramo por el que
+     * entra B (sus primeros [ENTRY_DROP_B_WINDOW_MS] desde la entrada). Mucho más floja: B entra por su parte lenta.
+     */
+    private fun entryDrumDrop(prevId: String, track: Track): Double {
+        val cache = analysisCache ?: return 0.0
+        val a = cache.get(prevId) ?: return 0.0
+        val b = cache.get(track.id) ?: return 0.0
+        val endA = a.bars.filter { it.startMs >= a.durationMs - ENTRY_DROP_A_TAIL_MS && it.lufs >= a.integratedLufs - 10.0 }
+        val from = maxOf(b.firstSoundMs, entryOf(track))
+        val inB = b.bars.filter { it.startMs >= from && it.startMs < from + ENTRY_DROP_B_WINDOW_MS }
+        if (endA.size < 4 || inB.size < 4) return 0.0
+        return endA.sumOf { it.drumEnergy } / endA.size - inB.sumOf { it.drumEnergy } / inB.size
+    }
+
+    /**
+     * Peso de un artista según la mejor mezclabilidad de sus temas: distingue artistas con mezclas Gold (tempo limpio +
+     * tono) de los que solo encajan por los pelos, manteniendo variedad en la tanda.
      */
     private fun artistTempoBias(valid: List<Track>, plausible: Boolean): Double {
-        val fits = valid.map { tempoVerdictOf(it) }
+        val tiers = valid.map { mixTier(it) }
+        val best = tiers.maxOrNull() ?: return 1.0
         return when {
-            fits.all { it == null } -> 1.0
-            fits.any { it?.fit == DjTempoMatch.TempoFit.Fits } -> if (plausible) 1.8 else 1.0
-            fits.any { it == null || it.fit == DjTempoMatch.TempoFit.Unknown } -> 1.0
+            tiers.all { it == MIX_TIER_UNKNOWN } -> 1.0
+            best >= MIX_TIER_GOLD -> if (plausible) 2.2 else 1.15
+            best >= MIX_TIER_SILVER -> if (plausible) 1.7 else 1.0
+            best >= MIX_TIER_BRONZE -> if (plausible) 1.3 else 0.9
+            tiers.any { it == MIX_TIER_UNKNOWN } -> 1.0
             else -> 0.45
         }
     }
@@ -1789,7 +2245,7 @@ class Dj(
     }
 
     private fun snapshot(): AnchorSnapshot =
-        AnchorSnapshot(anchor, HashMap(region), block, blockLen, skips, jumpAway)
+        AnchorSnapshot(anchor, HashMap(region), block, blockLen, skips, jumpAway, moodAnchor)
 
     private fun restoreSnapshot(s: AnchorSnapshot) {
         anchor = s.anchor
@@ -1799,6 +2255,7 @@ class Dj(
         blockLen = s.blockLen
         skips = s.skips
         jumpAway = s.jumpAway
+        moodAnchor = s.moodAnchor
         applyNudges(s.anchor.key)
     }
 
@@ -1847,6 +2304,7 @@ class Dj(
             isBridge = c.isBridge || c.kind == Kind.BRIDGE,
         )
         picks += p
+        blendMoodAnchor(c.track, reset = isSeed || moodAnchor == null)
         if (tandaLabel != null) trackTandas[c.track.id] = tandaLabel
         trackReasons[c.track.id] = reason
         // Para revisar luego una sesión escuchada: por qué salió cada una (tipo, motivo, género y tempo frente a la anterior).
@@ -2175,7 +2633,7 @@ class Dj(
         if (filtered.isEmpty()) return null
         val options = filtered.filter { it.songs.size >= 2 }.ifEmpty { filtered }
         // Saltar el ambiente busca justo otra cosa: ahí no se tira del género de la tanda que se deja.
-        val fromGenre = if (genre == null && from != null && !jumpAway) mainGenre(from) else null
+        val fromGenre = if (genre == null && from != null && !jumpAway) activeMoodGenre() else null
         val weight = { a: Profile.Artist ->
             a.affinity.pow(0.65) * artistMoodAndCooldownWeight(a) * branchMultiplier(a.key, setOf(a.key), a.vibe) *
                 artistGenreShare(a).pow(1.5) * genreContinuity(a, fromGenre)
@@ -2191,15 +2649,31 @@ class Dj(
             }
             return weighted(options, weight)
         }
-        if (from == null || random.nextDouble() < JUMP) return weighted(options, weight)
-        // Con «Todo», los del mismo género que la tanda que acaba también son opción aunque no se parezcan tanto: si
-        // no, solo quedaban parientes de otro estilo y el peso por género no tenía a quién favorecer.
-        // Tras una racha larga en ese género, también los de otros estilos, aunque no se parezcan (si no, nunca cambiaba).
+        if (from == null) return weighted(options, weight)
+        // Mantener el mismo género/mood durante la racha normal; tras una racha larga (~14–22 temas) o si ya se
+        // recorrieron todos los artistas de ese género fuera de la región, permitir el cambio natural de tanda.
         val longStreak = fromGenre != null && genreStreak(fromGenre) >= LOOSE_EASIER_AFTER_PICKS
-        val kin = options.map { it to profile.sim(from, it) }.filter { (a, s) ->
+        val outsideRegion = options.filter { it.key !in region }
+        val outsideMood = if (fromGenre != null && !longStreak) {
+            outsideRegion.filter { a -> mainGenre(a) == fromGenre || a.songs.values.any { genreOf(it) == fromGenre } }
+        } else emptyList()
+        val sameMoodAny = if (fromGenre != null && !longStreak) {
+            options.filter { a -> mainGenre(a) == fromGenre || a.songs.values.any { genreOf(it) == fromGenre } }
+        } else emptyList()
+        val targetOptions = when {
+            outsideMood.isNotEmpty() -> preferMixableArtists(outsideMood)
+            outsideRegion.isNotEmpty() -> if (longStreak) outsideRegion else preferMixableArtists(outsideRegion)
+            sameMoodAny.isNotEmpty() -> preferMixableArtists(sameMoodAny)
+            else -> preferMixableArtists(options)
+        }
+        val kin = targetOptions.map { it to profile.sim(from, it) }.filter { (a, s) ->
             a.key !in region && (s >= 0.03 || (fromGenre != null && (longStreak || mainGenre(a) == fromGenre)))
         }
-        return weighted(kin) { (a, s) -> weight(a) * exp(-((s - 0.15) / 0.12).pow(2)) }?.first ?: weighted(options, weight)
+        val chosen = weighted(kin) { (a, s) -> weight(a) * exp(-((s - 0.15) / 0.12).pow(2)) }?.first ?: weighted(targetOptions, weight)
+        if (chosen != null && fromGenre != null && mainGenre(chosen) != fromGenre && (longStreak || outsideRegion.isNotEmpty())) {
+            moodAnchor = null
+        }
+        return chosen
     }
 
     /** Lo que fue centro hace poco tarda en volver a serlo (casi nada hoy, la mitad en tres días…). */
@@ -2528,14 +3002,42 @@ class Dj(
         private const val LOOSE_UNKNOWN_GENRE_FIT = 0.7
         // Ver [styleThenTempo]: lo que tiene que pesar una candidata frente a la mejor para que el tempo pueda elegirla.
         private const val STYLE_PLAUSIBLE = 0.35
+        private const val TEMPO_PLAUSIBLE = 0.12
+        // Niveles de mezclabilidad ([mixTier]): mismo criterio Camelot que `DjBridgePlanner.keyClashMash`.
+        private const val TIGHT_STRETCH_PCT = 6.5
+        /** Ronda 54: con B mucho más floja de batería al entrar que el final de A (0,40–0,45 en los dos «no»; el resto ≤ 0,26). */
+        private const val ENTRY_DRUM_DROP_MAX = 0.35
+        private const val ENTRY_DROP_A_TAIL_MS = 75_000L
+        private const val ENTRY_DROP_B_WINDOW_MS = 60_000L
+        /** Una letra sin idioma claro (o aún sin bajar) se vuelve a mirar pasado este tiempo. */
+        private const val LANGUAGE_RETRY_MS = 60_000L
+        private const val KEY_CLASH_STEPS = 4
+        private const val KEY_CLASH_MIN_CONF = 0.35
+        private const val MIX_TIER_GOLD = 4
+        private const val MIX_TIER_SILVER = 3
+        private const val MIX_TIER_BRONZE = 2
+        private const val MIX_TIER_TEMPO_ONLY = 1
+        private const val MIX_TIER_UNKNOWN = 0
+        private const val MIX_TIER_FAR = -1
         // Ver [looseArtistGenreFit]: un artista de la tanda de otro estilo que su centro.
-        private const val LOOSE_OTHER_ARTIST_FIT = 0.15
-        private const val LOOSE_OTHER_ANCHOR_FIT = 0.2
-        private const val LOOSE_UNKNOWN_ANCHOR_FIT = 0.6
-        // Llevando muchas seguidas del mismo género, cambiar de estilo cuesta menos (≈ 3 tandas) y luego nada (≈ 4–5).
-        private const val LOOSE_EASIER_AFTER_PICKS = 9
-        private const val LOOSE_FREE_AFTER_PICKS = 14
-        private const val LOOSE_EASIER_ANCHOR_FIT = 0.5
+        private const val LOOSE_OTHER_ARTIST_FIT = 0.08
+        private const val LOOSE_OTHER_ANCHOR_FIT = 0.12
+        private const val LOOSE_UNKNOWN_ANCHOR_FIT = 0.55
+        // Mantener un mismo género/mood durante un buen tramo (los cambios de mood los pide el usuario con skipTanda,
+        // y solo tras una racha larga ~14–22 canciones se abre a cambiar de estilo de forma natural).
+        private const val LOOSE_EASIER_AFTER_PICKS = 14
+        private const val LOOSE_FREE_AFTER_PICKS = 22
+        private const val LOOSE_EASIER_ANCHOR_FIT = 0.50
+        // Continuidad acústica estricta cuando falta la etiqueta de género (evita saltos canción a canción).
+        private const val TIGHT_UNKNOWN_MIN_VIBE = 0.80
+        private const val TIGHT_UNKNOWN_MAX_TIMBRE = 0.28
+        private const val TIGHT_UNKNOWN_MAX_RHYTHM = 0.30
+        private const val TIGHT_MOOD_CENTROID_MIN_SIM = 0.82
+        private const val UNKNOWN_GENRE_MIN_VIBE = 0.72
+        private const val UNKNOWN_GENRE_MAX_TIMBRE = 0.38
+        private const val UNKNOWN_GENRE_MAX_RHYTHM = 0.40
+        private const val MOOD_CENTROID_MIN_SIM = 0.74
+        private const val LIBRARY_FALLBACK_MIN_MOOD_SIM = 0.78
         private const val SKIPPED = 0.15
         /** Lo que no tiene nada que ver con la anterior aún puede salir, pero mucho menos. */
         private const val FLOW_FLOOR = 0.04

@@ -3261,6 +3261,9 @@ object DjBridgePlanner {
         DjBridgeStyle.OutroLoopMix -> 0.0
         DjBridgeStyle.VocalCarryover, DjBridgeStyle.ClubMashup -> 0.15
         DjBridgeStyle.EnergyDropCut, DjBridgeStyle.DropSwap, DjBridgeStyle.BrakeCut -> 0.20
+        // Ronda 54 (THE THOUGHT OF ME → Caminando por la vida): al 60 % del fundido de potencia constante A sigue a
+        // −4,6 dB y su verso nuevo se oía; al 90 %, a −16 dB.
+        DjBridgeStyle.SmartFade -> 0.9
         else -> 0.6
     }
     /** Parte de la mezcla (en audio de B) antes de la cual la entrante no debe cantar: aún no manda. */
