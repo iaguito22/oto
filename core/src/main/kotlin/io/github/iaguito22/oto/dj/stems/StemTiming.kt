@@ -77,6 +77,24 @@ object StemTiming {
     fun prefetchLeadMs(estimateMs: Long, armLeadMs: Long, maxLeadMs: Long): Long =
         (armLeadMs + estimateMs * 3 / 2 + 8_000L).coerceIn(armLeadMs + 5_000L, max(maxLeadMs, estimateMs + 30_000L))
 
+    /**
+     * Decide si arrancar ya la precarga en segundo plano de stems:
+     * - Si el slot `01` ya está bloqueado ([slot01Locked]), arranca en cuanto falta más de [armLeadMs] para el pre-roll
+     *   (aprovechando toda la canción A para separar sin apuros).
+     * - Si aún no está bloqueado, espera a la ventana [prefetchLeadMs].
+     */
+    fun shouldStartEarlyPrefetch(
+        leftToPreRollMs: Long,
+        armLeadMs: Long,
+        estimateMs: Long,
+        maxLeadMs: Long,
+        slot01Locked: Boolean,
+    ): Boolean {
+        if (leftToPreRollMs <= armLeadMs) return false
+        if (slot01Locked) return true
+        return leftToPreRollMs <= prefetchLeadMs(estimateMs, armLeadMs, maxLeadMs)
+    }
+
     /** Margen de [canPlanStems]: decodificar, renderizar y que el puente esté armado antes del preRoll. */
     const val PLAN_RESERVE_MS = 20_000L
 

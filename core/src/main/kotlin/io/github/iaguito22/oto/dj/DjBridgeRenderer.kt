@@ -426,6 +426,8 @@ object DjBridgeRenderer {
         separator: StemSeparator,
         cacheKeyBase: String,
         timeoutMs: Long = 10_000L,
+        trackIdA: String? = null,
+        trackIdB: String? = null,
     ): Pair<SeparatedStems?, SeparatedStems?> {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         suspend fun separateWindow(
@@ -454,19 +456,58 @@ object DjBridgeRenderer {
         }
 
         val (windowA, windowB) = transitionStemWindows(spec)
-        val stemsA = separateWindow(sliceA, sliceAOriginMs, windowA, "${cacheKeyBase}_A_${windowA.first}_${windowA.last}")
+        val keyA = if (!trackIdA.isNullOrBlank()) {
+            io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
+        } else {
+            "${cacheKeyBase}_A_${windowA.first}_${windowA.last}"
+        }
+        val stemsA = separateWindow(sliceA, sliceAOriginMs, windowA, keyA)
         currentCoroutineContext().ensureActive()
         val stemsB = if (windowB != null && stemsA != null) {
-            separateWindow(sliceB, sliceBOriginMs, windowB, "${cacheKeyBase}_B_${windowB.first}_${windowB.last}")
+            val keyB = if (!trackIdB.isNullOrBlank()) {
+                io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, windowB.first, windowB.last)
+            } else {
+                "${cacheKeyBase}_B_${windowB.first}_${windowB.last}"
+            }
+            separateWindow(sliceB, sliceBOriginMs, windowB, keyB)
         } else null
         currentCoroutineContext().ensureActive()
         return stemsA to stemsB
     }
 
-    /** Tiempo estimado de [separateTransitionStems] para [spec] con [msPerChunk] por trozo de inferencia. */
-    fun estimateTransitionStemsMs(spec: DjBridgeSpec, msPerChunk: Long): Long {
+    /** Claves de caché de las ventanas de stems de [spec] cuando se conocen [trackIdA] y [trackIdB]. */
+    fun transitionStemCacheKeys(
+        spec: DjBridgeSpec,
+        trackIdA: String,
+        trackIdB: String,
+    ): Pair<String, String?> {
+        val (windowA, windowB) = transitionStemWindows(spec)
+        val keyA = io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
+        val keyB = windowB?.let { io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, it.first, it.last) }
+        return keyA to keyB
+    }
+
+    /** Tiempo estimado de [separateTransitionStems] para [spec] descontando las ventanas ya cacheadas en [separator]. */
+    fun estimateTransitionStemsMs(
+        spec: DjBridgeSpec,
+        msPerChunk: Long,
+        separator: StemSeparator? = null,
+        trackIdA: String? = null,
+        trackIdB: String? = null,
+        sampleRate: Int = 48_000,
+    ): Long {
         val (a, b) = transitionStemWindows(spec)
-        return StemTiming.estimateMs(listOfNotNull(a, b).map { it.last - it.first }, msPerChunk)
+        val windows = buildList {
+            val cachedA = separator != null && !trackIdA.isNullOrBlank() &&
+                separator.hasCached(io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, a.first, a.last), sampleRate)
+            if (!cachedA) add(a.last - a.first)
+            if (b != null) {
+                val cachedB = separator != null && !trackIdB.isNullOrBlank() &&
+                    separator.hasCached(io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, b.first, b.last), sampleRate)
+                if (!cachedB) add(b.last - b.first)
+            }
+        }
+        return StemTiming.estimateMs(windows, msPerChunk)
     }
 
     private fun renderOutroTail(

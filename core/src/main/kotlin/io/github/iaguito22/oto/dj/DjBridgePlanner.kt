@@ -683,8 +683,9 @@ object DjBridgePlanner {
         fun preferMixes(): CandidatePair? {
             val mix = bestMix
             val other = bestOther
+            val otherIsFlatFade = other != null && (other.style == DjBridgeStyle.SmartFade || other.style == DjBridgeStyle.WashOutFade)
             val chosen = when {
-                mix != null && (mixFirst(mix) || other == null || mix.score >= other.score) -> mix
+                mix != null && (mixFirst(mix) || other == null || otherIsFlatFade || mix.score >= other.score) -> mix
                 bestMixFirst != null -> bestMixFirst
                 else -> other
             }
@@ -746,9 +747,16 @@ object DjBridgePlanner {
                 } else if (bestOther.let { it == null || cand.score > it.score }) bestOther = cand
             } else {
                 val relaxed = cand.copy(score = cand.score - penalty, cutsVoice = cutsVoice, cutsVoiceA = cutsVoiceA)
-                // Entre relajadas: sin cortar la voz > B entra cantando > A canta mientras se va; a igualdad, la puntuación.
+                // Entre relajadas: sin cortar la voz > B entra cantando > A canta mientras se va; a igualdad,
+                // beatmatch con EQ antes que fundido plano, y luego la puntuación.
                 fun rank(c: CandidatePair) = if (!c.cutsVoice) 0 else if (!c.cutsVoiceA) 1 else 2
-                val better = bestRelaxed.let { r -> r == null || rank(relaxed) < rank(r) || (rank(relaxed) == rank(r) && relaxed.score > r.score) }
+                fun isFlatFade(c: CandidatePair) = c.style == DjBridgeStyle.SmartFade || c.style == DjBridgeStyle.WashOutFade
+                val better = bestRelaxed.let { r ->
+                    r == null ||
+                        rank(relaxed) < rank(r) ||
+                        (rank(relaxed) == rank(r) && relaxed.style == DjBridgeStyle.BeatMatchLongMix && relaxed.beatAligned && isFlatFade(r)) ||
+                        (rank(relaxed) == rank(r) && !(r.style == DjBridgeStyle.BeatMatchLongMix && r.beatAligned && isFlatFade(relaxed)) && relaxed.score > r.score)
+                }
                 if (better) bestRelaxed = relaxed
             }
         }
@@ -2161,7 +2169,48 @@ object DjBridgePlanner {
             val overlapBudget = min(MAX_OUTRO_SILENCE_OVERLAP_MS, durB - (outroEntry ?: inMinMs) - POST_ROLL_MS)
             maxOf(outLastSound + 300L, lastChorusEnd, durA - overlapBudget).coerceAtMost(durA)
         } else durA
-        val winner = dropVinyl ?: mixWinner ?: phraseVinyl ?: cutWinner ?: bestRelaxedUsed ?: handoff ?: CandidatePair(
+        // Degradación digna sin stems: si el respaldo limpio cae a un fundido plano pero el tempo cuadra,
+        // promociona a BeatMatchLongMix (beatmatch + EQ de graves/filtros en compás) en lugar de SmartFade 1.0x.
+        val fallbackBeatMatch: CandidatePair? = if (
+            !outro && chosenFallback != null && fallbackStart != null && fallbackLength >= 4_000L &&
+            beatReliable && globalDualTempo != null &&
+            avgDrumA >= 0.14 && avgDrumB >= 0.14
+        ) {
+            val fbEntry = snapEntry(chosenFallback.third)
+            val barMsA = 4.0 * beatA
+            val alignedDur = if (barMsA > 0.0 && fallbackLength >= barMsA * 2.0) {
+                ((fallbackLength / barMsA).toInt().coerceAtLeast(2) * barMsA).roundToLong()
+            } else fallbackLength
+            val bOutFb = nearestBar(barsA, fallbackStart)
+            val bInFb = nearestBar(barsB, fbEntry)
+            val localHarmFb = DjHarmonic.localHarmonicCompatibility(bOutFb, bInFb, outgoingAudio, incomingAudio)
+            val dualFb = if (!hasTimbreShock(bOutFb, bInFb) && localHarmFb >= DjTempoMatch.MIN_BEAT_MATCH_HARMONY) {
+                DjTempoMatch.planDualTempo(bpmA, bpmB, bOutFb.effectiveVocal, bInFb.effectiveVocal)
+            } else null
+            val aEndFb = dualFb?.let { fallbackStart + (alignedDur * it.ratioA).roundToLong() }
+            if (dualFb != null && aEndFb != null && aEndFb <= durA &&
+                fitsInB(fbEntry, alignedDur, dualFb.ratioB, dualFb.targetBpm) &&
+                phaseRoomB(fbEntry) && protectsChorus(fallbackStart, aEndFb, fbEntry)
+            ) {
+                CandidatePair(
+                    style = DjBridgeStyle.BeatMatchLongMix,
+                    cueOutStartMs = fallbackStart,
+                    cueOutEndMs = aEndFb,
+                    entryInMs = fbEntry,
+                    transitionDurMs = alignedDur,
+                    pickupMs = 0L,
+                    silenceMs = 0L,
+                    tempoRatio = dualFb.ratioB,
+                    outgoingTempoRatio = dualFb.ratioA,
+                    echoDelayMs = 360.0,
+                    score = 1.5,
+                    beatAligned = true,
+                    bassSwapFrac = 0.24f,
+                    reason = "Cuadre de respaldo con EQ en compás (${"%.1f".format(bpmA)}↔${"%.1f".format(bpmB)} BPM)",
+                )
+            } else null
+        } else null
+        val winner = dropVinyl ?: mixWinner ?: phraseVinyl ?: cutWinner ?: bestRelaxedUsed ?: handoff ?: fallbackBeatMatch ?: CandidatePair(
             style = if (outro) DjBridgeStyle.OutroTail else DjBridgeStyle.SmartFade,
             cueOutStartMs = fallbackStart ?: (if (outro) outroBStart - OUTRO_DRY_A_MS else durA),
             cueOutEndMs = fallbackStart?.plus(fallbackLength) ?: durA,

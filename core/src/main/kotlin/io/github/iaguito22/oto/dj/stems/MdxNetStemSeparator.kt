@@ -40,6 +40,7 @@ class MdxNetStemSeparator(
     private val idleCloseMs: Long = DEFAULT_IDLE_CLOSE_MS,
     private val maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
     private val threadSetup: (() -> Unit)? = null,
+    private val diskCache: StemDiskCache? = null,
 ) : StemSeparator {
     private val mutex = Mutex()
     private val cache = object : LinkedHashMap<String, SeparatedStems>(4, 0.75f, true) {
@@ -71,7 +72,10 @@ class MdxNetStemSeparator(
     private var idleJob: Job? = null
 
     init {
-        modelManager.setOnDeleteListener { unload(deletingModel = true) }
+        modelManager.setOnDeleteListener {
+            unload(deletingModel = true)
+            diskCache?.clear()
+        }
     }
 
     override val isAvailable: Boolean get() = !closed && modelManager.isInstalled
@@ -79,6 +83,17 @@ class MdxNetStemSeparator(
     @Volatile private var measuredMsPerChunk: Long? = null
     override val msPerChunk: Long? get() = measuredMsPerChunk
     override val modelState: StateFlow<StemModelState> get() = modelManager.state
+
+    private fun modelVersion(modelFile: File): String = "${modelFile.name}:${modelFile.length()}"
+
+    override fun hasCached(cacheKey: String, sampleRate: Int): Boolean {
+        if (closed || cacheKey.isBlank() || sampleRate <= 0) return false
+        synchronized(cache) {
+            if (cache[cacheKey]?.sampleRate == sampleRate) return true
+        }
+        val modelFile = modelManager.modelPathIfReady() ?: return false
+        return diskCache?.contains(cacheKey, modelVersion(modelFile), sampleRate) == true
+    }
 
     override suspend fun separate(
         stereoPcm: FloatArray,
@@ -88,9 +103,19 @@ class MdxNetStemSeparator(
     ): SeparatedStems? {
         if (closed || stereoPcm.size < 4 || sampleRate <= 0) return null
         val modelFile = modelManager.modelPathIfReady() ?: return null
+        val modelVer = modelVersion(modelFile)
         if (!cacheKey.isNullOrBlank()) {
             synchronized(cache) { cache[cacheKey] }?.let { cached ->
                 if (cached.sampleRate == sampleRate && cached.vocals.size == stereoPcm.size) return cached
+            }
+            if (diskCache != null) {
+                val fromDisk = withContext(Dispatchers.IO) {
+                    diskCache.get(cacheKey, modelVer, stereoPcm, sampleRate)
+                }
+                if (fromDisk != null) {
+                    synchronized(cache) { cache[cacheKey] = fromDisk }
+                    return fromDisk
+                }
             }
         }
         val cancelled = AtomicBoolean(false)
@@ -139,6 +164,7 @@ class MdxNetStemSeparator(
                             recordTiming(stereoPcm.size / 2, sampleRate, (System.nanoTime() - startedNs) / 1_000_000L)
                             if (!cacheKey.isNullOrBlank()) {
                                 synchronized(cache) { cache[cacheKey] = result }
+                                diskCache?.put(cacheKey, modelVer, result)
                             }
                             result
                         }

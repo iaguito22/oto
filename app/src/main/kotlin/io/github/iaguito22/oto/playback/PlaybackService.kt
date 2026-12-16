@@ -219,7 +219,16 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var djMode = DjMode.Club
     @Volatile private var smartMixMode = SmartMixMode.Always
     @Volatile private var stemMixMode = StemMixMode.DjOnly
-    private val stemSeparator by lazy { AndroidOnnxStemSeparator(app.stemModelManager, applicationInfo.nativeLibraryDir) }
+    private val stemSeparator by lazy {
+        AndroidOnnxStemSeparator(
+            modelManager = app.stemModelManager,
+            nativeLibDir = applicationInfo.nativeLibraryDir,
+            diskCache = io.github.iaguito22.oto.dj.stems.StemDiskCache(
+                cacheDir = File(cacheDir, "stems-cache"),
+                maxBytes = io.github.iaguito22.oto.dj.stems.StemDiskCache.DEFAULT_ANDROID_MAX_BYTES,
+            ),
+        )
+    }
     private val wholeTracks get() = app.player.localWholeTracks.value
     private val smartMix: Boolean get() = !wholeTracks && smartMixMode.enabled(if (dj != null && player.currentMediaItem?.isDjItem == true) djMode else null)
     // Tiempo real reproducido en la pista actual (descuenta pausas e intros saltadas en modo ADHD).
@@ -318,6 +327,7 @@ class PlaybackService : MediaLibraryService() {
             sliceDecoder = sliceDecoder,
             stemSeparator = stemSeparator,
             stemsAllowed = { stemMixMode.allows(dj != null) },
+            isSlot01Locked = { id -> dj?.isBridgeLocked(id) == true },
             cacheKeyFor = { item -> item.localConfiguration?.customCacheKey ?: keyOf(item.mediaId) },
             gainFor = ::gainForTrack,
             bridgeCacheDir = File(cacheDir, "dj_bridges"),

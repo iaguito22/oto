@@ -879,6 +879,9 @@ class Dj(
         bridgeLocked = trackId
     }
 
+    /** Indica si [trackId] es la canción bloqueada actualmente en el slot `01` para preparar su puente. */
+    fun isBridgeLocked(trackId: String?): Boolean = !trackId.isNullOrBlank() && bridgeLocked == trackId
+
     /**
      * DJ Club: las candidatas de los primeros [DjClubSelector.SHORTLIST_SLOTS] huecos libres de la cola (detrás de
      * [protect] y nunca la siguiente, cuyo puente se prepara antes que nada): la elegida y hasta tres más del mismo sorteo

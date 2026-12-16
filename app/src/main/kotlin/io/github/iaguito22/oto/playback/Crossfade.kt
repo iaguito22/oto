@@ -157,6 +157,7 @@ class Crossfade(
     private val onIncomingSliceReleased: (trackId: String) -> Unit = {},
     private val stemSeparator: StemSeparator? = null,
     private val stemsAllowed: () -> Boolean = { false },
+    private val isSlot01Locked: (String) -> Boolean = { false },
     private val audioSessionId: () -> Int = { C.AUDIO_SESSION_ID_UNSET },
     /** Avisa al terminar un render de puente (éxito, fallo o cancelación) para reanudar precargas diferidas. */
     private val onBridgePreparationIdle: () -> Unit = {},
@@ -641,9 +642,13 @@ class Crossfade(
             // renderizamos con lo que haya para no quedarnos sin puente.
             val analysed = mixPlan.incomingAudio?.isCurrentWhole == true && mixPlan.outgoingAudio?.isCurrentWhole == true
             // Con stems, lo que tarda separarlos se suma a las ventanas de antelación (el móvil tarda varios segundos por trozo).
-            val stemLeadMs = stemLeadMs(bridgeSpec)
+            val stemLeadMs = stemLeadMs(bridgeSpec, item.mediaId, nextItem.mediaId)
+            val earlyLockedStems = isSlot01Locked(nextItem.mediaId) &&
+                DjBridgeRenderer.wantsStems(bridgeSpec) &&
+                stemSeparator != null && stemSeparator.isAvailable && stemsAllowed() &&
+                mixPlan.incomingAudio != null && mixPlan.outgoingAudio != null
             val inWindow = leftToPreRoll >= BRIDGE_MIN_PREPARE_LEFT_MS && (
-                analysed ||
+                analysed || earlyLockedStems ||
                     (leftToPreRoll <= max(BRIDGE_PREPARE_AHEAD_MS, stemLeadMs) &&
                         (mixPlan.incomingAudio?.isCurrentWhole == true || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
                 )
@@ -1330,11 +1335,13 @@ class Crossfade(
     }
 
     /** Antelación extra para preparar un puente con stems: lo que tardarían en separarse (+20 %) y 10 s de margen. */
-    private fun stemLeadMs(spec: DjBridgeSpec): Long {
+    private fun stemLeadMs(spec: DjBridgeSpec, outgoingId: String? = null, incomingId: String? = null): Long {
         val separator = stemSeparator ?: return 0L
         if (!DjBridgeRenderer.wantsStems(spec) || !separator.isAvailable || !stemsAllowed()) return 0L
         val perChunk = separator.msPerChunk ?: StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK
-        return (DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk) * 6 / 5 + ANDROID_STEM_RENDER_RESERVE_MS + 10_000L)
+        val est = DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk, separator, outgoingId, incomingId, 48_000)
+        if (est <= 0L) return 0L
+        return (est * 6 / 5 + ANDROID_STEM_RENDER_RESERVE_MS + 10_000L)
             .coerceAtMost(ANDROID_STEM_MAX_LEAD_MS)
     }
 
@@ -1416,7 +1423,9 @@ class Crossfade(
                 if (wantsStems && stemSeparator != null) {
                     // Plazo: lo que queda hasta el preRoll menos lo que cuesta renderizar y cargar el puente (antes, 10 s fijos).
                     val budget = StemTiming.budgetMs(spec.preRollStartMs - player.currentPosition, ANDROID_STEM_RENDER_RESERVE_MS)
-                    val estimate = stemSeparator.msPerChunk?.let { DjBridgeRenderer.estimateTransitionStemsMs(spec, it) }
+                    val estimate = stemSeparator.msPerChunk?.let {
+                        DjBridgeRenderer.estimateTransitionStemsMs(spec, it, stemSeparator, outgoing.mediaId, incoming.mediaId, 48_000)
+                    }
                     val stemKey = "${outgoing.mediaId}_${incoming.mediaId}_${spec.style.id}"
                     val stemsT0 = System.nanoTime()
                     val (sA, sB) = if (estimate != null && estimate > budget) null to null else DjBridgeRenderer.separateTransitionStems(
@@ -1429,6 +1438,8 @@ class Crossfade(
                         separator = stemSeparator,
                         cacheKeyBase = stemKey,
                         timeoutMs = budget,
+                        trackIdA = outgoing.mediaId,
+                        trackIdB = incoming.mediaId,
                     )
                     stemsElapsedMs = (System.nanoTime() - stemsT0) / 1_000_000L
                     MixLog.i(

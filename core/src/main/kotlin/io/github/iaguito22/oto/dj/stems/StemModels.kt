@@ -60,6 +60,9 @@ interface StemSeparator {
      */
     val msPerChunk: Long? get() = null
 
+    /** Indica si una clave ya está en caché (memoria o disco) para evitar penalizar plazos cuando cuesta ~0 ms. */
+    fun hasCached(cacheKey: String, sampleRate: Int): Boolean = false
+
     /** Libera la sesión nativa y la caché sin inutilizar el separador para descargas posteriores en la misma sesión. */
     fun unload() {}
 

@@ -5,11 +5,13 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.providers.NNAPIFlags
+import android.os.Build
 import android.os.Process
 import android.system.Os
 import io.github.iaguito22.oto.dj.stems.MdxNetStemSeparator
 import io.github.iaguito22.oto.dj.stems.OnnxTensorRunner
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
+import io.github.iaguito22.oto.dj.stems.StemDiskCache
 import io.github.iaguito22.oto.dj.stems.StemModelManager
 import io.github.iaguito22.oto.dj.stems.StemModelState
 import io.github.iaguito22.oto.dj.stems.StemSeparator
@@ -38,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 class AndroidOnnxStemSeparator(
     val modelManager: StemModelManager,
     private val nativeLibDir: String? = null,
+    diskCache: StemDiskCache? = null,
 ) : StemSeparator {
     private val delegate = MdxNetStemSeparator(
         modelManager = modelManager,
@@ -45,11 +48,13 @@ class AndroidOnnxStemSeparator(
         idleCloseMs = ANDROID_IDLE_CLOSE_MS,
         maxCacheEntries = 1,
         threadSetup = { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4) },
+        diskCache = diskCache,
     )
 
     override val isAvailable: Boolean get() = delegate.isAvailable
     override val modelState: StateFlow<StemModelState> get() = delegate.modelState
     override val msPerChunk: Long? get() = delegate.msPerChunk
+    override fun hasCached(cacheKey: String, sampleRate: Int): Boolean = delegate.hasCached(cacheKey, sampleRate)
 
     override suspend fun separate(
         stereoPcm: FloatArray,
@@ -97,6 +102,20 @@ class AndroidOnnxStemSeparator(
         private fun qnnContextFile(): File =
             File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.qnn_htp_ctx.onnx")
 
+        private fun epFailMarker(tag: String): File =
+            File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.$tag.unsupported")
+
+        private fun epStamp(): String = "${Build.FINGERPRINT.orEmpty()}|${modelFile.length()}|${modelFile.lastModified()}"
+
+        private fun isEpMarkedUnsupported(tag: String): Boolean = runCatching {
+            val f = epFailMarker(tag)
+            f.isFile && f.readText().trim() == epStamp()
+        }.getOrDefault(false)
+
+        private fun markEpUnsupported(tag: String) {
+            runCatching { epFailMarker(tag).writeText(epStamp()) }
+        }
+
         private fun baseOptions(intraThreads: Int, optLevel: OrtSession.SessionOptions.OptLevel): OrtSession.SessionOptions =
             OrtSession.SessionOptions().apply {
                 setInterOpNumThreads(1)
@@ -136,7 +155,7 @@ class AndroidOnnxStemSeparator(
             val t0 = System.nanoTime()
 
             // 1. QNN HTP FP16 (Hexagon NPU, p. ej. Snapdragon 8+ Gen 1)
-            if (allowQnn) {
+            if (allowQnn && !isEpMarkedUnsupported("qnn_htp")) {
                 configureQnnEnv()
                 val ctxFile = qnnContextFile()
                 val hasCachedCtx = ctxFile.isFile && ctxFile.length() > 0L && ctxFile.lastModified() >= modelFile.lastModified()
@@ -192,10 +211,11 @@ class AndroidOnnxStemSeparator(
                     runCatching { ctxFile.delete() }
                 }
                 qnnFailed = true
+                markEpUnsupported("qnn_htp")
             }
 
             // 2. QNN GPU FP16 (Adreno GPU en Snapdragon)
-            if (!qnnGpuFailed) {
+            if (!qnnGpuFailed && !isEpMarkedUnsupported("qnn_gpu")) {
                 configureQnnEnv()
                 val gpu = runCatching {
                     val opts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -214,6 +234,7 @@ class AndroidOnnxStemSeparator(
                     return gpu to Backend.QNN_GPU
                 }
                 qnnGpuFailed = true
+                markEpUnsupported("qnn_gpu")
             }
 
             // 3. XNNPACK multi-hilo (NEON/FP16 en cores grandes ARM64; intra_op=1 en ORT para evitar contienda de hilos)
@@ -316,9 +337,11 @@ class AndroidOnnxStemSeparator(
             MixLog.i("stems: ${backend.label} descartado ($reason), cambio a respaldo")
             if (backend == Backend.QNN_HTP) {
                 qnnFailed = true
+                markEpUnsupported("qnn_htp")
                 runCatching { qnnContextFile().delete() }
             } else if (backend == Backend.QNN_GPU) {
                 qnnGpuFailed = true
+                markEpUnsupported("qnn_gpu")
             }
             runCatching { session.close() }
             val (nextSession, nextBackend) = createBestSession(allowQnn = false)

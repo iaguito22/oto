@@ -132,4 +132,119 @@ class StemTimingBench {
             println("A+B hilos=$intra: serie ${serialMs}ms, paralelo 2×$half ${parallelMs}ms")
         }
     }
+
+    @Test
+    fun providersAndResidue() = runBlocking {
+        val dir = System.getenv("OTO_STEMS_BENCH")?.takeIf { it.isNotBlank() }
+        assumeTrue(dir != null)
+        val manager = StemModelManager(File(dir!!))
+        assumeTrue(manager.isInstalled)
+        val modelFile = manager.modelPathIfReady()!!
+        val available = OrtEnvironment.getAvailableProviders()
+        println("Available ORT providers: $available")
+        val sr = 48_000
+        val pcm = synthetic(6.0, sr, 7) // 2 trozos exactos a 44.1kHz (o 1 trozo si 5.5s)
+        val pcm1Chunk = synthetic(5.0, sr, 9) // 1 trozo
+
+        suspend fun runConfig(label: String, configure: (OrtSession.SessionOptions) -> Unit): Pair<Long, FloatArray>? {
+            return try {
+                val env = OrtEnvironment.getEnvironment()
+                val opts = OrtSession.SessionOptions().apply {
+                    setInterOpNumThreads(1)
+                    setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    configure(this)
+                }
+                val tLoad = System.nanoTime()
+                val session = env.createSession(modelFile.absolutePath, opts)
+                opts.close()
+                val loadMs = (System.nanoTime() - tLoad) / 1_000_000L
+                val entry = session.inputInfo.entries.first()
+                val inputName = entry.key
+                val shape = (entry.value.info as? TensorInfo)?.shape ?: longArrayOf(1L, 4L, 3072L, 256L)
+                var runs = 0
+                var runNs = 0L
+                val runner = object : OnnxTensorRunner {
+                    override val inputShape = shape
+                    override fun run(inputNchw: FloatArray, shape: LongArray): FloatArray {
+                        val t0 = System.nanoTime()
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(inputNchw), shape).use { tensor ->
+                            session.run(mapOf(inputName to tensor)).use { res ->
+                                val buf = (res[0] as OnnxTensor).floatBuffer
+                                val out = FloatArray(buf.remaining())
+                                buf.get(out)
+                                runs++
+                                runNs += System.nanoTime() - t0
+                                return out
+                            }
+                        }
+                    }
+                    override fun close() { session.close() }
+                }
+                val sep = MdxNetStemSeparator(manager, { runner }, idleCloseMs = 0L)
+                // Warmup 1 trozo
+                sep.separate(pcm1Chunk, sr, null, 600_000L)
+                runs = 0; runNs = 0L
+                val t0 = System.nanoTime()
+                val out = sep.separate(pcm, sr, null, 600_000L)!!
+                val totalMs = (System.nanoTime() - t0) / 1_000_000L
+                val msPerChunk = (runNs / 1_000_000L) / runs.coerceAtLeast(1)
+                sep.close()
+                println("CONFIG [$label]: load=${loadMs}ms total=${totalMs}ms chunks=$runs onnx=${msPerChunk} ms/trozo")
+                msPerChunk to out.instrumental
+            } catch (it: Throwable) {
+                println("CONFIG [$label]: FAILED (${it.message?.take(160)})")
+                null
+            }
+        }
+
+        val ref = runConfig("CPU_4h_spin0") { o ->
+            o.setIntraOpNumThreads(4)
+            o.addConfigEntry("session.intra_op.allow_spinning", "0")
+            o.addConfigEntry("session.inter_op.allow_spinning", "0")
+            o.addConfigEntry("session.set_denormal_as_zero", "1")
+        } ?: return@runBlocking
+
+        val candidates = listOf<Pair<String, (OrtSession.SessionOptions) -> Unit>>(
+            "CPU_4h_spin1" to { o ->
+                o.setIntraOpNumThreads(4)
+                o.addConfigEntry("session.intra_op.allow_spinning", "1")
+                o.addConfigEntry("session.set_denormal_as_zero", "1")
+            },
+            "CPU_6h_spin0" to { o ->
+                o.setIntraOpNumThreads(6)
+                o.addConfigEntry("session.intra_op.allow_spinning", "0")
+                o.addConfigEntry("session.inter_op.allow_spinning", "0")
+                o.addConfigEntry("session.set_denormal_as_zero", "1")
+            },
+            "CPU_6h_spin1" to { o ->
+                o.setIntraOpNumThreads(6)
+                o.addConfigEntry("session.intra_op.allow_spinning", "1")
+                o.addConfigEntry("session.set_denormal_as_zero", "1")
+            },
+            "CPU_8h_spin0" to { o ->
+                o.setIntraOpNumThreads(8)
+                o.addConfigEntry("session.intra_op.allow_spinning", "0")
+                o.addConfigEntry("session.inter_op.allow_spinning", "0")
+                o.addConfigEntry("session.set_denormal_as_zero", "1")
+            },
+            "CPU_8h_spin1" to { o ->
+                o.setIntraOpNumThreads(8)
+                o.addConfigEntry("session.intra_op.allow_spinning", "1")
+                o.addConfigEntry("session.set_denormal_as_zero", "1")
+            },
+        )
+        for ((name, cfg) in candidates) {
+            val res = runConfig(name, cfg) ?: continue
+            var maxDiff = 0.0
+            var sumSq = 0.0
+            for (i in ref.second.indices) {
+                val d = kotlin.math.abs(ref.second[i] - res.second[i]).toDouble()
+                if (d > maxDiff) maxDiff = d
+                sumSq += d * d
+            }
+            val rms = kotlin.math.sqrt(sumSq / ref.second.size.coerceAtLeast(1))
+            println("RESIDUE [$name vs CPU_4h_spin0]: max=%.2e rms=%.2e".format(maxDiff, rms))
+        }
+    }
 }

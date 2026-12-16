@@ -283,7 +283,13 @@ class DesktopPlayerConnection(
     private val stemModelManager = StemModelManager(File(OtoDirs.filesDir, "stems"), deferDiskProbe = true).also { mgr ->
         scope.launch(Dispatchers.IO) { mgr.refreshState() }
     }
-    private val stemSeparator = DesktopOnnxStemSeparator(stemModelManager)
+    private val stemSeparator = DesktopOnnxStemSeparator(
+        modelManager = stemModelManager,
+        diskCache = io.github.iaguito22.oto.dj.stems.StemDiskCache(
+            cacheDir = File(OtoDirs.cacheDir, "stems-cache"),
+            maxBytes = io.github.iaguito22.oto.dj.stems.StemDiskCache.DEFAULT_DESKTOP_MAX_BYTES,
+        ),
+    )
     val stemModelState: StateFlow<StemModelState> get() = stemSeparator.modelState
     private val _stemMixMode = MutableStateFlow(StemMixMode.DjOnly)
     val stemMixMode: StateFlow<StemMixMode> = _stemMixMode.asStateFlow()
@@ -1003,6 +1009,9 @@ class DesktopPlayerConnection(
             withContext(scope.coroutineContext.minusKey(Job)) {
                 if (preparationGeneration.get() == generation && preparedNext === provisional && fading?.isActive != true) {
                     preparedNext = provisional.copy(adhdSegment = nextSeg, plan = plan)
+                    if (activeDj?.mode == DjMode.Club && plan != null) {
+                        activeDj.lockBridge(next.id)
+                    }
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1309,7 +1318,9 @@ class DesktopPlayerConnection(
         moment: String,
     ): Pair<SeparatedStems?, SeparatedStems?> {
         val perChunk = stemSeparator.msPerChunk
-        val estimate = perChunk?.let { DjBridgeRenderer.estimateTransitionStemsMs(spec, it) }
+        val estimate = perChunk?.let {
+            DjBridgeRenderer.estimateTransitionStemsMs(spec, it, stemSeparator, outgoingId, incomingId, sliceA.sampleRate)
+        }
         if (estimate != null && estimate > budgetMs) {
             Timber.tag("oto.mix").i(
                 "Stems %s -> %s (%s): no llegan (%s, estimados %d ms, quedan %d ms); recorte de voz por EQ",
@@ -1328,6 +1339,8 @@ class DesktopPlayerConnection(
             separator = stemSeparator,
             cacheKeyBase = "${outgoingId}_${incomingId}_${spec.style.id}",
             timeoutMs = budgetMs,
+            trackIdA = outgoingId,
+            trackIdB = incomingId,
         )
         Timber.tag("oto.mix").i(
             "Stems %s -> %s (%s, %s): %s en %d ms (plazo %d ms, %s ms/trozo)",
@@ -1358,14 +1371,18 @@ class DesktopPlayerConnection(
         val leftToPreRoll = spec.preRollStartMs - positionMs
         val perChunk = stemSeparator.msPerChunk ?: StemTiming.DESKTOP_FALLBACK_MS_PER_CHUNK
         val longClub = DjBridgePlanner.isLongClub(spec)
-        val estimate = DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk) + if (longClub) LongBridgeWorker.OVERHEAD_MS else 0L
-        val lead = StemTiming.prefetchLeadMs(estimate, BRIDGE_ARM_LEAD_MS, STEM_PREFETCH_MAX_LEAD_MS)
-        if (leftToPreRoll <= BRIDGE_ARM_LEAD_MS || leftToPreRoll > lead) return
+        val outgoingId = pairKey.first
+        val incomingId = pairKey.third
+        val estimate = DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk, stemSeparator, outgoingId, incomingId) +
+            if (longClub) LongBridgeWorker.OVERHEAD_MS else 0L
+        val slot01Locked = dj?.isBridgeLocked(incomingId) == true ||
+            (preparedNext?.next?.id == incomingId && preparedNext?.plan != null)
+        if (!StemTiming.shouldStartEarlyPrefetch(leftToPreRoll, BRIDGE_ARM_LEAD_MS, estimate, STEM_PREFETCH_MAX_LEAD_MS, slot01Locked)) {
+            return
+        }
         val outFile = engine.cachedAudioFile()?.takeIf { it.isFile } ?: return
         val inFile = candidate.deck.cachedAudioFile()?.takeIf { it.isFile } ?: return
         val inDurMs = candidate.deck.state.value.durationMs
-        val outgoingId = pairKey.first
-        val incomingId = pairKey.third
         existing?.job?.cancel()
         val budget = StemTiming.budgetMs(leftToPreRoll, STEM_RENDER_RESERVE_MS)
         if (longClub && estimate > budget) {
