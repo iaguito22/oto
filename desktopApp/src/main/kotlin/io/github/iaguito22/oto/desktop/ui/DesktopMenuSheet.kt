@@ -160,6 +160,7 @@ import io.github.iaguito22.oto.account.CloudState
 import io.github.iaguito22.oto.account.Session
 import io.github.iaguito22.oto.importer.ImportState
 import io.github.iaguito22.oto.importer.Spotify
+import io.github.iaguito22.oto.importer.YouTubeImport
 import io.github.iaguito22.oto.importer.Importer
 import io.github.iaguito22.oto.playback.QueueEntry
 import io.github.iaguito22.oto.toHeard
@@ -5308,6 +5309,8 @@ internal fun ImportPane(
     palette: ArtworkPalette,
     onBack: () -> Unit,
     onLists: () -> Unit,
+    /** De YouTube Music (tu cuenta o un enlace) en vez de Spotify. */
+    youtube: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val importState by importer.state.collectAsState()
@@ -5319,6 +5322,8 @@ internal fun ImportPane(
     var error by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf(false) }
     var linkText by remember { mutableStateOf("") }
+    val readLink: suspend (String) -> Result<SourceList> =
+        if (youtube) { link -> YouTubeImport.fromLink(link) } else { link -> Spotify.fromLink(link) }
 
     val step = when {
         importState is ImportState.Running -> 2
@@ -5332,6 +5337,43 @@ internal fun ImportPane(
             0 -> {
                 // PASO 0: FUENTE (ENLACE O ARCHIVO)
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (youtube) item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .border(1.dp, palette.secondary.copy(alpha = 0.2f), RoundedCornerShape(24.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Tus listas de YouTube Music", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(
+                                "Las tuyas, las que guardaste y «Música que te gusta», que se suma a tus Me gusta. Hace falta haber entrado con tu cuenta.",
+                                style = OtoType.rowSub,
+                                color = Color.White.copy(alpha = 0.62f),
+                            )
+                            MenuTabPill(if (reading) "Leyendo tus listas…" else "Ver mis listas", true, palette.secondary) {
+                                if (!reading) {
+                                    reading = true
+                                    error = null
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        YouTubeImport.account()
+                                            .onSuccess { lists ->
+                                                if (lists.isEmpty()) error = "No hay listas en tu cuenta de YouTube Music"
+                                                else {
+                                                    loaded = lists
+                                                    picked = lists.filter { it.own || it.liked }.mapTo(HashSet()) { it.id }
+                                                }
+                                            }
+                                            .onFailure { error = it.message ?: "No se pudieron leer tus listas de YouTube Music" }
+                                        reading = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Column(
                             modifier = Modifier
@@ -5342,9 +5384,10 @@ internal fun ImportPane(
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Una lista o un álbum de Spotify", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(if (youtube) "Una lista o un álbum por su enlace" else "Una lista o un álbum de Spotify", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
                             Text(
-                                "Pega su enlace público (Compartir → Copiar enlace). Sin sesión en Spotify, se leen hasta 100 canciones.",
+                                if (youtube) "Pega el enlace de YouTube o YouTube Music (Compartir → Copiar enlace). Sin cuenta, solo las públicas y las no listadas. Para una canción suelta, pega su enlace en el buscador."
+                                else "Pega su enlace público (Compartir → Copiar enlace). Sin sesión en Spotify, se leen hasta 100 canciones.",
                                 style = OtoType.rowSub,
                                 color = Color.White.copy(alpha = 0.62f),
                             )
@@ -5366,7 +5409,7 @@ internal fun ImportPane(
                                     cursorBrush = SolidColor(palette.primary),
                                     decorationBox = { inner ->
                                         if (linkText.isBlank()) {
-                                            Text("open.spotify.com/playlist/…", color = Color.White.copy(alpha = 0.36f), fontSize = 13.sp)
+                                            Text(if (youtube) "music.youtube.com/playlist?list=…" else "open.spotify.com/playlist/…", color = Color.White.copy(alpha = 0.36f), fontSize = 13.sp)
                                         }
                                         inner()
                                     },
@@ -5377,14 +5420,14 @@ internal fun ImportPane(
                                         reading = true
                                         error = null
                                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            Spotify.fromLink(linkText.trim())
+                                            readLink(linkText.trim())
                                                 .onSuccess {
                                                     loaded = listOf(it)
                                                     picked = setOf(it.id)
                                                     reading = false
                                                 }
                                                 .onFailure {
-                                                    error = it.message ?: "No se pudo leer el enlace de Spotify"
+                                                    error = it.message ?: "No se pudo leer ese enlace"
                                                     reading = false
                                                 }
                                         }
@@ -5394,7 +5437,7 @@ internal fun ImportPane(
                         }
                     }
 
-                    item {
+                    if (!youtube) item {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5461,7 +5504,10 @@ internal fun ImportPane(
                         lists.firstOrNull { it.id == id }?.tracks?.map { "${it.title}|${it.artists.firstOrNull()}" } ?: emptyList()
                     }.toSet().size
                 }
-                val estMinutes = remember(uniqueCount) {
+                // Lo de YouTube Music ya trae sus canciones: no hay nada que buscar.
+                val instant = remember(chosen) { chosen.all { l -> l.tracks.all { it.song != null } } }
+                val estMinutes = remember(uniqueCount, instant) {
+                    if (instant) return@remember "al momento"
                     val m = (uniqueCount / 9 / 60) + 1
                     if (m <= 1) "menos de 1 min" else "unos $m min"
                 }

@@ -280,13 +280,17 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
         when (page) {
             "Ajustes" -> SettingsSpace(prefs, player, palette, session, importState, artworkBackground, onArtworkBackground,
                 backdropOpacity, onBackdropOpacity, shortcut, shortcutIssue, onShortcut,
-                onAccount = { openPreferences("Cuenta") }, onImport = { openPreferences("Importar") }, onDevices = onDevices, onQuit = onQuit)
+                onAccount = { openPreferences("Cuenta") }, onImport = { openPreferences("Importar") }, onDevices = onDevices, onQuit = onQuit,
+                onImportYouTube = { openPreferences(IMPORT_YOUTUBE) })
             "Cuenta" -> SettingsAndAccountPane(prefs, importer, account, cloud, login, session, cloudState, importState, quality,
                 dataSaver, shuffle, loop, player::setShuffle, player::setLoop, palette, { openPreferences("Importar") },
                 accountOnly = true, onAccountFromMobile = onAccountFromMobile)
             "Importar" -> ImportPane(importer, prefs, palette, {
                 if (embedded) preferencesPages = preferencesPages.dropLast(1) else home("Ajustes")
             }, { home("Tu música") })
+            IMPORT_YOUTUBE -> ImportPane(importer, prefs, palette, {
+                if (embedded) preferencesPages = preferencesPages.dropLast(1) else home("Ajustes")
+            }, { home("Tu música") }, youtube = true)
         }
     }
     // El DJ, el resumen y «Hecho con lo tuyo» van por delante de las páginas: al abrir algo se cierran.
@@ -529,7 +533,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                 Box(Modifier.weight(1f)) {
                     val sectionBody: @Composable () -> Unit = {
                     when {
-                        embedded && animatedSection in setOf("Ajustes", "Cuenta", "Importar") -> PreferencesContent(animatedSection)
+                        embedded && animatedSection in setOf("Ajustes", "Cuenta", "Importar", IMPORT_YOUTUBE) -> PreferencesContent(animatedSection)
                         showRecents -> Box(Modifier.fillMaxSize().onFocusChanged {
                             recentRowsHaveFocus = it.hasFocus
                             if (embedded) onEmbeddedRecentsFocus(it.hasFocus || pressingRecents)
@@ -574,7 +578,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 else LazyColumn(contentPadding=PaddingValues(bottom=LocalFloatingDockInset.current)) {page.shelves.forEach{shelf->item{Text(shelf.title,style=OtoType.section)};items(shelf.items){item->LibraryLine(item.title,"",item.thumbnail,{openItem(item)})}}}
                             }}
                         }
-                        animatedSection in setOf("Ajustes", "Cuenta", "Importar") -> PreferencesContent(animatedSection)
+                        animatedSection in setOf("Ajustes", "Cuenta", "Importar", IMPORT_YOUTUBE) -> PreferencesContent(animatedSection)
                         animatedSection=="Descargas" -> DownloadsSpace(player,prefs,downloads,palette,np.id,onOpen={local=it},onSave=onSave,workScope=scope,onArtist=::openArtist)
                         animatedSection=="Recientes" -> SongList(history,np.id,{i->player.play(history[i].toSong())},onSave,player,prefs,onArtist=::openArtist)
                         animatedSection=="Explorar" && embedded -> CaelestiaHome(state.shelves, lists, liked, history,
@@ -1208,3 +1212,6 @@ private fun CaelestiaHome(shelves: List<Shelf>?, lists: List<LocalPlaylist>, lik
         if(shelves != null && visibleShelves.isEmpty()) item { Text("No hay recomendaciones de este tipo por ahora", style = OtoType.rowSub, color = Color.White.copy(.5f)) }
     }
 }
+
+/** La página de Ajustes para traer listas de YouTube Music (la de Spotify es «Importar»). */
+private const val IMPORT_YOUTUBE = "Importar de YouTube Music"

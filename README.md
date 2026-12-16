@@ -140,6 +140,7 @@ Además:
 - **Hecho con lo tuyo,** en Explorar: En bucle, mezclas de tus artistas, lo que hace tiempo que no oyes y lo mejor del DJ.
 - **Tu resumen,** también en Explorar: lo que más escuchas en ese aparato, tus artistas, mes a mes y tu hora.
 - **Importar de Spotify** tus listas y tus Me gusta, con la extensión de Spicetify de [`tools/spicetify`](tools/spicetify) (se instala pegando una línea).
+- **Importar de YouTube Music** tus listas y tus Me gusta (con tu cuenta) o una lista por su enlace. Pegar el enlace de una canción o una lista en el buscador la abre.
 - **Cuenta de YouTube Music** (opcional): recomendaciones tuyas y una copia de tus listas en tu cuenta, que vuelven solas al reinstalar.
 - **Descargas** de listas o canciones sueltas, para oír sin conexión.
 - **Calidad Auto o Máxima,** ahorro de datos y precarga de las siguientes canciones.

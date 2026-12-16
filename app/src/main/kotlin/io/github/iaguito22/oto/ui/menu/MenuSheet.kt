@@ -329,6 +329,8 @@ fun MenuSheet(
     val folders by prefs.folders.collectAsStateWithLifecycle(initialValue = emptySet())
     var saving by remember { mutableStateOf<Saving?>(null) }
     var importing by remember { mutableStateOf(false) }
+    // De dónde se importa: Spotify o YouTube Music. Lo elige la fila de Ajustes.
+    var importYouTube by remember { mutableStateOf(false) }
     var accounting by remember { mutableStateOf(false) }
     val savedDownloadLists by prefs.downloadLists.collectAsStateWithLifecycle(initialValue = null)
     val savedDownloadSongs by prefs.downloadSongs.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -623,9 +625,9 @@ fun MenuSheet(
                         )
                         null -> Unit
                     }
-                    View.Settings -> Settings(connection = connection, onDevices = onDevices, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importing = true }, onAccount = { accounting = true })
+                    View.Settings -> Settings(connection = connection, onDevices = onDevices, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importYouTube = false; importing = true }, onImportYouTube = { importYouTube = true; importing = true }, onAccount = { accounting = true })
                     View.Account -> AccountView(onBack = { accounting = false }, onSignedIn = vm::loadHome)
-                    View.Import -> Import(onBack = { importing = false }, onLists = {
+                    View.Import -> Import(youtube = importYouTube, onBack = { importing = false }, onLists = {
                         importing = false; settings = false
                         scope.launch { pager.animateScrollToPage(0, animationSpec = Motion.spatial()) }
                     })
@@ -1618,7 +1620,7 @@ private fun SettingsSwitch(on: Boolean) {
 }
 
 @Composable
-private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onAccount: () -> Unit) {
+private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onImportYouTube: () -> Unit, onAccount: () -> Unit) {
     val c = Oto.colors
     Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1641,6 +1643,8 @@ private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack
                     )
                     SettingsDivider()
                     SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onClick = onImport)
+                    SettingsDivider()
+                    SettingRow(R.drawable.ic_playlist_add, "Importar de YouTube Music", "Tus listas, tus Me gusta o una lista por su enlace", onClick = onImportYouTube)
                     SettingsDivider()
                     SettingRow(R.drawable.ic_link_devices, "Dispositivos", "Conectar con Oto Desktop en la red local") { onDevices() }
                 }

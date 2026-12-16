@@ -76,6 +76,8 @@ import io.github.iaguito22.oto.importer.ImportState
 import io.github.iaguito22.oto.importer.Matcher
 import io.github.iaguito22.oto.importer.SourceList
 import io.github.iaguito22.oto.importer.Spotify
+import io.github.iaguito22.oto.importer.YouTubeImport
+import io.github.iaguito22.oto.importer.YouTubeLink
 import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
@@ -101,9 +103,10 @@ private enum class Step { Source, Pick, Running, Done }
 /**
  * Traer listas de Spotify: pegar el enlace de una pública o abrir el archivo que exporta la extensión de Spicetify
  * (todas, también las privadas y «Canciones que te gustan»). Luego se eligen cuáles y se buscan en YouTube Music.
+ * Con [youtube], de YouTube Music: tus listas (con sesión) o el enlace de una; ya traen sus canciones, no se busca nada.
  */
 @Composable
-fun Import(onBack: () -> Unit, onLists: () -> Unit) {
+fun Import(onBack: () -> Unit, onLists: () -> Unit, youtube: Boolean = false) {
     val c = Oto.colors
     val app = LocalContext.current.applicationContext as OtoApp
     val importer = app.importer
@@ -139,9 +142,20 @@ fun Import(onBack: () -> Unit, onLists: () -> Unit) {
         reading = true
         error = null
         scope.launch {
-            withContext(Dispatchers.IO) { Spotify.fromLink(text) }
+            withContext(Dispatchers.IO) { if (youtube) YouTubeImport.fromLink(text) else Spotify.fromLink(text) }
                 .onSuccess { show(listOf(it)) }
                 .onFailure { error = it.message ?: "No se pudo abrir ese enlace" }
+            reading = false
+        }
+    }
+
+    val account: () -> Unit = {
+        reading = true
+        error = null
+        scope.launch {
+            withContext(Dispatchers.IO) { YouTubeImport.account() }
+                .onSuccess { if (it.isEmpty()) error = "No hay listas en tu cuenta de YouTube Music" else show(it) }
+                .onFailure { error = it.message ?: "No se pudieron leer tus listas de YouTube Music" }
             reading = false
         }
     }
@@ -158,7 +172,7 @@ fun Import(onBack: () -> Unit, onLists: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(R.drawable.ic_arrow_back, onClick = { if (step == Step.Pick) loaded = null else onBack() })
-            Text("Importar de Spotify", style = OtoType.title, color = c.text)
+            Text(if (youtube) "Importar de YouTube Music" else "Importar de Spotify", style = OtoType.title, color = c.text)
         }
         Spacer(Modifier.height(Space.sm))
         AnimatedContent(
@@ -168,7 +182,9 @@ fun Import(onBack: () -> Unit, onLists: () -> Unit) {
             label = "importStep",
         ) { s ->
             when (s) {
-                Step.Source -> Sources(reading, error, onLink = link, onFile = { file.launch(arrayOf("*/*")) })
+                Step.Source ->
+                    if (youtube) YouTubeSources(reading, error, onLink = link, onAccount = account)
+                    else Sources(reading, error, onLink = link, onFile = { file.launch(arrayOf("*/*")) })
                 Step.Pick -> {
                     val imported = remember(playlists) { playlists.orEmpty().mapNotNullTo(HashSet()) { it.from } }
                     Pick(
@@ -195,7 +211,7 @@ private fun Sources(reading: Boolean, error: String?, onLink: (String) -> Unit, 
     val c = Oto.colors
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = Space.lg)) {
         Block("Una lista o un álbum", "Pega su enlace (Compartir → Copiar enlace). Tiene que ser pública, y sin iniciar sesión Spotify solo enseña las 100 primeras canciones.") {
-            LinkField(reading, onLink)
+            LinkField(reading, onLink, "open.spotify.com/playlist/…") { Spotify.parseLink(it) != null }
         }
         Block(
             "Todas tus listas, desde el PC",
@@ -204,6 +220,23 @@ private fun Sources(reading: Boolean, error: String?, onLink: (String) -> Unit, 
                 "3. Pásalo al móvil y ábrelo aquí. Trae todo: las privadas, las que sigues y «Canciones que te gustan».",
         ) {
             Pill(if (reading) "Leyendo…" else "Abrir archivo", onFile, icon = R.drawable.ic_library_music)
+        }
+        if (error != null) Text(
+            error, style = OtoType.rowSub, color = c.text,
+            modifier = Modifier.padding(Space.sm).clip(RoundedCornerShape(Radius.md)).background(c.field).padding(horizontal = 14.dp, vertical = 10.dp),
+        )
+    }
+}
+
+@Composable
+private fun YouTubeSources(reading: Boolean, error: String?, onLink: (String) -> Unit, onAccount: () -> Unit) {
+    val c = Oto.colors
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = Space.lg)) {
+        Block("Tus listas de YouTube Music", "Las tuyas, las que guardaste y «Música que te gusta», que se suma a tus Me gusta. Hace falta haber entrado con tu cuenta.") {
+            Pill(if (reading) "Leyendo…" else "Ver mis listas", { if (!reading) onAccount() }, icon = R.drawable.ic_library_music)
+        }
+        Block("Una lista o un álbum por su enlace", "Pega el enlace de YouTube o YouTube Music (Compartir → Copiar enlace). Sin cuenta, solo las públicas y las no listadas. Para una canción suelta, pega su enlace en el buscador.") {
+            LinkField(reading, onLink, "music.youtube.com/playlist?list=…") { YouTubeLink.parse(it)?.list != null }
         }
         if (error != null) Text(
             error, style = OtoType.rowSub, color = c.text,
@@ -232,13 +265,13 @@ internal fun Block(title: String, body: String, action: @Composable () -> Unit) 
 }
 
 @Composable
-private fun LinkField(reading: Boolean, onGo: (String) -> Unit) {
+private fun LinkField(reading: Boolean, onGo: (String) -> Unit, hint: String, valid: (String) -> Boolean) {
     val c = Oto.colors
     val focus = LocalFocusManager.current
     var text by remember { mutableStateOf("") }
-    val ok = Spotify.parseLink(text) != null
+    val ok = valid(text)
     val go = { if (ok && !reading) { focus.clearFocus(); onGo(text) } }
-    // Mientras Spotify contesta, el botón respira (solo mientras reading == true).
+    // Mientras se lee el enlace, el botón respira (solo mientras reading == true).
     val breath = remember { Animatable(1f) }
     LaunchedEffect(reading) {
         if (reading) {
@@ -254,7 +287,7 @@ private fun LinkField(reading: Boolean, onGo: (String) -> Unit) {
     ) {
         Box(Modifier.weight(1f)) {
             val style = OtoType.body
-            if (text.isEmpty()) Text("open.spotify.com/playlist/…", style = style, color = c.textFaint, maxLines = 1)
+            if (text.isEmpty()) Text(hint, style = style, color = c.textFaint, maxLines = 1)
             BasicTextField(
                 value = text,
                 onValueChange = { text = it.trim() },
@@ -352,8 +385,10 @@ private fun Pick(
             Column(Modifier.weight(1f)) {
                 if (chosen.isEmpty()) Text("Marca alguna", style = OtoType.rowSub, color = c.textMuted)
                 else unique?.let { n ->
+                    // Lo de YouTube Music ya trae sus canciones: no hay nada que buscar.
+                    val instant = chosen.all { l -> l.tracks.all { it.song != null } }
                     Text("${num(n)} canciones distintas", style = OtoType.rowSub, color = c.text, maxLines = 1)
-                    Text(minutes(n), style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
+                    Text(if (instant) "al momento" else minutes(n), style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
                 }
             }
             Box(Modifier.graphicsLayer { alpha = if (chosen.isEmpty()) 0.4f else 1f }) {

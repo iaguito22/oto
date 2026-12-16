@@ -10,6 +10,8 @@ import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.pages.SearchSummaryPage
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.importer.Matcher
+import io.github.iaguito22.oto.importer.YouTubeImport
+import io.github.iaguito22.oto.importer.YouTubeLink
 import io.github.iaguito22.oto.importer.songKey
 import io.github.iaguito22.oto.traced
 import kotlinx.coroutines.async
@@ -39,8 +41,16 @@ data class Taste(val artists: Set<String> = emptySet(), val songs: Set<String> =
 enum class Filter(val label: String) { All("Todo"), Songs("Canciones"), Artists("Artistas"), Albums("Álbumes"), Lists("Listas") }
 
 object Search {
-    /** Con un filtro, solo de ese tipo y más resultados; las canciones, con lo tuyo delante igual que en «Todo». */
-    suspend fun run(q: String, taste: Taste, filter: Filter): Result<List<YTItem>> = when (filter) {
+    /**
+     * Con un filtro, solo de ese tipo y más resultados; las canciones, con lo tuyo delante igual que en «Todo».
+     * Un enlace de YouTube o YouTube Music abre lo que enlaza (la canción o la lista), con cualquier filtro.
+     */
+    suspend fun run(q: String, taste: Taste, filter: Filter): Result<List<YTItem>> {
+        YouTubeLink.parse(q)?.let { return YouTubeImport.open(it) }
+        return byFilter(q, taste, filter)
+    }
+
+    private suspend fun byFilter(q: String, taste: Taste, filter: Filter): Result<List<YTItem>> = when (filter) {
         Filter.All -> run(q, taste)
         Filter.Songs -> YouTube.search(q, YouTube.SearchFilter.FILTER_SONG).map { r ->
             rank(q, null, r.items.filterIsInstance<SongItem>(), taste)

@@ -1,14 +1,18 @@
 package io.github.iaguito22.oto.importer
 
 import com.metrolist.innertube.YouTube
+import io.github.iaguito22.oto.Heard
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_UGC
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
-/** Una canción tal y como la da Spotify: lo justo para encontrarla en YouTube Music. */
-data class SourceTrack(val title: String, val artists: List<String>, val album: String?, val durationMs: Long?)
+/**
+ * Una canción tal y como la da Spotify: lo justo para encontrarla en YouTube Music. [song]: ya se sabe cuál es (viene
+ * de YouTube Music) y no hace falta buscarla.
+ */
+data class SourceTrack(val title: String, val artists: List<String>, val album: String?, val durationMs: Long?, val song: Heard? = null)
 
 /**
  * La misma canción aunque llegue con otro id: «Canción (Official Video)» de «Artista» y «Canción» de «Artista, Otro».

@@ -35,7 +35,8 @@ sealed interface ImportState {
 }
 
 /**
- * Trae listas de Spotify: busca cada canción en YouTube Music y guarda cada lista en cuanto acaba (si se corta a
+ * Trae listas de Spotify o de YouTube Music: busca cada canción de Spotify en YouTube Music (las de YouTube ya vienen
+ * con la suya) y guarda cada lista en cuanto acaba (si se corta a
  * medias, lo hecho no se pierde y volver a importarla la rehace en su sitio). Vive en la app, no en la pantalla:
  * se puede cerrar el Menú mientras tanto.
  */
@@ -98,6 +99,7 @@ class Importer(private val prefs: Prefs, private val scope: CoroutineScope) {
 
     /** Con un par de reintentos: con miles de búsquedas, alguna falla por la red sin que la canción falte. */
     private suspend fun find(t: SourceTrack): Heard? {
+        t.song?.let { return it }
         val key = Matcher.norm(t.title) + "|" + Matcher.norm(t.artists.firstOrNull().orEmpty())
         found[key]?.let { if (it.isSuccess) return it.getOrNull() }
         var r = Matcher.find(t)

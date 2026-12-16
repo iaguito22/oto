@@ -273,12 +273,18 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         const val FIRST = 200
         const val CHUNK = 100
         const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
-        const val MANIFEST_TITLE = "Oto · copia de tus listas"
+        const val MANIFEST_TITLE = OTO_MANIFEST_TITLE
         const val MANIFEST_NOTE = "Oto guarda aquí cómo tienes tus listas (carpetas, fijadas, orden). No la borres. "
-        const val LIST_NOTE = "Lista de Oto. "
+        const val LIST_NOTE = OTO_LIST_NOTE
         val MANIFEST_REGEX = Regex(Regex.escape(Manifest.PREFIX) + "[A-Za-z0-9_-]+")
     }
 }
+
+/** La lista de la cuenta donde Oto guarda cómo tienes tus listas. Importar de YouTube Music la salta. */
+internal const val OTO_MANIFEST_TITLE = "Oto · copia de tus listas"
+
+/** Con esto empieza la descripción de cada lista que Oto sube a tu cuenta. Importar de YouTube Music las salta. */
+internal const val OTO_LIST_NOTE = "Lista de Oto. "
 
 internal fun ensureSafePlaylistCreation(id: String, name: String, pending: Set<String>, existingNames: List<String>) {
     check(id !in pending) { "No se sabe si se creó «$name». Revisa YouTube Music antes de volver a exportarla." }
