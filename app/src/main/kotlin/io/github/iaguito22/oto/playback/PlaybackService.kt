@@ -681,7 +681,7 @@ class PlaybackService : MediaLibraryService() {
                         if (writer === w) writer = null
                     }
                 }
-                if (isActive && analysisCache.get(id)?.coversWholeSong != true) {
+                if (isActive && analysisCache.get(id)?.isCurrentWhole != true) {
                     while (isActive && crossfade.isPreparingBridge) delay(500L)
                     if (isActive) runCatching { audioAnalyzer.analyzeIfCached(id, keyOf(id)) }
                 }
@@ -706,7 +706,7 @@ class PlaybackService : MediaLibraryService() {
         wholeNextId = nextId
         wholeNextJob = scope.launch(Dispatchers.IO) {
             delay(PREFETCH_DELAY_MS)
-            if (!app.downloads.has(nextId) && analysisCache.get(nextId)?.coversWholeSong != true) {
+            if (!app.downloads.has(nextId) && analysisCache.get(nextId)?.isCurrentWhole != true) {
                 val fullSpec = runCatching {
                     resolve(DataSpec.Builder().setUri(nextId).setKey(nextId).setLength(C.LENGTH_UNSET.toLong()).build())
                 }.onFailure { Timber.w(it, "precarga completa %s", nextId) }.getOrNull()
@@ -725,7 +725,7 @@ class PlaybackService : MediaLibraryService() {
                     if (wholeNextWriter === w) wholeNextWriter = null
                 }
             }
-            if (isActive && analysisCache.get(nextId)?.coversWholeSong != true) {
+            if (isActive && analysisCache.get(nextId)?.isCurrentWhole != true) {
                 val updated = runCatching { audioAnalyzer.analyzeIfCached(nextId, keyOf(nextId)) }.getOrNull()
                 if (updated?.coversWholeSong == true) {
                     withContext(Dispatchers.Main) { publishDjSessionExtras() }
@@ -1579,7 +1579,7 @@ class PlaybackService : MediaLibraryService() {
             val at = player.currentMediaItemIndex
             for (i in listOf(at, player.nextMediaItemIndex).distinct().filter { it in 0 until player.mediaItemCount }) {
                 val id = player.getMediaItemAt(i).mediaId
-                if (analysisCache.get(id)?.coversWholeSong == true) continue
+                if (analysisCache.get(id)?.isCurrentWhole == true) continue
                 val key = keyOf(id)
                 scope.launch(Dispatchers.Default) {
                     val updated = runCatching { audioAnalyzer.analyzeIfCached(id, key) }.getOrNull()
@@ -2479,7 +2479,7 @@ class PlaybackService : MediaLibraryService() {
             if (state == Player.STATE_READY && player.duration > 0) {
                 durations[id] = player.duration
                 finalizeLiveAudioAnalysis(id, player.duration)
-                if ((smartMix || dj != null || fadeMs > 0L) && analysisCache.get(id)?.coversWholeSong != true) {
+                if ((smartMix || dj != null || fadeMs > 0L) && analysisCache.get(id)?.isCurrentWhole != true) {
                     scope.launch(Dispatchers.Default) {
                         val analyzed = audioAnalyzer.analyzeIfCached(id, keyOf(id))
                         if (analyzed != null) {

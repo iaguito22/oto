@@ -848,6 +848,12 @@ class Dj(
 
         /** Sorteadas ya medidas que no mejorarían nada: no se vuelven a sortear para este hueco. */
         val passed = HashSet<String>()
+
+        /**
+         * Las de [passed] juzgadas (no las de otro género), con los datos con que se juzgaron ([judgeInputs]): si llega su
+         * análisis entero o la letra (de ella, de la de antes o de la de la cola), se vuelven a juzgar en este mismo hueco.
+         */
+        val judgedPassed = LinkedHashMap<String, Pair<StagedPick, String>>()
         var draws = 0
 
         /** Candidatas de la biblioteca miradas para este hueco ([affineFill]), con el mismo tope que los sorteos. */
@@ -889,6 +895,7 @@ class Dj(
         val first = selectorFirstFree(protect)
         for (i in first until minOf(upcoming.size, first + DjClubSelector.SHORTLIST_SLOTS)) {
             val slot = shortlistAt(i)
+            rejudgePassed(i, slot)
             val missing = DjClubSelector.SHORTLIST - slot.choices.size
             if (DjClubSelector.settled(judgeTransition(upcoming[i - 1], upcoming[i]))) {
                 // Mashup limpio ya en la cola: nada que buscar ni que analizar para este hueco.
@@ -933,6 +940,51 @@ class Dj(
         return upcoming.withIndex().none { (j, u) ->
             val o = u.candidate.track
             j != index && (o.id == t.id || o.key == t.key || (t.base.length >= 4 && o.base == t.base))
+        }
+    }
+
+    /**
+     * Los datos con que se juzga pasar de [prev] a [pick] frente a la de la cola ([queued]): análisis (cuándo y cuánto) y
+     * si hay letra de las tres. Si cambian, el juicio de antes ya no vale.
+     */
+    private fun judgeInputs(prev: StagedPick, queued: StagedPick, pick: StagedPick): String =
+        listOf(prev, queued, pick).joinToString("|") { p ->
+            val id = p.candidate.track.id
+            val m = analysisCache?.get(id)
+            "${m?.analyzedAt ?: 0L}:${m?.analyzedMs ?: 0L}:${m?.analysisVersion ?: 0}:${lyricsPeek?.invoke(id) != null}"
+        }
+
+    /**
+     * Lo apartado en este hueco por no mejorar nada se vuelve a juzgar si llegó un análisis o una letra nuevos (antes
+     * esperaba a la siguiente canción): si ahora sí mejoraría, vuelve a la lista corta.
+     */
+    private fun rejudgePassed(index: Int, slot: ShortlistSlot) {
+        if (slot.judgedPassed.isEmpty()) return
+        val prev = upcoming[index - 1]
+        val queued = upcoming[index]
+        var current: DjClubSelector.Judgement? = null
+        var currentDone = false
+        val entries = slot.judgedPassed.entries.iterator()
+        while (entries.hasNext()) {
+            val e = entries.next()
+            val (pick, inputs) = e.value
+            val now = judgeInputs(prev, queued, pick)
+            if (now == inputs) continue
+            if (!currentDone) {
+                current = judgeTransition(prev, queued)
+                currentDone = true
+            }
+            if (!DjClubSelector.worthAChoice(current, judgeTransition(prev, pick))) {
+                e.setValue(pick to now)
+                continue
+            }
+            entries.remove()
+            slot.passed.remove(e.key)
+            if (slot.choices.size < DjClubSelector.SHORTLIST_MAX && slot.choices.none { it.candidate.track.id == e.key } &&
+                choiceAvailable(pick, index)
+            ) {
+                slot.choices += pick
+            }
         }
     }
 
@@ -994,6 +1046,7 @@ class Dj(
                 // Ya medida y sin mejorar nada: no ocupa hueco (lo que se analiza por adelantado tiene que poder cambiar algo).
                 if (!DjClubSelector.worthAChoice(current, judgeTransition(prev, pick))) {
                     slot.passed += cand.track.id
+                    slot.judgedPassed[cand.track.id] = pick to judgeInputs(prev, staged, pick)
                     continue
                 }
                 slot.choices += pick
@@ -1071,6 +1124,7 @@ class Dj(
             val pick = StagedPick(cand, staged.tanda, buildReason(cand), null, staged.snapshotBefore, staged.snapshotAfter)
             if (!DjClubSelector.worthAChoice(current, judgeTransition(prev, pick))) {
                 slot.passed += t.id
+                slot.judgedPassed[t.id] = pick to judgeInputs(prev, staged, pick)
                 continue
             }
             slot.choices += pick

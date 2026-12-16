@@ -23,6 +23,7 @@ class NeuralAnalysisTest {
 
     @After fun reset() {
         NeuralBeats.factory = null
+        AudioAnalyzer.PROBE = null
     }
 
     /** Bombos a 100 BPM (para que el análisis de envolventes diga otra cosa) y un tono. */
@@ -120,5 +121,54 @@ class NeuralAnalysisTest {
         val m = AudioAnalyzer.analyzePcm16("roto", audio(), rate, channels = 2)
         assertFalse(m.neuralGrid)
         assertTrue(m.bpm != null)
+    }
+
+    /**
+     * Rap/reguetón a 120 BPM en la rejilla del modelo falso: 808 largo cada 2 pulsos (casi sin ataque en volumen),
+     * caja en 2 y 4 y charles a corcheas. Aquí la curva por bandas tiene el pulso más claro que la lineal.
+     */
+    private fun rap(): ShortArray {
+        val n = rate * seconds
+        val beat = 0.5
+        return ShortArray(n * 2) { idx ->
+            val t = (idx / 2).toDouble() / rate
+            val tb = t - 0.2
+            var v = 0.0
+            if (tb >= 0) {
+                val p808 = tb % (2 * beat)
+                v += 0.55 * exp(-p808 * 1.2) * sin(2 * PI * 48.0 * p808) * (1 - exp(-p808 * 60.0))
+                val beatIdx = (tb / beat).toInt()
+                val pb = tb % beat
+                if (beatIdx % 2 == 1) v += 0.22 * exp(-pb * 30.0) * sin(2 * PI * 1_900.0 * pb + sin(t * 7_919.0) * 40.0)
+                val p8 = tb % (beat / 2)
+                v += 0.12 * exp(-p8 * 90.0) * sin(2 * PI * 9_500.0 * p8 + sin(t * 104_729.0) * 60.0)
+            }
+            v += 0.05 * sin(2 * PI * 330.0 * t)
+            (v * 32767).toInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    @Test fun `con la rejilla de la IA la curva de golpes es la mejor de las dos, como sin atajo`() {
+        val frames = 1 + (seconds * BeatLogMel.SAMPLE_RATE) / BeatLogMel.HOP
+        val probe = mutableListOf<String>()
+        // Con PROBE el análisis corre entero (las dos curvas se comparan) y luego aplica la rejilla de la IA.
+        NeuralBeats.factory = { fakeModel(frames) }
+        AudioAnalyzer.PROBE = { probe += it }
+        val full = AudioAnalyzer.analyzePcm16("rap", rap(), rate, channels = 2)
+        AudioAnalyzer.PROBE = null
+        NeuralBeats.factory = { fakeModel(frames) }
+        val fast = AudioAnalyzer.analyzePcm16("rap", rap(), rate, channels = 2)
+
+        val line = probe.first { it.startsWith("lineal") }
+        fun quality(part: String): Double {
+            val c = Regex("c=([0-9.,]+)").find(part)!!.groupValues[1].replace(',', '.').toDouble()
+            val s = Regex("s=([0-9.,]+)").find(part)!!.groupValues[1].replace(',', '.').toDouble()
+            return c * (0.5 + 0.5 * s)
+        }
+        val (lin, band) = line.split("|").map { quality(it) }
+        assertTrue("en este audio gana la curva por bandas: $line", band > lin)
+        assertTrue(fast.neuralGrid)
+        assertEquals(full.energyCurve, fast.energyCurve)
+        assertEquals(full.bars.map { it.drumEnergy }, fast.bars.map { it.drumEnergy })
     }
 }

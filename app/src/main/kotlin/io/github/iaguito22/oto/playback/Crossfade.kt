@@ -311,9 +311,15 @@ class Crossfade(
     // Si un puente no se pudo hacer (la siguiente aún bajando), cuándo volver a intentarlo.
     private var bridgeRetryAtNs = 0L
     private var bridgeRenderStartedNs = 0L
-    // Lo que tarda la siguiente en sonar tras saltar a ella con el puente sonando: se suma al salto y se aprende.
-    private var bSeekLeadMs = 150L
-    private var reseekLeadMs = 200L
+    // Lo que tarda la siguiente en sonar tras saltar a ella con el puente sonando: se suma al salto, se aprende y se
+    // guarda (antes volvía a 150 ms en cada arranque y la primera mezcla entraba ~420 ms tarde).
+    private val seekLead by lazy {
+        val prefs = context.getSharedPreferences(SEEK_LEAD_PREFS, Context.MODE_PRIVATE)
+        BridgeSeekLead(
+            load = { k -> if (prefs.contains(k)) prefs.getLong(k, 0L) else null },
+            save = { k, v -> prefs.edit().putLong(k, v).apply() },
+        )
+    }
     // Caché de sesión del desfase de códec medido (`ExoPlayer` vivo vs `sliceDecoder`) por `trackId`.
     private val measuredTrackShiftMs = LinkedHashMap<String, Long>(32, 0.75f, true)
     private val progressiveFactory by lazy { ProgressiveMediaSource.Factory(FileDataSource.Factory()) }
@@ -633,13 +639,13 @@ class Crossfade(
                 materiallyDifferent(preparedForPair.plannedSpec, bridgeSpec)
             // Esperamos a tener el análisis entero de ambas antes de renderizar pronto; si no llega, a 14 s del pre-roll
             // renderizamos con lo que haya para no quedarnos sin puente.
-            val analysed = mixPlan.incomingAudio?.coversWholeSong == true && mixPlan.outgoingAudio?.coversWholeSong == true
+            val analysed = mixPlan.incomingAudio?.isCurrentWhole == true && mixPlan.outgoingAudio?.isCurrentWhole == true
             // Con stems, lo que tarda separarlos se suma a las ventanas de antelación (el móvil tarda varios segundos por trozo).
             val stemLeadMs = stemLeadMs(bridgeSpec)
             val inWindow = leftToPreRoll >= BRIDGE_MIN_PREPARE_LEFT_MS && (
                 analysed ||
                     (leftToPreRoll <= max(BRIDGE_PREPARE_AHEAD_MS, stemLeadMs) &&
-                        (mixPlan.incomingAudio?.coversWholeSong == true || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
+                        (mixPlan.incomingAudio?.isCurrentWhole == true || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
                 )
             // Un puente que no acaba (decodificación colgada) dejaba «Preparando la mezcla» para siempre.
             if (bridgeRenderJob?.isActive == true && System.nanoTime() - bridgeRenderStartedNs > bridgeRenderTimeoutMs * 1_000_000L) {
@@ -1847,7 +1853,7 @@ class Crossfade(
             }
             val remainingBeforeDryB = (bridge.dryBStartOffsetMs - t.currentPosition).coerceAtLeast(0L)
             val priorShiftB = lookupTrackShift(bridge.incomingId) ?: 0L
-            val initialBSeek = (bridge.handoffBTrackMs - remainingBeforeDryB - priorShiftB + bSeekLeadMs).coerceAtLeast(0L)
+            val initialBSeek = (bridge.handoffBTrackMs - remainingBeforeDryB - priorShiftB + seekLead.jumpMs).coerceAtLeast(0L)
             if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
             val bCached = sliceDecoder?.hasWindowCachedLocally(bridge.incomingId, cacheKeyFor(player.getMediaItemAt(slots.incoming)),
                 player.getMediaItemAt(slots.incoming).mediaMetadata.durationMs ?: 0L, initialBSeek, bridge.endBTrackMs + 3_000L)
@@ -1936,12 +1942,11 @@ class Crossfade(
                 val coarseB = steadyError({ targetTrackBMs() - player.currentPosition }, { sessionCancelled(slots.incoming) })
                     ?: (targetTrackBMs() - player.currentPosition)
                 if (measuredShiftB != null || abs(coarseB) < 600L) {
-                    val oldLead = bSeekLeadMs
-                    bSeekLeadMs = (bSeekLeadMs + (coarseB * 0.6).roundToLong()).coerceIn(0L, 900L)
-                    MixLog.i("puente: B tras saltar err=$coarseB ms (adelanto $oldLead → $bSeekLeadMs ms)")
+                    val oldLead = seekLead.learnJump(coarseB)
+                    MixLog.i("puente: B tras saltar err=$coarseB ms (adelanto $oldLead → ${seekLead.jumpMs} ms)")
                 }
                 if (abs(coarseB) > BRIDGE_COARSE_SEEK_MS) {
-                    val seekTargetB = (targetTrackBMs() + reseekLeadMs)
+                    val seekTargetB = (targetTrackBMs() + seekLead.reseekMs)
                         .coerceAtMost((bridge.endBTrackMs - 260L).coerceAtLeast(bridge.handoffBTrackMs - shiftB))
                     seekSession(slots.incoming, seekTargetB)
                     val waitBStart = System.nanoTime()
@@ -1953,8 +1958,8 @@ class Crossfade(
                     }
                     if (awaitPostClocks()) {
                         val afterReseek = targetTrackBMs() - player.currentPosition
-                        reseekLeadMs = (reseekLeadMs + (afterReseek * 0.65).roundToLong()).coerceIn(0L, 900L)
-                        MixLog.i("puente: B tras recolocar err=$afterReseek ms (adelanto ahora $reseekLeadMs ms)")
+                        seekLead.learnReseek(afterReseek)
+                        MixLog.i("puente: B tras recolocar err=$afterReseek ms (adelanto ahora ${seekLead.reseekMs} ms)")
                     }
                 }
 
@@ -2446,6 +2451,7 @@ class Crossfade(
         const val BRIDGE_LONG_PULSE_MS = 420L
         const val BRIDGE_PULSE_MAX_NUDGE = 0.25f
         const val BRIDGE_COARSE_SEEK_MS = 95L
+        private const val SEEK_LEAD_PREFS = "oto_bridge_seek"
         const val BRIDGE_ACCEPT_MS = 8L
         const val BRIDGE_HARD_MAX_DRIFT_MS = BridgeHandoff.MAX_DRIFT_MS
         const val LIVE_SOFT_ACCEPT_MS = 150L

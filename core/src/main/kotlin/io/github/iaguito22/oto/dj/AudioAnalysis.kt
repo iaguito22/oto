@@ -91,6 +91,12 @@ data class AudioMetrics(
     val coversWholeSong: Boolean get() = analyzedMs > 0L && (durationMs <= 0L || analyzedMs >= durationMs - WHOLE_SLACK_MS)
 
     /**
+     * Entero y del análisis de ahora (rejilla de Beat This). Uno entero de una versión anterior se vuelve a analizar: si
+     * no, su rejilla vieja mandaba en las mezclas para siempre (el escritorio ya lo miraba; Android no).
+     */
+    val isCurrentWhole: Boolean get() = coversWholeSong && analysisVersion >= VERSION
+
+    /**
      * Este análisis (de lo que había bajado) es solo el principio de una canción de [totalMs]. Su «outro» y su «último
      * sonido» eran donde se acababa lo analizado (medido: 56 s de 185): el plan ponía ahí el cambio, a veces antes de
      * donde iba la canción, y el trozo del DJ rápido se cortaba ahí. El final aún no se conoce: el de la canción.
@@ -1015,6 +1021,34 @@ object AudioAnalyzer {
         val linearOnset = normalizeOnset(linearRaw, frameMs)
         var onset = linearOnset
         var tempo: TempoResult
+        // Dos curvas de golpes: graves + volumen (va bien con bombo a negras) y por bandas en escala logarítmica (un
+        // charles o una caja cuentan aunque el 808 suene mucho más: rap, reguetón). Se queda la de pulso más claro y
+        // más constante a lo largo de la canción. También con la rejilla de la IA: la curva pesa el 40 % de la energía
+        // de batería de cada compás y en la curva de intensidad (dos autocorrelaciones; lo caro es el modelo).
+        val linearTempo = estimateTempo(linearOnset, bassEnv, frameMs, startFrame, endFrame)
+        tempo = linearTempo
+        if (midEnv != null && highEnv != null && midEnv.size >= n && highEnv.size >= n) {
+            val bandRaw = FloatArray(n)
+            val bands = arrayOf(bassEnv, midEnv, highEnv)
+            val weights = floatArrayOf(1.0f, 0.7f, 0.8f)
+            for ((b, env) in bands.withIndex()) {
+                val ref = percentile(if (env.size == n) env else env.copyOf(n), 0.9).coerceAtLeast(1e-5f)
+                val gamma = 100f / ref
+                var prev = ln(1f + gamma * env[0])
+                for (i in 1 until n) {
+                    val cur = ln(1f + gamma * env[i])
+                    bandRaw[i] += weights[b] * (cur - prev).coerceAtLeast(0f)
+                    prev = cur
+                }
+            }
+            val bandOnset = normalizeOnset(bandRaw, frameMs)
+            val bandTempo = estimateTempo(bandOnset, bassEnv, frameMs, startFrame, endFrame)
+            PROBE?.invoke("lineal ${linearTempo.describe()} | bandas ${bandTempo.describe()}")
+            if (bandTempo.quality > linearTempo.quality) {
+                onset = bandOnset
+                tempo = bandTempo
+            }
+        }
         if (neuralGrid != null && PROBE == null) {
             tempo = TempoResult(
                 bpm = neuralGrid.bpm,
@@ -1026,33 +1060,6 @@ object AudioAnalyzer {
                 steadiness = 1.0,
             )
         } else {
-            // Dos curvas de golpes: graves + volumen (va bien con bombo a negras) y por bandas en escala logarítmica (un
-            // charles o una caja cuentan aunque el 808 suene mucho más: rap, reguetón). Se queda la de pulso más claro y
-            // más constante a lo largo de la canción.
-            val linearTempo = estimateTempo(linearOnset, bassEnv, frameMs, startFrame, endFrame)
-            tempo = linearTempo
-            if (midEnv != null && highEnv != null && midEnv.size >= n && highEnv.size >= n) {
-                val bandRaw = FloatArray(n)
-                val bands = arrayOf(bassEnv, midEnv, highEnv)
-                val weights = floatArrayOf(1.0f, 0.7f, 0.8f)
-                for ((b, env) in bands.withIndex()) {
-                    val ref = percentile(if (env.size == n) env else env.copyOf(n), 0.9).coerceAtLeast(1e-5f)
-                    val gamma = 100f / ref
-                    var prev = ln(1f + gamma * env[0])
-                    for (i in 1 until n) {
-                        val cur = ln(1f + gamma * env[i])
-                        bandRaw[i] += weights[b] * (cur - prev).coerceAtLeast(0f)
-                        prev = cur
-                    }
-                }
-                val bandOnset = normalizeOnset(bandRaw, frameMs)
-                val bandTempo = estimateTempo(bandOnset, bassEnv, frameMs, startFrame, endFrame)
-                PROBE?.invoke("lineal ${linearTempo.describe()} | bandas ${bandTempo.describe()}")
-                if (bandTempo.quality > linearTempo.quality) {
-                    onset = bandOnset
-                    tempo = bandTempo
-                }
-            }
             // En temas muy comprimidos o acústicos sin mucho salto de envolvente temporal, el flujo espectral conserva cada transitorio.
             if (tempo.bpm == null && specTimeMs != null && specFlux != null && specTimeMs.isNotEmpty() && specFlux.size == specTimeMs.size) {
                 val fluxRaw = FloatArray(n)

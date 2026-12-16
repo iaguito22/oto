@@ -199,6 +199,29 @@ class DjClubSelectorTest {
     }
 
     @Test
+    fun aCandidateWhoseAnalysisArrivesLaterIsJudgedAgain() = runBlocking {
+        val s = session(4)
+        val (next, second, third) = s.queue
+        val protect = setOf(s.playing.id, next.id)
+        val queued = setOf(s.playing.id, next.id, second.id, third.id)
+        val library = artists.flatMap { a -> (1..6).map { "$a-$it" } }.filter { it !in queued }
+        // Todo medido (a medias) y lejos de tempo: ninguna sorteada mejora nada y no ocupa hueco.
+        s.cache.put(metrics(next.id, 100.0))
+        s.cache.put(metrics(second.id, 140.0))
+        s.cache.put(metrics(third.id, 140.0))
+        for (id in library) s.cache.put(metrics(id, 141.0).copy(analyzedMs = 60_000L))
+        s.dj.selectionShortlist(protect)
+        assertEquals(listOf(second.id), s.dj.shortlistFor(second.id))
+        // A mitad de canción llega el análisis entero de las sorteadas: cuadran con la siguiente. Se vuelven a juzgar
+        // sin esperar a la próxima canción.
+        for (id in library) s.cache.put(metrics(id, 100.0).copy(analyzedAt = now + 1))
+        s.dj.selectionShortlist(protect)
+        assertTrue("${s.dj.shortlistFor(second.id)}", s.dj.shortlistFor(second.id).size > 1)
+        assertNotNull(s.dj.retuneUpcomingTempo(3, protect = protect))
+        assertTrue(s.dj.nextUp()[1].track.id in library)
+    }
+
+    @Test
     fun aReviewByTheSelectorCanBeUndone() = runBlocking {
         val s = session(3)
         val (next, second, third) = s.queue
