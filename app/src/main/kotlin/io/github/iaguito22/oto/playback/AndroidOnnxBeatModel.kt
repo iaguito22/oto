@@ -7,15 +7,21 @@ import io.github.iaguito22.oto.dj.beat.BeatLogits
 import io.github.iaguito22.oto.dj.beat.ClosableBeatModel
 import io.github.iaguito22.oto.dj.beat.NeuralBeatTracker
 import io.github.iaguito22.oto.dj.beat.NeuralBeats
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * El modelo de pulsos (Beat This! final0 en int8, empaquetado en `:core`) con ONNX Runtime en CPU, 2 hilos. Medido
- * en el Nothing Phone (2) con un banco aparte (11/12): 1,55 s por trozo de 30 s (~12 s por canción de 4 min); con 4
- * hilos, 1,05 s. Sin NNAPI (no medido).
+ * El modelo de pulsos (Beat This! final0 en int8, empaquetado en `:core`) con ONNX Runtime en CPU, 2 hilos.
+ *
+ * - Abre el modelo desde disco ([NeuralBeats.bundledModelFile]) evitando leer 22 MB a heap ART en cada recarga.
+ * - Desactiva arena BFC y mem-pattern (evita retener cientos de MB nativos del Transformer) y el spin-wait de hilos
+ *   (`allow_spinning=0`) que quema batería en ARM big.LITTLE.
  */
-internal class AndroidOnnxBeatModel(modelBytes: ByteArray) : ClosableBeatModel {
+internal class AndroidOnnxBeatModel private constructor(
+    modelFile: File?,
+    modelBytes: ByteArray?,
+) : ClosableBeatModel {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     private val input = ByteBuffer.allocateDirect(NeuralBeatTracker.CHUNK * NeuralBeatTracker.BANDS * 4)
@@ -23,16 +29,40 @@ internal class AndroidOnnxBeatModel(modelBytes: ByteArray) : ClosableBeatModel {
     private val shape = longArrayOf(1L, NeuralBeatTracker.CHUNK.toLong(), NeuralBeatTracker.BANDS.toLong())
 
     init {
-        val opts = OrtSession.SessionOptions().apply {
+        val t0 = System.nanoTime()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        fun buildOpts(useXnnpack: Boolean) = OrtSession.SessionOptions().apply {
             setInterOpNumThreads(1)
-            setIntraOpNumThreads(2)
+            setIntraOpNumThreads(threads)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setCPUArenaAllocator(false)
+            setMemoryPatternOptimization(false)
+            runCatching {
+                addConfigEntry("session.intra_op.allow_spinning", "0")
+                addConfigEntry("session.inter_op.allow_spinning", "0")
+                addConfigEntry("session.set_denormal_as_zero", "1")
+            }
+            if (useXnnpack) addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
         }
-        session = try {
-            env.createSession(modelBytes, opts)
+        fun open(opts: OrtSession.SessionOptions): OrtSession = try {
+            if (modelFile != null) env.createSession(modelFile.absolutePath, opts)
+            else env.createSession(requireNotNull(modelBytes), opts)
         } finally {
-            opts.close()
+            runCatching { opts.close() }
         }
+        var ep = "CPU"
+        var created: OrtSession? = null
+        if (!xnnpackFailed) {
+            created = runCatching { open(buildOpts(useXnnpack = true)) }.getOrNull()
+            if (created != null) {
+                ep = "XNNPACK"
+            } else {
+                xnnpackFailed = true
+            }
+        }
+        session = created ?: open(buildOpts(useXnnpack = false))
+        MixLog.i("rejilla IA: sesión $ep (${threads}h) lista en ${(System.nanoTime() - t0) / 1_000_000L} ms")
     }
 
     override fun run(spect: FloatArray): BeatLogits {
@@ -56,10 +86,21 @@ internal class AndroidOnnxBeatModel(modelBytes: ByteArray) : ClosableBeatModel {
     }
 
     companion object {
-        fun install() {
+        @Volatile private var xnnpackFailed = false
+
+        fun install(cacheDir: File? = null) {
             NeuralBeats.log = { MixLog.i(it) }
+            NeuralBeats.idleCloseMs = 20_000L
             NeuralBeats.factory = {
-                AndroidOnnxBeatModel(requireNotNull(NeuralBeats.bundledModel()) { "falta ${NeuralBeats.MODEL_RESOURCE}" })
+                val file = cacheDir?.let { runCatching { NeuralBeats.bundledModelFile(it) }.getOrNull() }
+                if (file != null) {
+                    AndroidOnnxBeatModel(modelFile = file, modelBytes = null)
+                } else {
+                    AndroidOnnxBeatModel(
+                        modelFile = null,
+                        modelBytes = requireNotNull(NeuralBeats.bundledModel()) { "falta ${NeuralBeats.MODEL_RESOURCE}" },
+                    )
+                }
             }
         }
     }

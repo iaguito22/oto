@@ -420,11 +420,13 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
     }
 }
 
+private val HoverRowShape = RoundedCornerShape(16.dp)
+
 @Composable internal fun HoverRow(onClick:()->Unit,content:@Composable RowScope.()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val highlight by animateFloatAsState(if(hovered).055f else 0f,tween(180),label="settingsHover")
-    Row(Modifier.fillMaxWidth().cascadeIn().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha=highlight)).hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=12.dp,vertical=10.dp),
+    val highlight = animateFloatAsState(if(hovered).055f else 0f,tween(180),label="settingsHover")
+    Row(Modifier.fillMaxWidth().cascadeIn().clip(HoverRowShape).drawBehind { val a = highlight.value; if (a > 0.001f) drawRect(Color.White.copy(alpha = a)) }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=12.dp,vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp),content=content)
 }
 

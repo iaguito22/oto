@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -13,12 +14,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect as SkiaRect
 import org.jetbrains.skia.SamplingMode
@@ -32,6 +32,9 @@ val DefaultAccent = Color(0xFF8FD3DB)
 
 /** El rojo suave del móvil para borrar y para los avisos de error. */
 val Danger = Color(0xFFFF8A80)
+
+/** Indica si el panel/ventana actual está realmente visible dibujando (pausa animaciones infinitas cuando está oculto/mini). */
+internal val LocalWindowDrawing = compositionLocalOf { true }
 
 /**
  * Tokens de color de Oto Desktop, los mismos roles que `OtoColors` en el móvil: fondo casi negro, blancos con alfa y
@@ -81,10 +84,13 @@ object ArtworkLoader {
     // Single-flight por clave exacta: las portadas distintas descargan en paralelo sin bloquearse entre sí,
     // y las peticiones simultáneas de la misma URL comparten una sola descarga y decodificación.
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Pair<ImageBitmap?, ArtworkPalette>>>()
-    private val httpClient: HttpClient by lazy {
-        HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(8))
-            .followRedirects(HttpClient.Redirect.NORMAL)
+    // OkHttp ligero en lugar de java.net.http.HttpClient (elimina SelectorManager + 6 HttpClient-Worker threads + buffers TLS duplicados).
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .build()
     }
     fun setRamSaver(enabled: Boolean) {
@@ -112,13 +118,11 @@ object ArtworkLoader {
         val result = try {
             cache.get(key) ?: withContext(Dispatchers.IO) {
                 try {
-                    val req = HttpRequest.newBuilder(URI.create(hiUrl))
-                        .timeout(Duration.ofSeconds(10))
-                        .GET()
-                        .build()
-                    val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray())
-                    if (resp.statusCode() !in 200..299) return@withContext null to ArtworkPalette()
-                    val bytes = resp.body()
+                    val req = Request.Builder().url(hiUrl).get().build()
+                    val bytes = httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withContext null to ArtworkPalette()
+                        resp.body?.bytes() ?: return@withContext null to ArtworkPalette()
+                    }
                     Image.makeFromEncoded(bytes).use { skiaImg ->
                         val pal = if (targetSize == 544) extractPaletteFromSkia(skiaImg) else ArtworkPalette()
                         val maxDim = maxOf(skiaImg.width, skiaImg.height)

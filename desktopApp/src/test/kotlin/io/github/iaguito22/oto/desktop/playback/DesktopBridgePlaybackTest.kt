@@ -79,6 +79,23 @@ class DesktopBridgePlaybackTest {
     }
 
     @Test
+    fun bridgeResumeBufferCoversEndOfDryAudioAndPhaseCorrection() {
+        val spec = DjBridgeSpec(
+            style = DjBridgeStyle.SmartFade, preRollStartMs = 0, cueOutStartMs = 0, cueOutEndMs = 1000,
+            entryInMs = 0, transitionDurationMs = 1000, dryBResumeMs = 70786, preRollMs = 0, postRollMs = 6000,
+            tempoMatchRatio = 1.0, bpmA = 120.0, bpmB = 120.0, cutoffStartHz = 40f, cutoffEndHz = 40f,
+            echoDelayMs = 0.0, reverbRoom = 0f, incomingGainMatch = 1f,
+        )
+        for (tail in listOf(6000L, 0L, 12000L)) {
+            val b = RenderedDjBridge(FloatArray(0), 48000, 0, 0, 0, 70786L, 70786L + tail, spec.copy(postRollMs = tail))
+            val seek = bridgeResumeSeekMs(b)
+            val limit = seek + BRIDGE_READ_FRAMES / 48
+            assertTrue("No cabe la correlación previa al empalme", seek <= b.endBTrackMs - 450)
+            assertTrue("El búfer termina en $limit y B debe continuar en ${b.endBTrackMs}", limit >= b.endBTrackMs + 260)
+        }
+    }
+
+    @Test
     fun audioEngineArmAndClearBridgeTrackIds() {
         val cacheDir = File("build/tmp/engine_cache_${System.nanoTime()}").apply { mkdirs() }
         try {

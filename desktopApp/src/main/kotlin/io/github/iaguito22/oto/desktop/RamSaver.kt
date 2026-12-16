@@ -4,6 +4,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import io.github.iaguito22.oto.desktop.ui.ArtworkLoader
+import io.github.iaguito22.oto.dj.beat.NeuralBeats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -17,13 +18,16 @@ import java.lang.management.ManagementFactory
  * - la JVM devuelve al sistema la memoria que no usa (márgenes de montón bajos y GC periódico);
  * - Skia guarda muy poca caché de dibujo y de letras;
  * - cada poco se recoge basura y se vacían esas cachés;
- * - con todas las ventanas ocultas se sueltan las carátulas y Windows recorta la memoria residente.
+ * - con todas las ventanas ocultas se sueltan las carátulas, sesiones ONNX y Windows recorta la memoria residente.
  * Al desactivarlo se vuelven a poner los valores normales.
  */
 internal object RamSaver {
     private val isWindows = System.getProperty("os.name").startsWith("Windows")
     private val normalFontCache = runCatching { Graphics.fontCacheLimit.coerceAtMost(1 shl 20) }.getOrDefault(1 shl 20)
-    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit.coerceAtMost(16 shl 20) }.getOrDefault(16 shl 20)
+    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit.coerceAtMost(12 shl 20) }.getOrDefault(12 shl 20)
+
+    /** Callback opcional para descargar recursos nativos adicionales (p. ej. separador de stems ONNX). */
+    @Volatile var onTrimNative: (() -> Unit)? = null
 
     fun apply(enabled: Boolean) {
         ArtworkLoader.setRamSaver(enabled)
@@ -41,18 +45,20 @@ internal object RamSaver {
             vmOption("MinHeapFreeRatio", "5"); vmOption("MaxHeapFreeRatio", "15")
             vmOption("G1PeriodicGCInterval", "20000")
         } else {
-            vmOption("MaxHeapFreeRatio", "30"); vmOption("MinHeapFreeRatio", "15")
-            vmOption("G1PeriodicGCInterval", "60000")
+            vmOption("MaxHeapFreeRatio", "20"); vmOption("MinHeapFreeRatio", "10")
+            vmOption("G1PeriodicGCInterval", "30000")
         }
     }
 
     /**
-     * Con todo oculto: suelta carátulas y cachés de dibujo, compacta el montón y deja que
+     * Con todo oculto: suelta carátulas, modelos ONNX ociosos y cachés de dibujo, compacta el montón y deja que
      * Windows saque de la memoria residente lo que no se toca. Una recolección completa
      * para unos milisegundos el programa, así que solo se hace cuando no hay nada en pantalla.
      */
     suspend fun trimHidden(clearArtwork: Boolean = true) = withContext(Dispatchers.Default) {
         if (clearArtwork) ArtworkLoader.clear()
+        runCatching { NeuralBeats.unloadNow() }
+        runCatching { onTrimNative?.invoke() }
         runCatching { Graphics.purgeAllCaches() }
         System.gc()
         if (isWindows) runCatching {

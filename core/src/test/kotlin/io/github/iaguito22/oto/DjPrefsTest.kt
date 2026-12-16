@@ -37,7 +37,11 @@ class DjPrefsTest {
             // Con la mezcla inteligente decide el DJ: la duración es solo una referencia.
             assertEquals(DEFAULT_SMART_MIX_SECONDS, prefs.mixSeconds.first())
             assertEquals(DjMood.Auto, prefs.djMood.first())
-            assertEquals(DjMode.Normal, prefs.djMode.first())
+            assertEquals(DjMode.Club, prefs.djMode.first())
+            prefs.setDjMode(DjMode.Normal)
+            assertEquals(DjMode.Club, prefs.djMode.first())
+            prefs.setDjMode(DjMode.Club)
+            assertEquals(DjMode.Club, prefs.djMode.first())
 
             prefs.setCrossfade(6)
             prefs.setSmartMixChoice(15)

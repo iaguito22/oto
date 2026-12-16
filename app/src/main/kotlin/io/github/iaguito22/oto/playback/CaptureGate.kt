@@ -231,7 +231,10 @@ class CaptureGateSink(delegate: AudioSink, private val gate: CaptureGate) : Forw
         val s = scratch?.takeIf { it.capacity() >= size }
             ?: ByteBuffer.allocateDirect(max(size, 16_384)).order(ByteOrder.nativeOrder()).also { scratch = it }
         s.clear()
-        s.put(buffer.duplicate())
+        // Evita `buffer.duplicate()` (~50-100 DirectByteBuffer/s en canciones con loudnessDb > 0).
+        val origPos = buffer.position()
+        s.put(buffer)
+        buffer.position(origPos)
         s.flip()
         gate.apply(s, 0, s.limit())
         copyOf = buffer

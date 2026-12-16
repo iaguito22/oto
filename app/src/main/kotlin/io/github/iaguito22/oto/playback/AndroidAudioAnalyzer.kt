@@ -16,13 +16,15 @@ import androidx.media3.datasource.cache.ContentMetadata
 import io.github.iaguito22.oto.dj.AudioAnalysisCache
 import io.github.iaguito22.oto.dj.AudioAnalyzer
 import io.github.iaguito22.oto.dj.AudioMetrics
-import kotlinx.coroutines.Dispatchers
+import android.os.Process
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * Analiza localmente audio ya cacheado o descargado usando `MediaExtractor` + `MediaCodec` (sin red) para obtener
@@ -37,6 +39,17 @@ class AndroidAudioAnalyzer(
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     // Cuántos bytes había la última vez que se analizó cada una: solo se repite si ahora hay bastante más.
     private val triedBytes = ConcurrentHashMap<String, Long>()
+    /**
+     * Hilo único con prioridad ligeramente inferior a la normal (nice +4): cede ante UI/RenderThread/audio (nice < 0),
+     * pero permanece en el cpuset foreground para aprovechar los núcleos grandes en ARM big.LITTLE (en lugar de quedar
+     * fijado a los LITTLE con THREAD_PRIORITY_BACKGROUND).
+     */
+    private val analyzeDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4)
+            r.run()
+        }, "oto-analyze").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     /**
      * Devuelve métricas cacheadas o analiza la pista desde caché/descargas locales. Si lo guardado salió solo del
@@ -48,7 +61,7 @@ class AndroidAudioAnalyzer(
         if (existing?.coversWholeSong == true && !needsUpgrade) return existing
         if (!inFlight.add(trackId)) return analysisCache.get(trackId)
         return try {
-            withContext(Dispatchers.Default) {
+            withContext(analyzeDispatcher) {
                 val (sourceCache, key) = selectLocalSource(trackId, cacheKey) ?: return@withContext existing
                 val have = contiguousCachedPrefix(sourceCache, key)
                 val before = triedBytes[trackId]
@@ -126,80 +139,90 @@ class AndroidAudioAnalyzer(
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(buf, 0)
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                var progressed = false
+                while (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(0L)
+                    if (inIdx < 0) break
+                    progressed = true
+                    val buf = codec.getInputBuffer(inIdx)!!
+                    val sampleSize = extractor.readSampleData(buf, 0)
+                    if (sampleSize < 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        val pts = extractor.sampleTime.coerceAtLeast(0L)
+                        val reachedCap = pts >= MAX_ANALYZE_SECONDS * 1_000_000L
+                        codec.queueInputBuffer(
+                            inIdx,
+                            0,
+                            sampleSize,
+                            pts,
+                            if (reachedCap) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                        )
+                        if (reachedCap) {
                             inputDone = true
                         } else {
-                            val pts = extractor.sampleTime.coerceAtLeast(0L)
-                            val reachedCap = pts >= MAX_ANALYZE_SECONDS * 1_000_000L
-                            codec.queueInputBuffer(
-                                inIdx,
-                                0,
-                                sampleSize,
-                                pts,
-                                if (reachedCap) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                            )
-                            if (reachedCap) {
-                                inputDone = true
-                            } else {
-                                extractor.advance()
-                            }
+                            extractor.advance()
                         }
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, TIMEOUT_US)
-                when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val outFmt = codec.outputFormat
-                        val newRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
-                        val newCh = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
-                        pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                        if ((newRate != sampleRate || newCh != channels) && decodedFrames == 0L) {
-                            sampleRate = newRate
-                            channels = newCh
-                            maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
-                            session = AudioAnalyzer.Session(trackId, sampleRate, channels)
-                        } else {
-                            sampleRate = newRate
-                            channels = newCh
-                            maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
-                        }
-                    }
-                    outIdx >= 0 -> {
-                        eosIdleTries = 0
-                        if (info.size > 0) {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                    val fb = outBuf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
-                                    val count = fb.remaining()
-                                    if (floatScratch.size < count) floatScratch = FloatArray(count)
-                                    fb.get(floatScratch, 0, count)
-                                    session.feedSamples(floatScratch, count)
-                                    decodedFrames += count / channels.coerceAtLeast(1)
-                                } else {
-                                    if (pcmBytes.size < info.size) pcmBytes = ByteArray(info.size)
-                                    outBuf.get(pcmBytes, 0, info.size)
-                                    session.feedPcm16(pcmBytes, info.size)
-                                    decodedFrames += info.size / (2 * channels.coerceAtLeast(1))
-                                }
+                var outTimeout = if (progressed) 0L else TIMEOUT_US
+                while (!outputDone) {
+                    val outIdx = codec.dequeueOutputBuffer(info, outTimeout)
+                    outTimeout = 0L
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
+                            val outFmt = codec.outputFormat
+                            val newRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
+                            val newCh = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
+                            pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                            if ((newRate != sampleRate || newCh != channels) && decodedFrames == 0L) {
+                                sampleRate = newRate
+                                channels = newCh
+                                maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
+                                session = AudioAnalyzer.Session(trackId, sampleRate, channels)
+                            } else {
+                                sampleRate = newRate
+                                channels = newCh
+                                maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
                             }
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || decodedFrames >= maxFrames) {
-                            outputDone = true
+                        outIdx >= 0 -> {
+                            progressed = true
+                            eosIdleTries = 0
+                            if (info.size > 0) {
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                        val fb = outBuf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+                                        val count = fb.remaining()
+                                        if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                        fb.get(floatScratch, 0, count)
+                                        session.feedSamples(floatScratch, count)
+                                        decodedFrames += count / channels.coerceAtLeast(1)
+                                    } else {
+                                        if (pcmBytes.size < info.size) pcmBytes = ByteArray(info.size)
+                                        outBuf.get(pcmBytes, 0, info.size)
+                                        session.feedPcm16(pcmBytes, info.size)
+                                        decodedFrames += info.size / (2 * channels.coerceAtLeast(1))
+                                    }
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || decodedFrames >= maxFrames) {
+                                outputDone = true
+                            }
                         }
-                    }
-                    inputDone && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        if (++eosIdleTries >= MAX_EOS_IDLE_TRIES) outputDone = true
+                        else -> {
+                            if (inputDone && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                if (++eosIdleTries >= MAX_EOS_IDLE_TRIES) outputDone = true
+                            }
+                            break
+                        }
                     }
                 }
             }

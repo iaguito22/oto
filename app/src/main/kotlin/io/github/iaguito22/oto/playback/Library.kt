@@ -49,9 +49,8 @@ class Library(
             addAll((top + rest).map { it.second })
         }
         parent == DJ_MENU -> buildList {
-            add(djItem(DJ, "Mezcla para ti", "Temas completos por tandas"))
-            add(djItem(DJ_ADHD, "DJ ADHD", "Unos 50 s por canción"))
-            add(djItem(DJ_CLUB, "DJ Club", "Temas completos y mezclas largas"))
+            add(djItem(DJ, "DJ", "Temas completos y mezclas largas"))
+            add(djItem(DJ_ADHD, "DJ rápido", "Unos 42 s por canción"))
             djGenres().forEach { g -> add(djItem(DJ_GENRE + g, g, "Mezcla por género")) }
         }
         parent == RECENT -> prefs.history.first().map { song(it, RECENT_ID) }
@@ -170,11 +169,11 @@ class Library(
 
         /** Lo que pide una entrada del DJ: modo y género (null: todo). null si no es del DJ. */
         fun djRequest(mediaId: String): Pair<io.github.iaguito22.oto.dj.DjMode, String?>? = when {
-            mediaId == DJ -> io.github.iaguito22.oto.dj.DjMode.Normal to null
+            mediaId == DJ -> io.github.iaguito22.oto.dj.DjMode.Club to null
             mediaId == DJ_ADHD -> io.github.iaguito22.oto.dj.DjMode.Adhd to null
             mediaId == DJ_CLUB -> io.github.iaguito22.oto.dj.DjMode.Club to null
             mediaId.startsWith(DJ_GENRE) && mediaId.length > DJ_GENRE.length ->
-                io.github.iaguito22.oto.dj.DjMode.Normal to mediaId.removePrefix(DJ_GENRE)
+                io.github.iaguito22.oto.dj.DjMode.Club to mediaId.removePrefix(DJ_GENRE)
             else -> null
         }
 

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.remote.*
@@ -43,7 +44,7 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
                 .put("radioSeed", player.radioSeed())
                 .put("sourceKind", player.source.value?.kind).put("sourceTitle", player.source.value?.title).put("sourceLocal", player.source.value?.local)
         }
-        override fun dj() = player.playDj {}
+        override fun dj(mode: DjMode) = player.playDj(mode) {}
         override suspend fun like() { val s = player.state.value; s.id?.let { prefs.toggleLike(Heard(it,s.title,s.artist,s.artwork,s.artists.firstOrNull()?.second)) } }
         override fun toggle() = player.toggle()
         override fun next() = player.next()

@@ -75,13 +75,25 @@ object VibeCompatibility {
         b: AudioMetrics?,
         genreA: String? = null,
         genreB: String? = null,
+    ): Match = evaluateFingerprints(fingerprintOf(a), fingerprintOf(b), genreA, genreB)
+
+    fun evaluate(
+        a: DjSelectionSummary?,
+        b: DjSelectionSummary?,
+        genreA: String? = null,
+        genreB: String? = null,
+    ): Match = evaluateFingerprints(a?.fingerprint, b?.fingerprint, genreA, genreB)
+
+    private fun evaluateFingerprints(
+        fpA: Fingerprint?,
+        fpB: Fingerprint?,
+        genreA: String?,
+        genreB: String?,
     ): Match {
         val gA = genreA?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val gB = genreB?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val sameGenre: Boolean? = if (gA != null && gB != null) gA == gB else null
 
-        val fpA = fingerprintOf(a)
-        val fpB = fingerprintOf(b)
         if (fpA == null || fpB == null) {
             val base = when (sameGenre) {
                 true -> 0.85

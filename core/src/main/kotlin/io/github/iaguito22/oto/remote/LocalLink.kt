@@ -115,15 +115,41 @@ class LocalLink(
         reconnect?.cancel()
         connection?.close()
         reconnect = scope.launch(Dispatchers.IO) {
+            var backoffMs = 3_000L
             while (isActive) {
                 statusMutable.value = "Conectando…"
                 val socket = Socket()
                 sockets += socket
-                try { socket.connect(InetSocketAddress(host, port), 4000); runConnection(socket, secret, false) }
-                catch (_: Exception) { socket.close(); sockets -= socket }
-                if (isActive) { statusMutable.value = "Sin conexión · reintentando"; delay(3000) }
+                val connectedAt = System.nanoTime()
+                var wasConnected = false
+                try {
+                    socket.connect(InetSocketAddress(host, port), 4000)
+                    wasConnected = true
+                    backoffMs = 3_000L
+                    runConnection(socket, secret, false)
+                } catch (_: Exception) {
+                    runCatching { socket.close() }
+                    sockets -= socket
+                }
+                if (isActive) {
+                    statusMutable.value = "Sin conexión · reintentando"
+                    // Backoff exponencial si el PC está apagado/inalcanzable (evita despertar radio y CPU cada 3 s 24/7).
+                    val waitMs = if (wasConnected && (System.nanoTime() - connectedAt) > 15_000_000_000L) 3_000L else backoffMs
+                    delay(waitMs)
+                    backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
+                }
             }
         }
+    }
+
+    /** Detiene los reintentos de conexión TCP (p. ej. al perder Wi-Fi en móvil) sin cerrar el enlace entero. */
+    fun pauseReconnect() {
+        reconnect?.cancel()
+        reconnect = null
+        connection?.close()
+        connection = null
+        remoteMutable.value = null
+        statusMutable.value = "Sin Wi-Fi"
     }
 
     suspend fun command(command: JSONObject): JSONObject {

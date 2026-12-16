@@ -144,32 +144,44 @@ object DjHarmonic {
         val confidence: Double,
     )
 
+    private val BLENDED_MAJOR_CENTERED: DoubleArray = BLENDED_MAJOR.average().let { m -> DoubleArray(12) { BLENDED_MAJOR[it] - m } }
+    private val BLENDED_MINOR_CENTERED: DoubleArray = BLENDED_MINOR.average().let { m -> DoubleArray(12) { BLENDED_MINOR[it] - m } }
+    private val BLENDED_MAJOR_NORM: Double = sqrt(BLENDED_MAJOR_CENTERED.sumOf { it * it })
+    private val BLENDED_MINOR_NORM: Double = sqrt(BLENDED_MINOR_CENTERED.sumOf { it * it })
+
     fun estimateKey(chroma: DoubleArray): KeyResult {
         if (chroma.size != 12) return KeyResult("", "", 0.0)
-        val norm = sqrt(chroma.sumOf { it * it })
+        var normSq = 0.0
+        for (i in 0 until 12) normSq += chroma[i] * chroma[i]
+        val norm = sqrt(normSq)
         if (norm <= 1e-8) return KeyResult("", "", 0.0)
-        val vec = DoubleArray(12) { chroma[it] / norm }
-        val vecMean = vec.average()
+        val invNorm = 1.0 / norm
+        var vecMean = 0.0
+        for (i in 0 until 12) vecMean += chroma[i] * invNorm
+        vecMean /= 12.0
+        val centered = DoubleArray(12)
+        var dV = 0.0
+        for (i in 0 until 12) {
+            val v = chroma[i] * invNorm - vecMean
+            centered[i] = v
+            dV += v * v
+        }
+        val sqrtDv = sqrt(dV)
 
         var bestName = ""
         var bestCamelot = ""
         var bestCorr = -1.0
         var secondCorr = -1.0
 
-        fun testTemplates(profile: DoubleArray, names: Array<String>, suffix: String) {
-            val profMean = profile.average()
+        fun testTemplates(profCentered: DoubleArray, profNorm: Double, names: Array<String>, suffix: String) {
+            val denom = sqrtDv * profNorm + 1e-9
             for (root in 0 until 12) {
                 var num = 0.0
-                var dV = 0.0
-                var dP = 0.0
                 for (i in 0 until 12) {
-                    val v = vec[(root + i) % 12] - vecMean
-                    val p = profile[i] - profMean
-                    num += v * p
-                    dV += v * v
-                    dP += p * p
+                    val idx = root + i
+                    num += centered[if (idx >= 12) idx - 12 else idx] * profCentered[i]
                 }
-                val corr = num / (sqrt(dV * dP) + 1e-9)
+                val corr = num / denom
                 if (corr > bestCorr) {
                     secondCorr = bestCorr
                     bestCorr = corr
@@ -181,8 +193,63 @@ object DjHarmonic {
             }
         }
 
-        testTemplates(BLENDED_MAJOR, MAJOR_CAMELOT, " maj")
-        testTemplates(BLENDED_MINOR, MINOR_CAMELOT, " min")
+        testTemplates(BLENDED_MAJOR_CENTERED, BLENDED_MAJOR_NORM, MAJOR_CAMELOT, " maj")
+        testTemplates(BLENDED_MINOR_CENTERED, BLENDED_MINOR_NORM, MINOR_CAMELOT, " min")
+        val margin = (bestCorr - max(0.0, secondCorr)).coerceIn(0.0, 0.5)
+        val conf = ((bestCorr * 0.72 + margin * 1.15)).coerceIn(0.0, 1.0)
+        return KeyResult(bestName, bestCamelot, conf)
+    }
+
+    /** Variante sin asignación de `DoubleArray` cuando el croma viene en `List<Float>`. */
+    fun estimateKey(chroma: List<Float>): KeyResult {
+        if (chroma.size != 12) return KeyResult("", "", 0.0)
+        var normSq = 0.0
+        for (i in 0 until 12) {
+            val v = chroma[i].toDouble()
+            normSq += v * v
+        }
+        val norm = sqrt(normSq)
+        if (norm <= 1e-8) return KeyResult("", "", 0.0)
+        val invNorm = 1.0 / norm
+        var vecMean = 0.0
+        for (i in 0 until 12) vecMean += chroma[i].toDouble() * invNorm
+        vecMean /= 12.0
+        val centered = DoubleArray(12)
+        var dV = 0.0
+        for (i in 0 until 12) {
+            val v = chroma[i].toDouble() * invNorm - vecMean
+            centered[i] = v
+            dV += v * v
+        }
+        val sqrtDv = sqrt(dV)
+
+        var bestName = ""
+        var bestCamelot = ""
+        var bestCorr = -1.0
+        var secondCorr = -1.0
+
+        fun testTemplates(profCentered: DoubleArray, profNorm: Double, names: Array<String>, suffix: String) {
+            val denom = sqrtDv * profNorm + 1e-9
+            for (root in 0 until 12) {
+                var num = 0.0
+                for (i in 0 until 12) {
+                    val idx = root + i
+                    num += centered[if (idx >= 12) idx - 12 else idx] * profCentered[i]
+                }
+                val corr = num / denom
+                if (corr > bestCorr) {
+                    secondCorr = bestCorr
+                    bestCorr = corr
+                    bestName = NOTE_NAMES[root] + suffix
+                    bestCamelot = names[root]
+                } else if (corr > secondCorr) {
+                    secondCorr = corr
+                }
+            }
+        }
+
+        testTemplates(BLENDED_MAJOR_CENTERED, BLENDED_MAJOR_NORM, MAJOR_CAMELOT, " maj")
+        testTemplates(BLENDED_MINOR_CENTERED, BLENDED_MINOR_NORM, MINOR_CAMELOT, " min")
         val margin = (bestCorr - max(0.0, secondCorr)).coerceIn(0.0, 0.5)
         val conf = ((bestCorr * 0.72 + margin * 1.15)).coerceIn(0.0, 1.0)
         return KeyResult(bestName, bestCamelot, conf)
@@ -201,10 +268,20 @@ object DjHarmonic {
 
     /** Compatibilidad armónica normalizada (0..1) ponderada por la confianza tonal de ambos temas. */
     fun harmonicCompatibility(a: AudioMetrics?, b: AudioMetrics?): Double {
-        if (a == null || b == null || a.camelot.isBlank() || b.camelot.isBlank()) return 0.55
-        val minConf = min(a.keyConfidence, b.keyConfidence)
+        if (a == null || b == null) return 0.55
+        return harmonicCompatibility(a.camelot, a.keyConfidence, b.camelot, b.keyConfidence)
+    }
+
+    fun harmonicCompatibility(a: DjSelectionSummary?, b: DjSelectionSummary?): Double {
+        if (a == null || b == null) return 0.55
+        return harmonicCompatibility(a.camelot, a.keyConfidence, b.camelot, b.keyConfidence)
+    }
+
+    fun harmonicCompatibility(camelotA: String, confA: Double, camelotB: String, confB: Double): Double {
+        if (camelotA.isBlank() || camelotB.isBlank()) return 0.55
+        val minConf = min(confA, confB)
         if (minConf < 0.22) return 0.55
-        val dist = camelotDistance(a.camelot, b.camelot)
+        val dist = camelotDistance(camelotA, camelotB)
         val raw = when (dist) {
             0 -> 1.0
             1 -> 0.92
@@ -249,8 +326,8 @@ object DjHarmonic {
             }
             val sim = dot / (sqrt(na * nb) + 1e-9)
             if (sim >= 0.72) return max(global, (0.68 + 0.30 * sim).coerceIn(0.75, 0.98))
-            val keyA = estimateKey(DoubleArray(12) { barA.chroma[it].toDouble() })
-            val keyB = estimateKey(DoubleArray(12) { barB.chroma[it].toDouble() })
+            val keyA = estimateKey(barA.chroma)
+            val keyB = estimateKey(barB.chroma)
             if (keyA.confidence >= 0.32 && keyB.confidence >= 0.32) {
                 val dist = camelotDistance(keyA.camelot, keyB.camelot)
                 val localCam = when (dist) {

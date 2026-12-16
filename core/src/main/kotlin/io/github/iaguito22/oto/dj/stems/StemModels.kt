@@ -27,6 +27,16 @@ sealed interface StemModelState {
 interface OnnxTensorRunner {
     val inputShape: LongArray
     fun run(inputNchw: FloatArray, shape: LongArray): FloatArray
+    /**
+     * Variante sin asignación de salida: escribe el tensor resultante en [outputNchw] (cuando tiene el tamaño exacto)
+     * y opcionalmente solicita encoger la arena nativa al terminar ([shrinkArena]).
+     */
+    fun runInto(
+        inputNchw: FloatArray,
+        shape: LongArray,
+        outputNchw: FloatArray,
+        shrinkArena: Boolean = false,
+    ): FloatArray = run(inputNchw, shape)
     /** Señaliza terminación cooperativa a una inferencia ONNX en curso (p. ej. `RunOptions.setTerminate(true)`). */
     fun cancelActive() {}
     fun close()

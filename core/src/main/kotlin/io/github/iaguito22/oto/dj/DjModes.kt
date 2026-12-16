@@ -12,11 +12,18 @@ enum class DjMood(val label: String) {
     Descubrir("Descubrir"),
 }
 
-/** Modo de sesión del DJ: normal (temas enteros), ADHD (segmentos cortos al grano) o Club (sesión continua con mashups). */
+/** Club y Adhd son los dos modos de sesión. Se mantienen los nombres persistidos por compatibilidad. */
 enum class DjMode(val label: String) {
     Normal("Normal"),
-    Adhd("DJ ADHD"),
-    Club("DJ Club"),
+    Adhd("DJ rápido"),
+    Club("DJ");
+
+    /** Normal se conserva para las mezclas fuera del DJ y las preferencias de versiones anteriores. */
+    val sessionMode: DjMode get() = if (this == Normal) Club else this
+
+    companion object {
+        fun fromSessionName(name: String?): DjMode? = entries.firstOrNull { it.name == name }?.sessionMode
+    }
 }
 
 /** Reacciones en vivo del usuario mientras suena el DJ. */

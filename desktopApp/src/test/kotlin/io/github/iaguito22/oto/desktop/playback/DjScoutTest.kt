@@ -43,6 +43,20 @@ class DjScoutTest {
         assertFalse("nada", DjScout.known(analysisVersion = null, hasTempoProfile = false))
     }
 
+    /** DJ Club: después de la cola, las candidatas del selector, sin repetir; con Ahorro de datos, solo las descargadas. */
+    @Test
+    fun theClubSelectorCandidatesGoAfterTheQueue() {
+        val queue = listOf("b", "c", "d")
+        val shortlist = listOf("c", "x", "y", "d", "z")
+        assertEquals(listOf("b", "c", "d", "x", "y", "z"), DjScout.withShortlist(queue, shortlist, dataSaver = false, local = none))
+        assertEquals(listOf("b", "c", "d", "y"), DjScout.withShortlist(queue, shortlist, dataSaver = true, local = { it == "y" }))
+        // Más descargas por canción en el Club (cuatro candidatas por hueco), salvo con Ahorro de datos.
+        assertEquals(DjScout.CLUB_SCOUTS_PER_TRACK, DjScout.budget(club = true, dataSaver = false))
+        assertEquals(DjScout.SCOUTS_PER_TRACK, DjScout.budget(club = true, dataSaver = true))
+        assertEquals(DjScout.SCOUTS_PER_TRACK, DjScout.budget(club = false, dataSaver = false))
+        assertTrue(DjScout.CLUB_SCOUTS_PER_TRACK > DjScout.SCOUTS_PER_TRACK)
+    }
+
     @Test
     fun withoutBudgetOnlyDownloadedSongsAreAnalyzed() {
         assertNull(DjScout.pick(listOf("a", "b"), skip = emptySet(), known = none, local = none, networkBudgetLeft = 0))

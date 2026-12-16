@@ -290,7 +290,15 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
     val bannerSpace by animateFloatAsState(if (pc != null) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f), label = "remoteBanner")
     Box(Modifier.fillMaxSize().background(c.base)) {
         Backdrop(np.artwork ?: pc?.artwork)
-        CompositionLocalProvider(LocalCovered provides { sheet.isOpen && sheet.morph.value >= 0.98f }) { Stage(
+        val fullBlurPx = with(density) { 28.dp.toPx() }
+        val settledBlur = remember(fullBlurPx) { BlurEffect(fullBlurPx, fullBlurPx, TileMode.Decal) }
+        val blurSteps = remember(fullBlurPx) {
+            Array(20) { i ->
+                val r = fullBlurPx * ((i + 1) / 20f)
+                BlurEffect(r, r, TileMode.Decal)
+            }
+        }
+        CompositionLocalProvider(LocalCovered provides { sheet.isOpen && sheet.morph.value >= 0.25f }) { Stage(
             np, connection, drop, lyrics, openSource, openArtist, saved, like, save, burst, { flash = it },
             Modifier.padding(top = REMOTE_BANNER_SPACE * bannerSpace.coerceAtLeast(0f) + with(density) { updateBannerHeight.toDp() }).graphicsLayer {
                 // Lo de detrás se aleja y se desenfoca mientras la hoja crece: hace de cristal sin capturar la pantalla.
@@ -298,7 +306,11 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 alpha = 1f - 0.92f * teaching.value
                 val s = 1f - 0.05f * m
                 scaleX = s; scaleY = s
-                renderEffect = if (m > 0.01f) BlurEffect(28.dp.toPx() * m, 28.dp.toPx() * m, TileMode.Decal) else null
+                renderEffect = when {
+                    m <= 0.01f -> null
+                    m >= 0.98f -> settledBlur
+                    else -> blurSteps[((m * 20f).toInt() - 1).coerceIn(0, blurSteps.lastIndex)]
+                }
             },
         ) }
         RemoteBanner(
@@ -383,7 +395,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 }) else null,
             )
         }
-        SheetHost(sheet, { dropCenter }, dropRadius, warm = SheetKind.Menu) { kind ->
+        SheetHost(sheet, { dropCenter }, dropRadius, warm = WARM_SHEETS) { kind ->
             when (kind) {
                 // Cerrado sigue montado (ver [SheetHost]): sus barras de «sonando» no se mueven donde no se ven.
                 SheetKind.Menu -> CompositionLocalProvider(LocalPlaying provides (np.playing && sheet.kind == SheetKind.Menu)) {
@@ -393,7 +405,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                         scope.launch { delay(350); tutorial.start() }
                     }, vm = menu)
                 }
-                SheetKind.Queue -> QueueSheet(connection, sheet, onClose = sheet::close)
+                SheetKind.Queue -> QueueSheet(connection, sheet, open = sheet.kind == SheetKind.Queue, onClose = sheet::close)
             }
         }
         if (devicesOpen) io.github.iaguito22.oto.remote.DevicesSheet { devicesOpen = false }
@@ -402,6 +414,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
 }
 
 private val REMOTE_BANNER_SPACE = 64.dp
+private val WARM_SHEETS = setOf(SheetKind.Menu, SheetKind.Queue)
 
 /** Lo que suena en el ordenador: entra desde arriba con rebote; tocarla abre todos sus controles. */
 @Composable
@@ -559,6 +572,19 @@ private fun Stage(
                     // La nueva sale de donde se asomaba (a su tamaño) y crece hasta el centro; la que se va se encoge
                     // hacia el otro lado. Con muelles: si se pasa otra vez a mitad, sigue desde donde va.
                     val from = with(density) { (screenW / 2 + side * PEEK_SCALE / 2 + 8.dp - PEEK_REVEAL).roundToPx() }
+                    // Sombra fija detrás de la carátula: evita re-teselar una sombra de elevación de 30 dp a 120 Hz con el latido.
+                    Box(
+                        Modifier
+                            .size(side)
+                            .graphicsLayer {
+                                drop.leanFrame
+                                val s = lerp(1f, 0.93f, paused.value)
+                                scaleX = s; scaleY = s
+                                translationX = -drop.lean * side.toPx() * COVER_LEAN
+                                translationY = COVER_PULL * pullOffset(pull.value, density)
+                            }
+                            .shadow(30.dp, CoverShape, ambientColor = Color.Black, spotColor = Color.Black),
+                    )
                     AnimatedContent(
                         targetState = song,
                         contentKey = { it.id },
@@ -572,7 +598,7 @@ private fun Stage(
                                 SizeTransform(clip = false)
                         },
                         modifier = Modifier.graphicsLayer {
-                            if (beat) drop.frame else drop.leanFrame
+                            if (beat) { drop.pulseFrame; drop.leanFrame } else drop.leanFrame
                             // El mismo latido que la gota, ya suavizado, pero mucho más pequeño.
                             if (beat) (1f + COVER_BEAT * drop.pulse).let { scaleX = it; scaleY = it }
                             translationX = -drop.lean * side.toPx() * COVER_LEAN
@@ -799,7 +825,6 @@ private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSav
         Modifier
             .size(side)
             .graphicsLayer { val s = lerp(1f, 0.93f, paused); scaleX = s; scaleY = s }
-            .shadow(30.dp, CoverShape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(CoverShape)
             .border(1.dp, c.line, CoverShape)
             // Opaco: con un fondo translúcido la sombra se vería a través.

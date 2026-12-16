@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,8 +88,8 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
         player.playDj(m) {
             onFail(
                 when (m) {
-                    DjMode.Adhd -> "No se pudo iniciar DJ ADHD"
-                    DjMode.Club -> "No se pudo iniciar DJ Club"
+                    DjMode.Adhd -> "No se pudo iniciar DJ rápido"
+                    DjMode.Club -> "No se pudo iniciar el DJ"
                     DjMode.Normal -> "No se pudo iniciar el DJ"
                 },
             )
@@ -143,8 +144,8 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
                     DjStatusBadge(
                         active,
                         if (active) (if (playing) "En directo" else "En pausa") else when (mode) {
-                            DjMode.Adhd -> "DJ ADHD"
-                            DjMode.Club -> "DJ Club"
+                            DjMode.Adhd -> "DJ rápido"
+                            DjMode.Club -> "DJ"
                             DjMode.Normal -> "Mezcla para ti"
                         },
                         accent,
@@ -182,7 +183,7 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
             }
         }
 
-        // Modo: tarjetas de estilo del DJ (Normal, DJ ADHD, DJ Club).
+        // Modo: tarjetas de estilo del DJ (DJ y DJ rápido).
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Cómo mezcla", style = OtoType.title, color = Color.White)
@@ -194,38 +195,28 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
                     if (stack) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             DjModeTile(
-                                icon = MobileIcons.graphicEq, title = "Mezcla para ti", badge = "Temas enteros",
-                                body = "Canciones completas, por tandas de artistas que se parecen.",
-                                selected = mode == DjMode.Normal, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
-                            ) { selectMode(DjMode.Normal) }
+                                icon = MobileIcons.graphicEq, title = "DJ", badge = "Temas enteros",
+                                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
+                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
+                            ) { selectMode(DjMode.Club) }
                             DjModeTile(
-                                icon = MobileIcons.timer, title = "DJ ADHD", badge = "~42 s · partes icónicas",
+                                icon = MobileIcons.timer, title = "DJ rápido", badge = "~42 s · partes icónicas",
                                 body = "Salta directo a los estribillos y momentos más cantables, sin rellenos ni cortes.",
                                 selected = mode == DjMode.Adhd, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
                             ) { selectMode(DjMode.Adhd) }
-                            DjModeTile(
-                                icon = MobileIcons.libraryMusic, title = "DJ Club", badge = "Sesión club · temas completos",
-                                body = "Temas completos con mezclas largas al beat, mashups, bucles y filtros.",
-                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
-                            ) { selectMode(DjMode.Club) }
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             DjModeTile(
-                                icon = MobileIcons.graphicEq, title = "Mezcla para ti", badge = "Temas enteros",
-                                body = "Canciones completas, por tandas de artistas que se parecen.",
-                                selected = mode == DjMode.Normal, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
-                            ) { selectMode(DjMode.Normal) }
+                                icon = MobileIcons.graphicEq, title = "DJ", badge = "Temas enteros",
+                                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
+                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
+                            ) { selectMode(DjMode.Club) }
                             DjModeTile(
-                                icon = MobileIcons.timer, title = "DJ ADHD", badge = "~42 s · partes icónicas",
+                                icon = MobileIcons.timer, title = "DJ rápido", badge = "~42 s · partes icónicas",
                                 body = "Salta directo a los estribillos y momentos más cantables, sin rellenos ni cortes.",
                                 selected = mode == DjMode.Adhd, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
                             ) { selectMode(DjMode.Adhd) }
-                            DjModeTile(
-                                icon = MobileIcons.libraryMusic, title = "DJ Club", badge = "Sesión club",
-                                body = "Temas completos con mezclas largas al beat, mashups, bucles y filtros.",
-                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
-                            ) { selectMode(DjMode.Club) }
                         }
                     }
                 }
@@ -241,9 +232,11 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
                 }
                 if (genres.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val pulse = rememberInfiniteTransition(label = "buscandoGeneros")
-                        val a by pulse.animateFloat(.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "puntoGeneros")
-                        Box(Modifier.size(8.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(accent))
+                        val aState: androidx.compose.runtime.State<Float>? = if (LocalWindowDrawing.current) {
+                            val pulse = rememberInfiniteTransition(label = "buscandoGeneros")
+                            pulse.animateFloat(.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "puntoGeneros")
+                        } else null
+                        Box(Modifier.size(8.dp).graphicsLayer { alpha = aState?.value ?: 0.65f }.clip(CircleShape).background(accent))
                         Text("Buscando tus géneros entre lo que más escuchas… La primera vez tarda unos minutos.",
                             style = OtoType.rowSub, color = Color.White.copy(alpha = .55f))
                     }
@@ -302,15 +295,16 @@ private fun DjModeTile(icon: ImageVector, title: String, badge: String, body: St
     }
 }
 
+private val DjGenreTileShape = RoundedCornerShape(14.dp)
+
 @Composable
 private fun DjGenreTile(label: String, count: Int?, selected: Boolean, accent: Color, outlined: Boolean, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(14.dp)
-    val bg by animateColorAsState(if (selected) accent.copy(alpha = .26f) else if (hovered) Color.White.copy(alpha = .10f) else Color.White.copy(alpha = .05f), tween(150), label = "djGenero")
+    val bg = animateColorAsState(if (selected) accent.copy(alpha = .26f) else if (hovered) Color.White.copy(alpha = .10f) else Color.White.copy(alpha = .05f), tween(150), label = "djGenero")
     Column(
-        Modifier.width(150.dp).subtleHoverScale(src).clip(shape).background(bg)
-            .then(if (outlined) Modifier.border(1.dp, if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .08f), shape) else Modifier)
+        Modifier.width(150.dp).subtleHoverScale(src).clip(DjGenreTileShape).drawBehind { drawRect(bg.value) }
+            .then(if (outlined) Modifier.border(1.dp, if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .08f), DjGenreTileShape) else Modifier)
             .pointerHoverIcon(PointerIcon.Hand).clickable(src, null, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -323,7 +317,8 @@ private fun DjGenreTile(label: String, count: Int?, selected: Boolean, accent: C
 
 @Composable
 private fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier: Modifier = Modifier) {
-    val angleState: androidx.compose.runtime.State<Float>? = if (spinning) {
+    val activeSpin = spinning && LocalWindowDrawing.current
+    val angleState: androidx.compose.runtime.State<Float>? = if (activeSpin) {
         val transition = rememberInfiniteTransition(label = "djVinyl")
         transition.animateFloat(
             initialValue = 0f,

@@ -93,6 +93,8 @@ android {
     testOptions.unitTests.isReturnDefaultValues = true
 
     packaging {
+        // Necesario para que el Hexagon DSP (QNN HTP) pueda abrir `libQnnHtpV*Skel.so` desde `nativeLibraryDir`.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/INDEX.LIST", "/META-INF/DEPENDENCIES")
     }
 }

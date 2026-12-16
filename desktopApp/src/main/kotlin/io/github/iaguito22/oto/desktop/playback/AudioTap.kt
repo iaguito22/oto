@@ -9,17 +9,26 @@ package io.github.iaguito22.oto.desktop.playback
  */
 internal object AudioTap {
     @Volatile var active = false
+        set(value) {
+            field = value
+            if (!value) ring = null
+        }
     private const val SIZE = 1 shl 16                 // 1,4 s a 48 kHz
     private const val MASK = SIZE - 1
-    private val ring = FloatArray(SIZE)
+    // Asignación perezosa: 0 KB mientras el fondo vivo esté apagado (antes 256 KB permanentes).
+    @Volatile private var ring: FloatArray? = null
     @Volatile private var written = 0L                // fotogramas escritos desde que se abrió la línea actual (SPSC sin bloqueo)
     @Volatile private var line: Any? = null
     @Volatile private var played: (() -> Long)? = null
 
+    private fun ensureRing(): FloatArray = ring ?: synchronized(this) {
+        ring ?: FloatArray(SIZE).also { ring = it }
+    }
+
     /** El motor abre una línea nueva (canción, salto o cambio de dispositivo): se empieza a contar de cero. */
     @Synchronized fun attach(owner: Any, playedFrames: () -> Long) {
         line = null; played = null
-        ring.fill(0f)
+        ring?.fill(0f)
         written = 0L
         played = playedFrames
         line = owner
@@ -32,13 +41,14 @@ internal object AudioTap {
     /** Un trozo PCM estéreo s16le (4 bytes por fotograma) tal y como va a la línea. Sin bloqueo con la UI. */
     fun write(owner: Any, pcm: ByteArray, len: Int) {
         if (!active || line !== owner) return
+        val buf = ensureRing()
         var i = 0
         var w = written
         val lim = len - 3
         while (i < lim) {
             val l = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 255)).toShort()
             val r = ((pcm[i + 3].toInt() shl 8) or (pcm[i + 2].toInt() and 255)).toShort()
-            ring[(w.toInt()) and MASK] = (l + r) * (1f / 65536f)
+            buf[(w.toInt()) and MASK] = (l + r) * (1f / 65536f)
             w++; i += 4
         }
         written = w
@@ -50,6 +60,7 @@ internal object AudioTap {
      */
     fun read(out: FloatArray, shiftFrames: Long = 0L): Boolean {
         val p = played ?: return false.also { out.fill(0f) }
+        val buf = ring ?: return false.also { out.fill(0f) }
         if (line == null) { out.fill(0f); return false }
         val w = written
         val playedPos = try { p() } catch (_: Throwable) { w }
@@ -61,8 +72,8 @@ internal object AudioTap {
         if (start >= validMin) {
             val startIdx = start.toInt() and MASK
             val first = minOf(n, SIZE - startIdx)
-            ring.copyInto(out, 0, startIdx, startIdx + first)
-            if (first < n) ring.copyInto(out, first, 0, n - first)
+            buf.copyInto(out, 0, startIdx, startIdx + first)
+            if (first < n) buf.copyInto(out, first, 0, n - first)
         } else {
             val zeros = (validMin - start).coerceAtMost(n.toLong()).toInt()
             if (zeros > 0) out.fill(0f, 0, zeros)
@@ -70,8 +81,8 @@ internal object AudioTap {
             if (rem > 0) {
                 val startIdx = validMin.toInt() and MASK
                 val first = minOf(rem, SIZE - startIdx)
-                ring.copyInto(out, zeros, startIdx, startIdx + first)
-                if (first < rem) ring.copyInto(out, zeros + first, 0, rem - first)
+                buf.copyInto(out, zeros, startIdx, startIdx + first)
+                if (first < rem) buf.copyInto(out, zeros + first, 0, rem - first)
             }
         }
         return true

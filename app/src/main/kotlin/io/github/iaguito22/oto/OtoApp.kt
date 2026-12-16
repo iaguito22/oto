@@ -60,8 +60,11 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
             scope.launch(Dispatchers.IO) { mgr.refreshState() }
         }
     }
+    @Volatile private var poTokenGen: io.github.iaguito22.oto.playback.potoken.PoTokenGenerator? = null
+    @Volatile var onTrimMemoryNative: (() -> Unit)? = null
+
     private val poToken by lazy {
-        val gen = io.github.iaguito22.oto.playback.potoken.PoTokenGenerator(this)
+        val gen = io.github.iaguito22.oto.playback.potoken.PoTokenGenerator(this).also { poTokenGen = it }
         InnerTubeXPlayer.PoTokenCallback { videoId, sessionId ->
             gen.getWebClientPoToken(videoId, sessionId)?.let { it.streamingDataPoToken to it.playerRequestPoToken }
         }
@@ -88,8 +91,8 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         TraceHooks.begin = { android.os.Trace.beginSection(it) }
         TraceHooks.end = { android.os.Trace.endSection() }
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
-        // Rejilla de pulsos de la IA para el análisis del DJ (modelo empaquetado; se carga al analizar).
-        io.github.iaguito22.oto.playback.AndroidOnnxBeatModel.install()
+        // Rejilla de pulsos de la IA para el análisis del DJ (modelo extraído a disco; se carga al analizar).
+        io.github.iaguito22.oto.playback.AndroidOnnxBeatModel.install(cacheDir)
         // Red nueva: las carátulas que no llegaron se vuelven a pedir ya (ver [ArtworkRetry]).
         runCatching {
             getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
@@ -119,9 +122,9 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         scope.launch(Dispatchers.IO) { Storage.trimDj(File(cacheDir, "dj")) }
     }
 
-    // Las carátulas, con tope de RAM (12 % del heap) y disco (ver [Storage]).
+    // Las carátulas, con tope de RAM (7 % del largeHeap ≈ 28-36 MB) y disco (ver [Storage]).
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
-        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.12).build() }
+        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.07).build() }
         .diskCache { DiskCache.Builder().directory(File(cacheDir, "coil3_disk_cache").toOkioPath()).maxSizeBytes(Storage.IMAGES_BYTES).build() }
         .build()
 
@@ -129,6 +132,13 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            runCatching { io.github.iaguito22.oto.ui.isla.clearBlurredArtworkCache() }
+            // El bloqueo de Beat This! puede durar todo un análisis. No esperar en el hilo de la interfaz.
+            scope.launch(Dispatchers.IO) {
+                runCatching { io.github.iaguito22.oto.dj.beat.NeuralBeats.unloadNow() }
+            }
+            runCatching { poTokenGen?.closeIdleNow() }
+            runCatching { onTrimMemoryNative?.invoke() }
         }
     }
 }

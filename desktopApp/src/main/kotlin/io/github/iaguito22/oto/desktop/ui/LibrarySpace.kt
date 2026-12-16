@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.rounded.GridView
@@ -637,8 +638,8 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                     e.special=="dj" -> PlaylistCard(
                                         "DJ",
                                         when {
-                                            djActive && djMode == DjMode.Adhd -> "DJ ADHD"
-                                            djActive && djMode == DjMode.Club -> "DJ Club"
+                                            djActive && djMode == DjMode.Adhd -> "DJ rápido"
+                                            djActive && djMode == DjMode.Club -> "Temas enteros"
                                             djActive -> "Pinchando"
                                             else -> "Modos y géneros"
                                         },
@@ -647,7 +648,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         special="dj",
                                         accent=palette.primary,
                                         lifted=dragging,
-                                        onPlay={player.playDj(DjMode.Normal) {scope.launch{snackbar.showSnackbar("No se pudo iniciar el DJ")}}}
+                                        onPlay={player.playDj(DjMode.Club) {scope.launch{snackbar.showSnackbar("No se pudo iniciar el DJ")}}}
                                     ) {djOpen=true}
                                     e.special!=null -> PlaylistContextMenu(listOf(ContextMenuItem(if(LIKED_ID in wanted) "Quitar la descarga" else "Descargar") {scope.launch { prefs.setDownloadList(LIKED_ID,LIKED_ID !in wanted) }})) {
                                         val playback = localPlayback(LIKED_ID)
@@ -903,19 +904,25 @@ private fun KickAction(icon:androidx.compose.ui.graphics.vector.ImageVector,labe
         size=32.dp,modifier=Modifier.graphicsLayer { translationX=kick.value })
 }
 
+private val ArtShape = RoundedCornerShape(13.dp)
+private val CardShape = RoundedCornerShape(15.dp)
+private val LineShape = RoundedCornerShape(12.dp)
+private val ContextMenuShape = RoundedCornerShape(18.dp)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vector.ImageVector,wide:Boolean,selected:Boolean,onClick:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val highlight by animateFloatAsState(if(selected).135f else if(hovered).06f else 0f,tween(180),label="navHighlight")
-    val iconScale by animateFloatAsState(if(selected)1.08f else if(hovered)1.04f else 1f,tween(180),label="navIcon")
+    val highlight = animateFloatAsState(if(selected).135f else if(hovered).06f else 0f,tween(180),label="navHighlight")
+    val iconScale = animateFloatAsState(if(selected)1.08f else if(hovered)1.04f else 1f,tween(180),label="navIcon")
+    val tintColor = if(selected) MaterialTheme.colorScheme.primary else Color.White
     val content: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp))
-            .background((if(selected) MaterialTheme.colorScheme.primary else Color.White).copy(alpha=highlight)).hoverable(interaction)
+        Row(Modifier.fillMaxWidth().height(44.dp).clip(LineShape)
+            .drawBehind { val a = highlight.value; if (a > 0.001f) drawRect(tintColor.copy(alpha = a)) }.hoverable(interaction)
             .clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=if(wide)12.dp else 8.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=if(wide)Arrangement.spacedBy(12.dp)else Arrangement.Center) {
-            Icon(icon,name,Modifier.size(18.dp).graphicsLayer { scaleX=iconScale;scaleY=iconScale },tint=if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(.6f))
+            Icon(icon,name,Modifier.size(18.dp).graphicsLayer { val s = iconScale.value; scaleX=s; scaleY=s },tint=if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(.6f))
             if(wide)Text(name,style=OtoType.rowSub,color=Color.White.copy(alpha=if(selected).98f else .68f))
         }
     }
@@ -929,7 +936,7 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
 @Composable internal fun LibraryArt(url:String?,modifier:Modifier=Modifier,rounded:Boolean=true,alignment:Alignment=Alignment.Center) {
     var pixels by remember { mutableIntStateOf(0) }
     val previous=remember(url) { object { var value:ImageBitmap?=null } }
-    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0)pixels=artworkSize(maxOf(it.width,it.height)) }.then(if(rounded) Modifier.clip(RoundedCornerShape(13.dp)) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
+    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0)pixels=artworkSize(maxOf(it.width,it.height)) }.then(if(rounded) Modifier.clip(ArtShape) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
         if(pixels==0) LibraryArtPlaceholder()
         else key(url,pixels) {
             // La primera composición de una imagen en caché ya contiene la imagen:
@@ -938,10 +945,14 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
             val opacity=remember { Animatable(if(bitmap!=null) 1f else 0f) }
             LaunchedEffect(url,pixels) { ArtworkLoader.load(url,pixels).first?.let { bitmap=it;previous.value=it } }
             LaunchedEffect(bitmap) { if(bitmap!=null && opacity.value<1f)opacity.animateTo(1f,tween(220)) }
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha=1f-opacity.value },contentAlignment=Alignment.Center) { LibraryArtPlaceholder() }
+            val fading by remember { derivedStateOf { opacity.value < 0.999f } }
+            if (fading) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - opacity.value }, contentAlignment = Alignment.Center) { LibraryArtPlaceholder() }
+            }
             // El nodo ya ocupa su sitio aunque la imagen aún esté llegando. Cambiar
             // sus píxeles solo invalida el dibujo, sin volver a medir toda la cuadrícula.
-            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha=opacity.value }) {
+            val canvasMod = if (fading) Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value } else Modifier.fillMaxSize()
+            Canvas(canvasMod) {
                 val image=bitmap ?: return@Canvas
                 if(size.minDimension<=0f)return@Canvas
                 val scale=maxOf(size.width/image.width,size.height/image.height)
@@ -962,15 +973,15 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
     playback:CollectionPlayback=CollectionPlayback.Start,onPlay:(()->Unit)?=null,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val grow by animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="cardHover")
+    val grow = animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="cardHover")
     Column(modifier.cascadeIn().hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        val cardShape=RoundedCornerShape(15.dp)
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             LibraryArt(url,Modifier.fillMaxSize().graphicsLayer {
-                val s=.97f+.03f*grow;scaleX=s;scaleY=s
-                translationY=-4.dp.toPx()*grow
-                shadowElevation=14.dp.toPx()*grow.coerceIn(0f,1f)
-                shape=cardShape;clip=true
+                val g = grow.value
+                val s=.97f+.03f*g;scaleX=s;scaleY=s
+                translationY=-4.dp.toPx()*g
+                shadowElevation=14.dp.toPx()*g.coerceIn(0f,1f)
+                shape=CardShape;clip=true
             })
             if (onPlay != null) CollectionCardPlay(title, playback, hovered, onPlay)
         }
@@ -983,19 +994,19 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
 @Composable private fun PlaylistCard(title:String,sub:String,url:String?,modifier:Modifier=Modifier,special:String?=null,accent:Color=Color.White,onPlay:(()->Unit)?=null,lifted:Boolean=false,playlist:LocalPlaylist?=null,folderLists:List<LocalPlaylist> = emptyList(),playback:CollectionPlayback=CollectionPlayback.Start,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val grow by animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="playlistHover")
-    val elevation by animateFloatAsState(if(lifted)1f else 0f,tween(140),label="dragLift")
-    Column(modifier.cascadeIn().graphicsLayer { alpha=1f-.08f*elevation }.hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,enabled=!lifted,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    val grow = animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="playlistHover")
+    val elevation = animateFloatAsState(if(lifted)1f else 0f,tween(140),label="dragLift")
+    Column(modifier.cascadeIn().graphicsLayer { alpha=1f-.08f*elevation.value }.hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,enabled=!lifted,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f),contentAlignment=Alignment.Center) {
             // Se eleva con sombra y un pequeño rebote; solo capa gráfica, sin volver a medir la cuadrícula.
-            val cardShape=RoundedCornerShape(15.dp)
             Box(Modifier.fillMaxSize().graphicsLayer {
-                val s=.955f+.045f*grow
+                val g = grow.value
+                val s=.955f+.045f*g
                 scaleX=s;scaleY=s
-                translationY=-4.dp.toPx()*grow
-                shadowElevation=14.dp.toPx()*grow.coerceIn(0f,1f)
-                shape=cardShape;clip=true
-            }.then(if(lifted) Modifier.border(2.dp,accent.copy(alpha=.65f),RoundedCornerShape(12.dp)) else Modifier),contentAlignment=Alignment.Center) {
+                translationY=-4.dp.toPx()*g
+                shadowElevation=14.dp.toPx()*g.coerceIn(0f,1f)
+                shape=CardShape;clip=true
+            }.then(if(lifted) Modifier.border(2.dp,accent.copy(alpha=.65f),LineShape) else Modifier),contentAlignment=Alignment.Center) {
                 when(special) {
                     "liked" -> Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(accent,lerp(accent,Color(0xFF121212),.55f)))),contentAlignment=Alignment.Center) {Icon(MobileIcons.favorite,null,Modifier.fillMaxSize(.42f),tint=Color(0xFF121212))}
                     "folder" -> FolderArt(folderLists,Modifier.fillMaxSize())
@@ -1023,11 +1034,13 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
 private fun BoxScope.CollectionCardPlay(title: String, playback: CollectionPlayback, hovered: Boolean, onPlay: () -> Unit) {
     val playing = playback == CollectionPlayback.Pause
     val visible = hovered || playing
-    val visibility by animateFloatAsState(if (visible) 1f else 0f, Motion.hover(), label = "botónColección")
-    if (visible || visibility > 0f) Box(
+    val visibility = animateFloatAsState(if (visible) 1f else 0f, Motion.hover(), label = "botónColección")
+    val shown by remember(visible) { derivedStateOf { visible || visibility.value > 0.001f } }
+    if (shown) Box(
         Modifier.align(Alignment.BottomEnd).padding(10.dp).size(38.dp).graphicsLayer {
-            alpha = visibility
-            scaleX = .8f + .2f * visibility
+            val v = visibility.value
+            alpha = v
+            scaleX = .8f + .2f * v
             scaleY = scaleX
         }.clip(CircleShape).background(Color.White.copy(alpha = .94f)).pointerHoverIcon(PointerIcon.Hand)
             .clickable(remember { MutableInteractionSource() }, null, enabled = visible, onClickLabel = playback.label(title),
@@ -1043,8 +1056,8 @@ private fun BoxScope.CollectionCardPlay(title: String, playback: CollectionPlayb
     val density = androidx.compose.ui.platform.LocalDensity.current
     Box(Modifier.onSizeChanged { height = it.height }.onPointerEvent(PointerEventType.Press) { if(it.buttons.isSecondaryPressed) { at = it.changes.first().position; open=true;it.changes.forEach { change->change.consume() } } }) {
         content()
-        // El menú sale donde se hizo clic derecho (el desplazamiento se cuenta desde la esquina inferior izquierda de la fila).
-        LibraryDropdownMenu(expanded=open,onDismissRequest={open=false},shape=RoundedCornerShape(18.dp),modifier=Modifier.width(220.dp),
+        // Solo componer el menú desplegable cuando se abre: evita cientos de slot tables de Popup en listas largas.
+        if (open) LibraryDropdownMenu(expanded=true,onDismissRequest={open=false},shape=ContextMenuShape,modifier=Modifier.width(220.dp),
             offset=with(density){ DpOffset(at.x.toDp(), (at.y - height).toDp()) }) {
             items.forEach { item -> DropdownMenuItem(text={Text(item.label,style=OtoType.rowSub,color=if(item.label.startsWith("Eliminar")) Danger else Color.White.copy(alpha=.85f))},onClick={open=false;item.onClick()}) }
         }
@@ -1053,8 +1066,8 @@ private fun BoxScope.CollectionCardPlay(title: String, playback: CollectionPlayb
 @Composable private fun LibraryLine(title:String,sub:String,url:String?,click:()->Unit,trailing:@Composable ()->Unit={}) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val glow by animateFloatAsState(if(hovered).055f else 0f,tween(160),label="songHover")
-    Row(Modifier.fillMaxWidth().cascadeIn().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha=glow)).hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+    val glow = animateFloatAsState(if(hovered).055f else 0f,tween(160),label="songHover")
+    Row(Modifier.fillMaxWidth().cascadeIn().clip(LineShape).drawBehind { val a = glow.value; if (a > 0.001f) drawRect(Color.White.copy(alpha = a)) }.hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
         LibraryArt(url,Modifier.size(44.dp));Column(Modifier.weight(1f)){Text(title,style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(sub,style=OtoType.rowSub,maxLines=1,color=Color.White.copy(alpha=.4f))};trailing()
     }
 }

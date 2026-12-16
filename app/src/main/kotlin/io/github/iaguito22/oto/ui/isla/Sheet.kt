@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -147,11 +148,11 @@ fun SheetHost(
     state: SheetState,
     dropCenter: () -> Offset,
     dropRadius: Float,
-    warm: SheetKind? = null,
+    warm: Set<SheetKind> = emptySet(),
     content: @Composable (SheetKind) -> Unit,
 ) {
     val kind = state.kind
-    if (kind == null && warm == null) return
+    if (kind == null && warm.isEmpty()) return
     val c = Oto.colors
     val density = LocalDensity.current
 
@@ -170,16 +171,25 @@ fun SheetHost(
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
         val top = WindowInsets.statusBars.getTop(density)
-        // Solo leer IME cuando la hoja está abierta: evita re-medir MenuSheet en cada fotograma del teclado en SaveTo.
-        val imeBottom = if (kind != null) WindowInsets.ime.getBottom(density) else 0
-        val bottom = maxOf(WindowInsets.navigationBars.getBottom(density), imeBottom)
+        val navBottom = WindowInsets.navigationBars.getBottom(density)
+        // Solo leer IME cuando está abierto el Menú: evita re-medir hojas con el teclado en SaveTo o en la cola.
+        val imeBottom = if (kind == SheetKind.Menu) WindowInsets.ime.getBottom(density) else 0
+        val menuBottom = maxOf(navBottom, imeBottom)
         val margin = with(density) { 10.dp.toPx() }
-        val target = Rect(
+        val menuTarget = Rect(
             left = margin,
-            top = if ((kind ?: warm) == SheetKind.Queue) h * 0.34f else top + with(density) { 6.dp.toPx() },
+            top = top + with(density) { 6.dp.toPx() },
             right = w - margin,
-            bottom = h - bottom - margin,
+            bottom = h - menuBottom - margin,
         )
+        val queueTarget = Rect(
+            left = margin,
+            top = h * 0.34f,
+            right = w - margin,
+            bottom = h - navBottom - margin,
+        )
+        val activeKind = kind ?: warm.first()
+        val target = if (activeKind == SheetKind.Queue) queueTarget else menuTarget
         val radius = with(density) { 30.dp.toPx() }
         val closeAt = with(density) { 110.dp.toPx() }
         val flingAt = with(density) { 1200.dp.toPx() }
@@ -233,35 +243,49 @@ fun SheetHost(
                     this.shape = shape.copyForFrame()
                     clip = true
                 }
-                .drawBehind {
-                    if (state.kind == null) return@drawBehind
+                .drawWithCache {
                     val accent = c.accent
                     val dropBody = lerp(c.base, accent, 0.26f)
                     val bright = lerp(Color.White, accent, 0.82f)
-                    val m = state.morph.value
-                    val r = shape.localRect(m)
                     val surface = lerp(c.base, c.glass.copy(alpha = 1f), 0.22f).copy(alpha = if (c.dark) 0.84f else 0.8f)
-                    val from = if (state.origin == null) dropBody else surface
-                    val glass = lerp(from, surface, (m / 0.4f).coerceIn(0f, 1f))
-                    drawRect(glass)
-                    // El resplandor del acento abajo, como en el tema de Spotify.
-                    drawRect(
-                        Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.1f)), startY = r.bottom - 90.dp.toPx(), endY = r.bottom),
-                        Offset(r.left, r.bottom - 90.dp.toPx()), Size(r.width, 90.dp.toPx()),
-                    )
-                    // Mientras aún es gota, el núcleo de luz se apaga en vez de desaparecer de golpe.
-                    val core = 1f - (m / 0.3f).coerceIn(0f, 1f)
-                    if (core > 0f && state.origin == null) {
-                        val o = dropCenter() - Offset(target.left, target.top)
-                        drawCircle(
-                            Brush.radialGradient(listOf(bright.copy(alpha = core), bright.copy(alpha = 0f)), o, 30.dp.toPx()),
-                            30.dp.toPx(), o,
+                    val glowH = 90.dp.toPx()
+                    val strokeW = Stroke(1.dp.toPx())
+                    val settledGlow = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.1f)), startY = size.height - glowH, endY = size.height)
+                    val settledBorder = Brush.verticalGradient(listOf(c.text.copy(alpha = 0.15f), c.line.copy(alpha = 0.04f)))
+                    val settledCorner = CornerRadius(radius)
+                    val coreR = 30.dp.toPx()
+                    onDrawBehind {
+                        if (state.kind == null) return@onDrawBehind
+                        val m = state.morph.value
+                        if (m >= 0.999f && state.drag == 0f) {
+                            drawRect(surface)
+                            drawRect(settledGlow, Offset(0f, size.height - glowH), Size(size.width, glowH))
+                            drawRoundRect(settledBorder, Offset.Zero, size, settledCorner, style = strokeW)
+                            return@onDrawBehind
+                        }
+                        val r = shape.localRect(m)
+                        val from = if (state.origin == null) dropBody else surface
+                        val glass = lerp(from, surface, (m / 0.4f).coerceIn(0f, 1f))
+                        drawRect(glass)
+                        // El resplandor del acento abajo, como en el tema de Spotify.
+                        drawRect(
+                            Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.1f)), startY = r.bottom - glowH, endY = r.bottom),
+                            Offset(r.left, r.bottom - glowH), Size(r.width, glowH),
+                        )
+                        // Mientras aún es gota, el núcleo de luz se apaga en vez de desaparecer de golpe.
+                        val core = 1f - (m / 0.3f).coerceIn(0f, 1f)
+                        if (core > 0f && state.origin == null) {
+                            val o = dropCenter() - Offset(target.left, target.top)
+                            drawCircle(
+                                Brush.radialGradient(listOf(bright.copy(alpha = core), bright.copy(alpha = 0f)), o, coreR),
+                                coreR, o,
+                            )
+                        }
+                        drawRoundRect(
+                            Brush.verticalGradient(listOf(c.text.copy(alpha = 0.15f * m.coerceIn(0f, 1f)), c.line.copy(alpha = 0.04f))),
+                            r.topLeft, r.size, CornerRadius(shape.cornerFor(m)), style = strokeW,
                         )
                     }
-                    drawRoundRect(
-                        Brush.verticalGradient(listOf(c.text.copy(alpha = 0.15f * m.coerceIn(0f, 1f)), c.line.copy(alpha = 0.04f))),
-                        r.topLeft, r.size, CornerRadius(shape.cornerFor(m)), style = Stroke(1.dp.toPx()),
-                    )
                 }
                 .nestedScroll(nested)
                 .draggable(
@@ -271,15 +295,20 @@ fun SheetHost(
                     onDragStopped = { v -> state.release(v, closeAt, flingAt) },
                 ),
         ) {
-            // La de [warm] siempre; otra, solo mientras está abierta. La que no toca, fuera de la pantalla.
-            val shown = listOfNotNull(warm, kind?.takeIf { it != warm })
+            // Las de [warm] siempre montadas con su propio tamaño fijo: abrir/cerrar la otra hoja no las re-mide.
+            val shown = remember(warm, kind) {
+                buildList {
+                    addAll(warm)
+                    if (kind != null && kind !in warm) add(kind)
+                }
+            }
             for (k in shown) key(k) {
+                val kTarget = if (k == SheetKind.Queue) queueTarget else menuTarget
                 Box(
                     Modifier
-                        .fillMaxSize()
-                        .layout { measurable, constraints ->
-                            val p = measurable.measure(constraints)
-                            layout(p.width, p.height) { p.place(0, if (state.kind == k) 0 else constraints.maxHeight * 3) }
+                        .layout { measurable, _ ->
+                            val p = measurable.measure(Constraints.fixed(kTarget.width.roundToInt(), kTarget.height.roundToInt()))
+                            layout(p.width, p.height) { p.place(0, if (state.kind == k) 0 else h.roundToInt() * 3) }
                         }
                         .graphicsLayer { alpha = if (state.kind == k) ((state.morph.value - 0.55f) / 0.45f).coerceIn(0f, 1f) else 0f },
                 ) {

@@ -50,14 +50,23 @@ class DjTempoIndex(private val file: File?) {
         if (!dirty) return
         synchronized(lock) {
             runCatching {
-                val root = JSONObject()
-                root.put("format", FORMAT)
-                val items = JSONObject()
-                for ((id, p) in map) items.put(id, p.toJson())
-                root.put("items", items)
                 f.parentFile?.mkdirs()
                 val tmp = File(f.parentFile, f.name + ".tmp")
-                tmp.writeText(root.toString())
+                // Escritura en streaming: evita construir hasta 6.000 JSONObject + un String de varios MB en heap.
+                tmp.bufferedWriter(Charsets.UTF_8).use { w ->
+                    w.write("{\"format\":")
+                    w.write(FORMAT.toString())
+                    w.write(",\"items\":{")
+                    var first = true
+                    for ((id, p) in map) {
+                        if (!first) w.append(',')
+                        first = false
+                        w.write(JSONObject.quote(id))
+                        w.append(':')
+                        w.write(p.toJson().toString())
+                    }
+                    w.write("}}")
+                }
                 // Reemplazo de una vez (en Windows, borrar y renombrar dejaba un instante sin archivo).
                 val ok = runCatching {
                     java.nio.file.Files.move(

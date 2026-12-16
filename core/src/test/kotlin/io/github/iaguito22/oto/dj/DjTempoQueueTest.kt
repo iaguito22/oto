@@ -223,6 +223,37 @@ class DjTempoQueueTest {
     }
 
     @Test
+    fun clubKeepsAMeasuredTempoMatchAfterThreeUnsuccessfulTrials() = clubFallback(false)
+
+    @Test
+    fun clubNeverRestoresAVetoedTempoMatch() = clubFallback(true)
+
+    private fun clubFallback(veto: Boolean) = runBlocking {
+        val cache = AudioAnalysisCache(file = null)
+        val dj = Dj(Profile(lists(), emptyList(), emptyList(), emptyList(), now, utc), noCatalog,
+            Memory(null), this, Random(9), mode = DjMode.Club, analysisCache = cache)
+        assertNotNull(dj.start())
+        val (first, second, third) = dj.prepareNextUp(3).map { it.track }
+        cache.put(wholeSong(first.id, 130.0))
+        cache.put(wholeSong(second.id, 130.0))
+        cache.put(wholeSong(third.id, 85.0))
+        val close = dj.retuneUpcomingTempo(3)!!.replacement!!
+        cache.put(wholeSong(close.id, 123.0, camelot = "2B"))
+        val far = dj.retuneUpcomingTempo(3)!!
+        assertEquals(DjTempoMatch.TempoFit.KeyClash, far.verdict.fit)
+        cache.put(wholeSong(far.replacement!!.id, 96.0))
+        val last = dj.retuneUpcomingTempo(3)!!.replacement!!
+        cache.put(wholeSong(last.id, 90.0))
+        if (veto) dj.vetoNextUp(close.id, 3)
+        val expected = if (veto) third.id else close.id
+        val restored = dj.retuneUpcomingTempo(3)!!
+        assertEquals(expected, restored.replacement!!.id)
+        assertEquals(veto, restored.restoredOriginal)
+        assertNull(dj.retuneUpcomingTempo(3))
+        assertEquals(listOf(first.id, second.id, expected), dj.nextUp().map { it.track.id })
+    }
+
+    @Test
     fun afterTheMaximumAttemptsTheOriginalComesBack() = runBlocking {
         val cache = AudioAnalysisCache(file = null)
         val dj = Dj(Profile(lists(), emptyList(), emptyList(), emptyList(), now, utc), noCatalog, Memory(null), this, Random(9), analysisCache = cache)

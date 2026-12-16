@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.remote
 
+import io.github.iaguito22.oto.dj.DjMode
 import android.content.Context
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -61,7 +62,7 @@ class MobileConnection(private val app: OtoApp) {
             val entry = player.sessionQueue.value.getOrNull(index) ?: return
             player.here { player.remove(entry.index) }
         }
-        override fun dj() = player.here { player.playDj {} }
+        override fun dj(mode: DjMode) = player.here { player.playDj(mode) {} }
         override fun addToQueue(song: JSONObject, next: Boolean) {
             val track=Heard(song.getString("id"),song.getString("title"),song.optString("artist"),song.optString("artwork").takeUnless { it.isBlank() || it=="null" },song.optString("artistId").takeUnless { it.isBlank() || it=="null" }).toSong()
             player.here { if(next) player.playNext(track) else player.enqueue(track) }
@@ -162,11 +163,20 @@ class MobileConnection(private val app: OtoApp) {
         androidx.core.content.ContextCompat.startForegroundService(app, android.content.Intent(app, ConnectionService::class.java))
     }
     private var discoveryJob: Job? = null
+    private var wifiCallback: android.net.ConnectivityManager.NetworkCallback? = null
     fun start() {
         val saved = prefs.getString("pair", null) ?: return
         val json = JSONObject(saved)
+        val host = json.getString("host")
+        val port = json.getInt("port")
+        val secret = json.getString("secret")
         enabled = true; player.connect()
-        link.connect(json.getString("host"),json.getInt("port"),json.getString("secret"))
+        if (isOnWifi()) {
+            link.connect(host, port, secret)
+        } else {
+            link.pauseReconnect()
+        }
+        registerWifiWatcher(host, port, secret)
         discoveryJob?.cancel()
         discoveryJob = app.scope.launch(Dispatchers.IO) {
             val discovery = LocalDiscovery(app.scope)
@@ -183,13 +193,44 @@ class MobileConnection(private val app: OtoApp) {
                 }
                 val found = discovery.find(json.getString("identity"))
                 if (found != null) {
-                    link.connect(found.first, found.second, json.getString("secret"))
+                    link.connect(found.first, found.second, secret)
                     backoffMs = 5_000L
                 } else {
                     backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
                 }
             }
         }
+    }
+
+    private fun registerWifiWatcher(host: String, port: Int, secret: String) {
+        val cm = connectivityManager ?: return
+        unregisterWifiWatcher()
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                if (enabled && isOnWifi() && link.remote.value == null) {
+                    link.connect(host, port, secret)
+                }
+            }
+            override fun onLost(network: android.net.Network) {
+                if (enabled && !isOnWifi()) {
+                    link.pauseReconnect()
+                }
+            }
+        }
+        val req = android.net.NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            wifiCallback = cb
+        }
+    }
+
+    private fun unregisterWifiWatcher() {
+        val cb = wifiCallback ?: return
+        wifiCallback = null
+        runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
     }
 
     private fun isOnWifi(): Boolean {
@@ -199,7 +240,7 @@ class MobileConnection(private val app: OtoApp) {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
     fun disconnect() {
-        enabled=false; discoveryJob?.cancel(); prefs.edit().remove("pair").apply(); link.close()
+        enabled=false; unregisterWifiWatcher(); discoveryJob?.cancel(); prefs.edit().remove("pair").apply(); link.close()
         app.stopService(android.content.Intent(app, ConnectionService::class.java))
     }
     suspend fun send(action: String) = link.command(JSONObject().put("action",action))

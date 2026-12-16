@@ -152,13 +152,21 @@ class AndroidAudioSliceDecoder(
             }
 
             var startedCodec: MediaCodec? = null
-            try {
-                startedCodec = MediaCodec.createDecoderByType(mime).apply {
-                    configure(floatFormat, null, null, 0)
-                    start()
+            val tryFloat = mimeSupportsFloat[mime] != false
+            if (tryFloat) {
+                try {
+                    startedCodec = MediaCodec.createDecoderByType(mime).apply {
+                        configure(floatFormat, null, null, 0)
+                        start()
+                    }
+                    mimeSupportsFloat[mime] = true
+                } catch (_: Throwable) {
+                    mimeSupportsFloat[mime] = false
+                    runCatching { startedCodec?.release() }
+                    startedCodec = null
                 }
-            } catch (_: Throwable) {
-                runCatching { startedCodec?.release() }
+            }
+            if (startedCodec == null) {
                 startedCodec = MediaCodec.createDecoderByType(mime).apply {
                     configure(format, null, null, 0)
                     start()
@@ -184,102 +192,117 @@ class AndroidAudioSliceDecoder(
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(buf, 0)
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            val pts = extractor.sampleTime.coerceAtLeast(0L)
-                            val pastEnd = pts > stopUsWithPad + 150_000L
-                            codec.queueInputBuffer(
-                                inIdx,
-                                0,
-                                sampleSize,
-                                pts,
-                                if (pastEnd) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                            )
-                            if (pastEnd) inputDone = true else extractor.advance()
-                        }
+                var progressed = false
+                while (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(0L)
+                    if (inIdx < 0) break
+                    progressed = true
+                    val buf = codec.getInputBuffer(inIdx)!!
+                    val sampleSize = extractor.readSampleData(buf, 0)
+                    if (sampleSize < 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        val pts = extractor.sampleTime.coerceAtLeast(0L)
+                        val pastEnd = pts > stopUsWithPad + 150_000L
+                        codec.queueInputBuffer(
+                            inIdx,
+                            0,
+                            sampleSize,
+                            pts,
+                            if (pastEnd) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                        )
+                        if (pastEnd) inputDone = true else extractor.advance()
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, TIMEOUT_US)
-                when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val outFmt = codec.outputFormat
-                        sampleRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
-                        channels = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
-                        pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                    }
-                    outIdx >= 0 -> {
-                        eosIdleTries = 0
-                        if (info.size > 0) {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                val ch = channels.coerceAtLeast(1)
-                                val bufPtsUs = info.presentationTimeUs
-                                val framesInBuf = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                    (info.size / 4) / ch
-                                } else {
-                                    (info.size / 2) / ch
-                                }
-                                val bufDurUs = ((framesInBuf.toDouble() / sampleRate) * 1_000_000.0).roundToLong()
-
-                                if (bufPtsUs + bufDurUs > reqStartUs && bufPtsUs <= stopUsWithPad) {
-                                    val skipFrames = if (actualOriginUs < 0L && bufPtsUs < reqStartUs) {
-                                        (((reqStartUs - bufPtsUs) / 1_000_000.0) * sampleRate).roundToInt()
-                                            .coerceIn(0, framesInBuf - 1)
-                                    } else 0
-                                    if (actualOriginUs < 0L) {
-                                        actualOriginUs = bufPtsUs + ((skipFrames.toDouble() / sampleRate) * 1_000_000.0).roundToLong()
-                                    }
-                                    val keepFrames = framesInBuf - skipFrames
-                                    val needed = totalStereoFloats + keepFrames * 2
-                                    if (needed > merged.size) {
-                                        merged = merged.copyOf(max(needed, merged.size + merged.size / 2))
-                                    }
-                                    val dstBase = totalStereoFloats
-                                    if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                        val fb = outBuf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
-                                        val count = fb.remaining()
-                                        if (floatScratch.size < count) floatScratch = FloatArray(count)
-                                        fb.get(floatScratch, 0, count)
-                                        for (f in 0 until keepFrames) {
-                                            val base = (skipFrames + f) * ch
-                                            val l = floatScratch[base]
-                                            val r = if (ch > 1) floatScratch[base + 1] else l
-                                            merged[dstBase + f * 2] = l
-                                            merged[dstBase + f * 2 + 1] = r
-                                        }
-                                    } else {
-                                        if (pcmBytes.size < info.size) pcmBytes = ByteArray(info.size)
-                                        outBuf.get(pcmBytes, 0, info.size)
-                                        for (f in 0 until keepFrames) {
-                                            val bBase = (skipFrames + f) * ch * 2
-                                            val l = (((pcmBytes[bBase + 1].toInt() shl 8) or (pcmBytes[bBase].toInt() and 0xFF)).toShort()) / 32768f
-                                            val r = if (ch > 1) {
-                                                (((pcmBytes[bBase + 3].toInt() shl 8) or (pcmBytes[bBase + 2].toInt() and 0xFF)).toShort()) / 32768f
-                                            } else l
-                                            merged[dstBase + f * 2] = l
-                                            merged[dstBase + f * 2 + 1] = r
-                                        }
-                                    }
-                                    totalStereoFloats = needed
-                                }
-                                if (bufPtsUs + bufDurUs >= stopUsWithPad) outputDone = true
-                            }
+                var outTimeout = if (progressed) 0L else TIMEOUT_US
+                while (!outputDone) {
+                    val outIdx = codec.dequeueOutputBuffer(info, outTimeout)
+                    outTimeout = 0L
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
+                            val outFmt = codec.outputFormat
+                            sampleRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
+                            channels = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
+                            pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
-                    }
-                    inputDone && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        if (++eosIdleTries >= MAX_EOS_IDLE_TRIES) outputDone = true
+                        outIdx >= 0 -> {
+                            progressed = true
+                            eosIdleTries = 0
+                            if (info.size > 0) {
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    val ch = channels.coerceAtLeast(1)
+                                    val bufPtsUs = info.presentationTimeUs
+                                    val framesInBuf = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                        (info.size / 4) / ch
+                                    } else {
+                                        (info.size / 2) / ch
+                                    }
+                                    val bufDurUs = ((framesInBuf.toDouble() / sampleRate) * 1_000_000.0).roundToLong()
+
+                                    if (bufPtsUs + bufDurUs > reqStartUs && bufPtsUs <= stopUsWithPad) {
+                                        val skipFrames = if (actualOriginUs < 0L && bufPtsUs < reqStartUs) {
+                                            (((reqStartUs - bufPtsUs) / 1_000_000.0) * sampleRate).roundToInt()
+                                                .coerceIn(0, framesInBuf - 1)
+                                        } else 0
+                                        if (actualOriginUs < 0L) {
+                                            actualOriginUs = bufPtsUs + ((skipFrames.toDouble() / sampleRate) * 1_000_000.0).roundToLong()
+                                        }
+                                        val keepFrames = framesInBuf - skipFrames
+                                        val needed = totalStereoFloats + keepFrames * 2
+                                        if (needed > merged.size) {
+                                            merged = merged.copyOf(max(needed, merged.size + merged.size / 2))
+                                        }
+                                        val dstBase = totalStereoFloats
+                                        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                            val fb = outBuf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+                                            val count = fb.remaining()
+                                            if (ch == 2) {
+                                                fb.position(skipFrames * 2)
+                                                fb.get(merged, dstBase, keepFrames * 2)
+                                            } else {
+                                                if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                                fb.get(floatScratch, 0, count)
+                                                for (f in 0 until keepFrames) {
+                                                    val base = (skipFrames + f) * ch
+                                                    val l = floatScratch[base]
+                                                    val r = if (ch > 1) floatScratch[base + 1] else l
+                                                    merged[dstBase + f * 2] = l
+                                                    merged[dstBase + f * 2 + 1] = r
+                                                }
+                                            }
+                                        } else {
+                                            if (pcmBytes.size < info.size) pcmBytes = ByteArray(info.size)
+                                            outBuf.get(pcmBytes, 0, info.size)
+                                            for (f in 0 until keepFrames) {
+                                                val bBase = (skipFrames + f) * ch * 2
+                                                val l = (((pcmBytes[bBase + 1].toInt() shl 8) or (pcmBytes[bBase].toInt() and 0xFF)).toShort()) / 32768f
+                                                val r = if (ch > 1) {
+                                                    (((pcmBytes[bBase + 3].toInt() shl 8) or (pcmBytes[bBase + 2].toInt() and 0xFF)).toShort()) / 32768f
+                                                } else l
+                                                merged[dstBase + f * 2] = l
+                                                merged[dstBase + f * 2 + 1] = r
+                                            }
+                                        }
+                                        totalStereoFloats = needed
+                                    }
+                                    if (bufPtsUs + bufDurUs >= stopUsWithPad) outputDone = true
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                        }
+                        else -> {
+                            if (inputDone && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                if (++eosIdleTries >= MAX_EOS_IDLE_TRIES) outputDone = true
+                            }
+                            break
+                        }
                     }
                 }
             }
@@ -440,5 +463,6 @@ class AndroidAudioSliceDecoder(
     private companion object {
         const val TIMEOUT_US = 5_000L
         const val MAX_EOS_IDLE_TRIES = 400
+        val mimeSupportsFloat = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     }
 }

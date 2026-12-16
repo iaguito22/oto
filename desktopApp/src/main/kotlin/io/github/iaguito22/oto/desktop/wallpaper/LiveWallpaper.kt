@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -380,17 +384,27 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = p.opacidad; compositingStrategy = if (p.opacidad < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }) {
             // 2 · detrás: sombra, luz del bajo, partículas, láseres, ondas
             Canvas(Modifier.fillMaxSize()) { frame.longValue; drawBack(scene, lyr.box) }
-            // 3 · el brillo: el visualizador difuminado en la gráfica y sumado
-            // solo un cuadrado alrededor del círculo, no la pantalla entera (la gráfica difumina mucho menos)
+            // 3 · el brillo: visualizador difuminado a 0,25× (16× menos píxeles GPU/VRAM, mismo resplandor suave)
             val g0 = geo
             if (glow > 0f && g0 != null && p.visualizador) {
                 val r = (10f + 16f * p.resplandor) * density
-                val bloomEffect = remember(r) { BlurEffect(r, r, TileMode.Decal) }
+                val bloomEffect = remember(r) { BlurEffect(r * 0.25f, r * 0.25f, TileMode.Decal) }
+                val bloomLayer = rememberGraphicsLayer()
                 val half = g0.R * 2.9f + r * 3
                 val box = with(LocalDensity.current) { (half * 2).toDp() }
                 val ox = with(LocalDensity.current) { (g0.cx - half).toDp() }; val oy = with(LocalDensity.current) { (g0.cy - half).toDp() }
-                Canvas(Modifier.offset(ox, oy).size(box).graphicsLayer { renderEffect = bloomEffect; alpha = glow; compositingStrategy = CompositingStrategy.Offscreen }) {
-                    frame.longValue; translate(half - g0.cx, half - g0.cy) { drawViz(scene, true) }
+                Canvas(Modifier.offset(ox, oy).size(box)) {
+                    frame.longValue
+                    val sw = (size.width * 0.25f).roundToInt().coerceAtLeast(1)
+                    val sh = (size.height * 0.25f).roundToInt().coerceAtLeast(1)
+                    bloomLayer.renderEffect = bloomEffect
+                    bloomLayer.alpha = glow
+                    bloomLayer.record(size = androidx.compose.ui.unit.IntSize(sw, sh)) {
+                        scale(0.25f, 0.25f, Offset.Zero) {
+                            translate(half - g0.cx, half - g0.cy) { drawViz(scene, true) }
+                        }
+                    }
+                    scale(4f, 4f, Offset.Zero) { drawLayer(bloomLayer) }
                 }
             }
             // 4 · el visualizador, la carátula y la letra

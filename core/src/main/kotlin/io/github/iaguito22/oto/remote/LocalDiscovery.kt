@@ -8,7 +8,8 @@ class LocalDiscovery(private val scope: CoroutineScope) : AutoCloseable {
     private var socket: DatagramSocket? = null
     private var job: Job? = null
     fun advertise(id: String, port: Int) {
-        val udp = runCatching { DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(PORT)); soTimeout = 1000 } }.getOrNull() ?: return
+        // Sin soTimeout: udp.receive() duerme a 0 % CPU hasta recibir un paquete o cerrarse el socket en close().
+        val udp = runCatching { DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(PORT)) } }.getOrNull() ?: return
         socket = udp
         job = scope.launch(Dispatchers.IO) {
             val expected = "OTO1:$id"

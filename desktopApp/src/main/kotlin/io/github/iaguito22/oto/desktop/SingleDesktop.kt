@@ -534,11 +534,27 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     io.github.iaguito22.oto.desktop.wallpaper.LiveWallpaperWindows(player, isLiked) { on ->   // fondo de escritorio vivo (Ajustes → Extras)
         now.id?.let { id -> uiScope.launch { prefs.setLiked(Heard(id, now.title, now.artist, now.artwork, now.artists.firstOrNull()?.second), on) }; if (on) player.reportDjReaction(id, io.github.iaguito22.oto.dj.DjReaction.Like) }
     }
+    DisposableEffect(player) {
+        RamSaver.onTrimNative = { player.unloadStems() }
+        onDispose { RamSaver.onTrimNative = null }
+    }
     // «Una ventana»: el menú no lleva las entradas de ventanas (Tu música, Letra, Cola); la tarjeta y el clic en el icono abren Oto.
     OtoTray(toggle = { toggleShown() }, player = { show() }, library = null, lyrics = null, queue = null, quit = quit,
         playing = now.playing, hasSong = now.id != null, previous = ::previous, playPause = ::playPause, next = ::next,
         volume = level, setVolume = ::setVolume, title = now.title, artist = now.artist, artwork = now.artwork)
-    Window(onCloseRequest = { if (shouldQuitWhenNoTray(java.awt.SystemTray.isSupported(), supportsDesktopShortcut, shortcutIssue)) quit() else shown = false },
+    // Desmonta la ventana principal tras permanecer en bandeja para liberar el contexto D3D12/Skia (~170-235 MB privados).
+    var windowMounted by remember { mutableStateOf(true) }
+    LaunchedEffect(shown, ramSaver) {
+        if (shown) {
+            windowMounted = true
+        } else {
+            delay(if (ramSaver) 2_500L else 10_000L)
+            windowMounted = false
+            delay(400L)
+            RamSaver.trimHidden(clearArtwork = ramSaver)
+        }
+    }
+    if (windowMounted) Window(onCloseRequest = { if (shouldQuitWhenNoTray(java.awt.SystemTray.isSupported(), supportsDesktopShortcut, shortcutIssue)) quit() else shown = false },
         state = state, visible = shown, title = "Oto", icon = painterResource("oto-icon.png"),
         undecorated = customFrame, onKeyEvent = ::shortcuts) {
         val shortcutCapture = rememberDesktopTypingShortcuts(window, DesktopTypingShortcuts(::playPause, ::typeToSearch))
@@ -788,39 +804,74 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                             val r = with(dockDensity) { (45.dp / 4f).toPx() }
                             BlurEffect(r, r, TileMode.Clamp)
                         }
-                        // Solo se graba la franja detrás del dock a 0,25× (~16 KB en vez de dos FBO 1080p completos).
+                        // Solo se graba la franja detrás del dock a 0,25× (~16 KB) y con cadencia acotada (~4 Hz máx. o al cambiar
+                        // fondo/layout): evita re-dibujar los 3 paneles enteros y aplicar BlurEffect D3D en cada frame de coverBeat/barras/letra.
                         val dockBlurLayer = rememberGraphicsLayer()
+                        val dockBlurCache = remember {
+                            object {
+                                var lastRecordNs = 0L
+                                var lastBackdrop: ImageBitmap? = null
+                                var lastOpacity = -1f
+                                var lastSw = -1
+                                var lastSh = -1
+                                var lastX = Float.NaN
+                                var lastY = Float.NaN
+                                var lastDrawing = false
+                                var lastLyrics = false
+                            }
+                        }
                         Column(Modifier.fillMaxSize().drawWithContent {
                             this@drawWithContent.drawContent()
                             if (!mini) {
                                 val sw = (dockSizePx.width * 0.25f).roundToInt().coerceAtLeast(1)
                                 val sh = (dockSizePx.height * 0.25f).roundToInt().coerceAtLeast(1)
-                                val bgInset = inset.toPx()
-                                val fullW = size.width + bgInset * 2f
-                                val fullH = size.height + bgInset * 2f
                                 val curBackdrop = backdrop
-                                dockBlurLayer.colorFilter = DockBackdropColorFilter
-                                dockBlurLayer.renderEffect = dockBlurEffect
-                                dockBlurLayer.record(size = androidx.compose.ui.unit.IntSize(sw, sh)) {
-                                    scale(0.25f, 0.25f, Offset.Zero) {
-                                        translate(-dockBackdrop.x, -dockBackdrop.y) {
-                                            drawRect(Color(0xFF060607), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
-                                            if (curBackdrop != null && drawing) {
-                                                val scaleCrop = maxOf(fullW / curBackdrop.width, fullH / curBackdrop.height)
-                                                val drawW = (curBackdrop.width * scaleCrop).roundToInt().coerceAtLeast(1)
-                                                val drawH = (curBackdrop.height * scaleCrop).roundToInt().coerceAtLeast(1)
-                                                val ox = (-bgInset + (fullW - drawW) * 0.5f).roundToInt()
-                                                val oy = (-bgInset + (fullH - drawH) * 0.5f).roundToInt()
-                                                drawImage(
-                                                    curBackdrop,
-                                                    dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy),
-                                                    dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
-                                                    alpha = backdropOpacity,
-                                                    colorFilter = BackdropFilter,
-                                                )
-                                                drawRect(Color(0x5A0E0E0E), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
+                                val nowNs = System.nanoTime()
+                                val keyChanged = dockBlurCache.lastBackdrop !== curBackdrop ||
+                                    dockBlurCache.lastOpacity != backdropOpacity ||
+                                    dockBlurCache.lastSw != sw ||
+                                    dockBlurCache.lastSh != sh ||
+                                    dockBlurCache.lastX != dockBackdrop.x ||
+                                    dockBlurCache.lastY != dockBackdrop.y ||
+                                    dockBlurCache.lastDrawing != drawing ||
+                                    dockBlurCache.lastLyrics != lyricsOpen
+                                val minIntervalNs = if (lyricsOpen) 250_000_000L else 2_500_000_000L
+                                if (keyChanged || (nowNs - dockBlurCache.lastRecordNs) >= minIntervalNs) {
+                                    dockBlurCache.lastRecordNs = nowNs
+                                    dockBlurCache.lastBackdrop = curBackdrop
+                                    dockBlurCache.lastOpacity = backdropOpacity
+                                    dockBlurCache.lastSw = sw
+                                    dockBlurCache.lastSh = sh
+                                    dockBlurCache.lastX = dockBackdrop.x
+                                    dockBlurCache.lastY = dockBackdrop.y
+                                    dockBlurCache.lastDrawing = drawing
+                                    dockBlurCache.lastLyrics = lyricsOpen
+                                    val bgInset = inset.toPx()
+                                    val fullW = size.width + bgInset * 2f
+                                    val fullH = size.height + bgInset * 2f
+                                    dockBlurLayer.colorFilter = DockBackdropColorFilter
+                                    dockBlurLayer.renderEffect = dockBlurEffect
+                                    dockBlurLayer.record(size = androidx.compose.ui.unit.IntSize(sw, sh)) {
+                                        scale(0.25f, 0.25f, Offset.Zero) {
+                                            translate(-dockBackdrop.x, -dockBackdrop.y) {
+                                                drawRect(Color(0xFF060607), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
+                                                if (curBackdrop != null && drawing) {
+                                                    val scaleCrop = maxOf(fullW / curBackdrop.width, fullH / curBackdrop.height)
+                                                    val drawW = (curBackdrop.width * scaleCrop).roundToInt().coerceAtLeast(1)
+                                                    val drawH = (curBackdrop.height * scaleCrop).roundToInt().coerceAtLeast(1)
+                                                    val ox = (-bgInset + (fullW - drawW) * 0.5f).roundToInt()
+                                                    val oy = (-bgInset + (fullH - drawH) * 0.5f).roundToInt()
+                                                    drawImage(
+                                                        curBackdrop,
+                                                        dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy),
+                                                        dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
+                                                        alpha = backdropOpacity,
+                                                        colorFilter = BackdropFilter,
+                                                    )
+                                                    drawRect(Color(0x5A0E0E0E), topLeft = Offset(-bgInset, -bgInset), size = androidx.compose.ui.geometry.Size(fullW, fullH))
+                                                }
+                                                this@drawWithContent.drawContent()
                                             }
-                                            this@drawWithContent.drawContent()
                                         }
                                     }
                                 }
@@ -889,6 +940,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 }
                             }
                             // En el mini la vista central sigue compuesta (altura cero y sin foco): al volver está como se dejó.
+                            CompositionLocalProvider(LocalWindowDrawing provides (drawing && !mini)) {
                             Row((if (mini) Modifier.height(0.dp) else Modifier.weight(1f)).fillMaxWidth().clipToBounds()
                                 .focusProperties { onEnter = { if (mini) cancelFocusChange() } }.focusGroup()) {
                                 SingleLibraryRail(animatedLib, accent, activeSection, activeLocal,
@@ -915,7 +967,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (lyricsOpen) 0f else 1f }.focusProperties {
                                         onEnter = { if (lyricsOpen) cancelFocusChange() }
                                     }.focusGroup()) {
-                                        CompositionLocalProvider(LocalFloatingDockInset provides FloatingScrollEnd) {
+                                        CompositionLocalProvider(
+                                            LocalFloatingDockInset provides FloatingScrollEnd,
+                                            LocalWindowDrawing provides (drawing && !mini && !lyricsOpen),
+                                        ) {
                                             LibrarySpace(player, prefs, menu, importer, account, cloud, login, downloads, palette, ::openSave, ::openDevices,
                                                 navigation = navRequest, jump = jump, onAccountFromMobile = { devices.requestAccount(); openDevices() },
                                                 artworkBackground = artworkBackground, onArtworkBackground = {
@@ -1018,6 +1073,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         refined = true, bottomInset = 16.dp + FloatingScrollEnd, onSkipDjTanda = player::skipDjTanda, onArtist = ::openArtist,
                                         listState = listState, panelHeader = nowPlayingHeader)
                                 }
+                            }
                             }
                         }
                             Dock(Modifier.align(Alignment.BottomStart).offset(x = dockX, y = -dockLift).width(dockWidth).height(DockHeight).zIndex(5f),
@@ -1213,11 +1269,20 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
                                     Text(remoteWhere, style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
                                 }
                                 if (mixing) {
-                                    val beat = rememberInfiniteTransition(label = "mezclando")
-                                    val dotState = beat.animateFloat(.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "puntoMezcla")
+                                    val active = LocalWindowDrawing.current
+                                    val dotAlpha = remember { androidx.compose.runtime.mutableFloatStateOf(0.7f) }
+                                    LaunchedEffect(active) {
+                                        if (!active) { dotAlpha.floatValue = 0.7f; return@LaunchedEffect }
+                                        val t0 = System.nanoTime()
+                                        while (true) {
+                                            val t = (System.nanoTime() - t0) / 1_000_000_000.0
+                                            dotAlpha.floatValue = (0.675 - 0.325 * kotlin.math.cos(t * kotlin.math.PI / 0.7)).toFloat()
+                                            delay(50L)
+                                        }
+                                    }
                                     Row(Modifier.clip(CircleShape).background(accent.copy(.18f)).padding(horizontal = 10.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Box(Modifier.size(6.dp).graphicsLayer { alpha = dotState.value }.clip(CircleShape).background(accent))
+                                        Box(Modifier.size(6.dp).graphicsLayer { alpha = dotAlpha.floatValue }.clip(CircleShape).background(accent))
                                         Text(mixStyle?.let { "Mezclando · $it" } ?: "Mezclando", style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
                                     }
                                 }
@@ -1700,9 +1765,15 @@ private fun DockPlay(playing: Boolean, accent: Color, onClick: () -> Unit) {
     val pressed by interaction.collectIsPressedAsState()
     val keyboard = LocalKeyboardNav.current
     val scale by animateFloatAsState(if (pressed) .88f else if (hovered) 1.1f else 1f, spring(.5f, 650f), label = "dockPlay")
-    val glow by animateFloatAsState(if (hovered || focused && keyboard) 1f else 0f, tween(180), label = "brilloPlay")
+    val glowState = animateFloatAsState(if (hovered || focused && keyboard) 1f else 0f, tween(180), label = "brilloPlay")
     Box(Modifier.size(50.dp)
-        .drawBehind { drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = .45f * glow), Color.Transparent)), radius = size.minDimension * .62f) }
+        .drawWithCache {
+            val brush = Brush.radialGradient(listOf(accent.copy(alpha = .45f), Color.Transparent), radius = size.minDimension * .62f)
+            onDrawBehind {
+                val g = glowState.value
+                if (g > 0.001f) drawCircle(brush, radius = size.minDimension * .62f, alpha = g)
+            }
+        }
         .pointerHoverIcon(PointerIcon.Hand)
         .clickable(interaction, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {

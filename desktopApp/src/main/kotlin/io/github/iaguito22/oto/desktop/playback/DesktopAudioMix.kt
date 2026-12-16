@@ -364,27 +364,29 @@ internal class StereoBandFilter(
         }
     }
 
-    private class BlockState(
-        val targetMaster: Float,
-        val targetOverall: Float,
-        val targetLow: Float,
-        val targetMid: Float,
-        val targetHigh: Float,
-        val targetEqWet: Float,
-        val targetHpfWet: Float,
-        val targetHpfHz: Float,
-        val targetEchoWet: Float,
-        val feedback: Float,
-        val targetReverbWet: Float,
-        val maxDelay: Int,
-        val delaySamples: Int,
-        val needEcho: Boolean,
-        val eL: FloatArray?,
-        val eR: FloatArray?,
-        val room: SmallRoom?,
-        val neutral: Boolean,
-        val gainStable: Boolean,
-    )
+    private class BlockState {
+        var targetMaster: Float = 1f
+        var targetOverall: Float = 1f
+        var targetLow: Float = 1f
+        var targetMid: Float = 1f
+        var targetHigh: Float = 1f
+        var targetEqWet: Float = 0f
+        var targetHpfWet: Float = 0f
+        var targetHpfHz: Float = 30f
+        var targetEchoWet: Float = 0f
+        var feedback: Float = 0.45f
+        var targetReverbWet: Float = 0f
+        var maxDelay: Int = 1
+        var delaySamples: Int = 1
+        var needEcho: Boolean = false
+        var eL: FloatArray? = null
+        var eR: FloatArray? = null
+        var room: SmallRoom? = null
+        var neutral: Boolean = true
+        var gainStable: Boolean = true
+    }
+
+    private val blockState = BlockState()
 
     private fun prepareBlock(bands: MixBands, masterGain: Float): BlockState {
         val targetMaster = if (masterGain.isFinite()) masterGain.coerceIn(0f, 2f) else 1f
@@ -444,27 +446,27 @@ internal class StereoBandFilter(
             abs(curHigh - 1f) <= 0.0005f
         val gainStable = abs(targetMaster - curMaster) <= 0.0005f && abs(targetOverall - curOverall) <= 0.0005f
 
-        return BlockState(
-            targetMaster = targetMaster,
-            targetOverall = targetOverall,
-            targetLow = targetLow,
-            targetMid = targetMid,
-            targetHigh = targetHigh,
-            targetEqWet = targetEqWet,
-            targetHpfWet = targetHpfWet,
-            targetHpfHz = targetHpfHz,
-            targetEchoWet = targetEchoWet,
-            feedback = feedback,
-            targetReverbWet = targetReverbWet,
-            maxDelay = maxDelay,
-            delaySamples = delaySamples,
-            needEcho = needEcho,
-            eL = echoL,
-            eR = echoR,
-            room = room,
-            neutral = neutral,
-            gainStable = gainStable,
-        )
+        return blockState.also {
+            it.targetMaster = targetMaster
+            it.targetOverall = targetOverall
+            it.targetLow = targetLow
+            it.targetMid = targetMid
+            it.targetHigh = targetHigh
+            it.targetEqWet = targetEqWet
+            it.targetHpfWet = targetHpfWet
+            it.targetHpfHz = targetHpfHz
+            it.targetEchoWet = targetEchoWet
+            it.feedback = feedback
+            it.targetReverbWet = targetReverbWet
+            it.maxDelay = maxDelay
+            it.delaySamples = delaySamples
+            it.needEcho = needEcho
+            it.eL = echoL
+            it.eR = echoR
+            it.room = room
+            it.neutral = neutral
+            it.gainStable = gainStable
+        }
     }
 
     private fun stepActiveFrame(

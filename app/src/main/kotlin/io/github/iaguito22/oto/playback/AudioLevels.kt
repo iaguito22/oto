@@ -37,11 +37,16 @@ object AudioLevels {
     @Volatile private var lastUiReadNanos = 0L
     @Volatile var wantLiveChunks: Boolean = false
     @Volatile var tapEnabled: Boolean = false
+        set(value) {
+            field = value
+            if (!value) synchronized(tapLock) { tapRing = null; tapTotalSamples = 0L; tapAnchorTrackUs = Long.MIN_VALUE }
+        }
     @Volatile var onChunk: ((sampleRate: Int, bassRms: Float, fullRms: Float) -> Unit)? = null
 
     private const val TAP_CAP = 48_000 // 4 s a 12 kHz para medir desfase PCM exacto sin apenas memoria.
     private val tapLock = Any()
-    private val tapRing = FloatArray(TAP_CAP)
+    // Asignación perezosa: 0 KB cuando no hay puente armado (antes 192 KB permanentes).
+    private var tapRing: FloatArray? = null
     private var tapAnchorTrackUs = Long.MIN_VALUE
     private var tapTotalSamples = 0L
     @Volatile private var tapOffsetUs = 0L
@@ -62,6 +67,7 @@ object AudioLevels {
 
     /** Instantánea del tap PCM a 12 kHz de lo reproducido por `player`, devolviendo `(pcm12k, originTrackMs)`. */
     fun snapshotTap12k(): Pair<FloatArray, Long>? = synchronized(tapLock) {
+        val ring = tapRing ?: return null
         if (tapAnchorTrackUs == Long.MIN_VALUE || tapTotalSamples <= 0L) return null
         val n = minOf(tapTotalSamples, TAP_CAP.toLong()).toInt()
         val dropped = tapTotalSamples - n
@@ -69,9 +75,9 @@ object AudioLevels {
         val out = FloatArray(n)
         val startIdx = ((tapTotalSamples - n) % TAP_CAP).toInt()
         val firstPart = minOf(n, TAP_CAP - startIdx)
-        System.arraycopy(tapRing, startIdx, out, 0, firstPart)
+        System.arraycopy(ring, startIdx, out, 0, firstPart)
         if (firstPart < n) {
-            System.arraycopy(tapRing, 0, out, firstPart, n - firstPart)
+            System.arraycopy(ring, 0, out, firstPart, n - firstPart)
         }
         out to originMs
     }
@@ -213,6 +219,7 @@ object AudioLevels {
                 val tapStep = DjDsp.SYNC_TAP_SAMPLE_RATE.toLong()
                 val rateLong = r.toLong()
                 synchronized(tapLock) {
+                    val ring = tapRing ?: FloatArray(TAP_CAP).also { tapRing = it }
                     if (expectedNextTrackUs == Long.MIN_VALUE || abs(trackPtsUs - expectedNextTrackUs) > 8_000L) {
                         tapAnchorTrackUs = trackPtsUs
                         tapTotalSamples = 0L
@@ -241,7 +248,7 @@ object AudioLevels {
                         tapAcc += tapStep
                         if (tapAcc >= rateLong) {
                             tapAcc -= rateLong
-                            tapRing[tapWriteIdx] = tapBucketSum / tapBucketCount
+                            ring[tapWriteIdx] = tapBucketSum / tapBucketCount
                             if (++tapWriteIdx == TAP_CAP) tapWriteIdx = 0
                             tapTotalSamples++
                             tapBucketSum = 0f

@@ -75,7 +75,7 @@ const val DEFAULT_CROSSFADE = 3
 /** Mezcla inteligente activada por defecto (curva equal-power y transición de EQ cuando hay fundido). */
 const val DEFAULT_SMART_MIX = true
 enum class SmartMixMode(val label: String) {
-    Off("No"), FastDj("Solo DJ ADHD"), Always("Siempre");
+    Off("No"), FastDj("Solo en el DJ"), Always("Siempre");
 
     fun enabled(isFastDj: Boolean) = this == Always || (this == FastDj && isFastDj)
     fun enabled(djMode: DjMode?) = this == Always || (this == FastDj && (djMode == DjMode.Adhd || djMode == DjMode.Club))
@@ -287,7 +287,7 @@ class Prefs(
 
     /** Modo de sesión del DJ: normal o DJ rápido (ADHD) por segmentos cortos. */
     val djMode: Flow<DjMode> = store.data
-        .map { p -> DjMode.entries.firstOrNull { it.name == p[DJ_MODE] } ?: DjMode.Normal }
+        .map { p -> DjMode.fromSessionName(p[DJ_MODE]) ?: DjMode.Club }
         .distinctUntilChanged()
 
     suspend fun setDjMode(mode: DjMode) {

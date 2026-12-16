@@ -35,6 +35,7 @@ class ConnectionService : Service() {
     private var session: MediaSession? = null
     private lateinit var bitmaps: io.github.iaguito22.oto.playback.ArtworkBitmapLoader
     private lateinit var openApp: PendingIntent
+    private lateinit var notificationManager: NotificationManager
     private var art: Pair<String, Bitmap?>? = null
     private var shown: PcNotice? = null
     private var last: JSONObject? = null
@@ -44,7 +45,8 @@ class ConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Conexión con dispositivos", NotificationManager.IMPORTANCE_LOW))
+        notificationManager = getSystemService(NotificationManager::class.java)
+        notificationManager.createNotificationChannel(NotificationChannel(CHANNEL, "Conexión con dispositivos", NotificationManager.IMPORTANCE_LOW))
         startForeground(NOTIFICATION, idle())
         val devices = (application as OtoApp).devices
         bitmaps = io.github.iaguito22.oto.playback.ArtworkBitmapLoader(this)
@@ -72,7 +74,7 @@ class ConnectionService : Service() {
     @SuppressLint("MissingPermission")
     private fun publish(state: JSONObject?) {
         last = state
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = notificationManager
         val session = session
         if (state == null || session == null) {
             if (shown != null) { shown = null; manager.notify(NOTIFICATION, idle()) }

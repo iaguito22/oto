@@ -123,6 +123,45 @@ class MdxNetMathTest {
     }
 
     @Test
+    fun memoryTrimDuringStemSeparationDoesNotCancelTheMix() {
+        val dir = File("build/tmp/stem_trim_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            java.io.RandomAccessFile(File(dir, StemModelManager.MODEL_FILE_NAME), "rw").use {
+                it.setLength(StemModelManager.MIN_VALID_BYTES)
+            }
+            lateinit var sep: MdxNetStemSeparator
+            var cancelled = false
+            var trimmed = false
+            sep = MdxNetStemSeparator(StemModelManager(dir), runnerFactory = {
+                object : OnnxTensorRunner {
+                    override val inputShape = longArrayOf(1, 4, 64, 8)
+                    override fun run(inputNchw: FloatArray, shape: LongArray): FloatArray {
+                        if (!trimmed) {
+                            trimmed = true
+                            sep.unload()
+                        }
+                        check(!cancelled)
+                        return inputNchw.copyOf()
+                    }
+                    override fun cancelActive() { cancelled = true }
+                    override fun close() = Unit
+                }
+            })
+            try {
+                val stems = kotlinx.coroutines.runBlocking {
+                    sep.separate(FloatArray(4096) { 0.1f }, 44_100, timeoutMs = 5_000)
+                }
+                assertTrue(trimmed)
+                assertTrue("La limpieza de memoria interrumpió la separación en curso", !cancelled && stems != null)
+            } finally {
+                sep.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun stemSeparatorUnloadKeepsSeparatorReusableAndCancelsOnTimeout() {
         val dir = File("build/tmp/stem_sep_lifecycle_${System.nanoTime()}").apply { mkdirs() }
         val fakeModel = File(dir, StemModelManager.MODEL_FILE_NAME)

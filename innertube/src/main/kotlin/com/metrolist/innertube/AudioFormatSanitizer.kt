@@ -20,22 +20,41 @@ object AudioFormatSanitizer {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun sanitizePlayerJson(rawJson: String): String = runCatching {
+        if (!rawJson.contains("\"adaptiveFormats\"")) return rawJson
+        val range = findAdaptiveFormatsArrayRange(rawJson)
+        if (range != null) {
+            val adaptive = json.parseToJsonElement(rawJson.substring(range.first, range.second)) as? JsonArray
+                ?: return rawJson
+            val filtered = filterAdaptiveFormats(adaptive) ?: return rawJson
+            val encoded = json.encodeToString(JsonArray.serializer(), filtered)
+            return buildString(rawJson.length - (range.second - range.first) + encoded.length) {
+                append(rawJson, 0, range.first)
+                append(encoded)
+                append(rawJson, range.second, rawJson.length)
+            }
+        }
         val root = json.parseToJsonElement(rawJson) as? JsonObject ?: return rawJson
         val streaming = root["streamingData"] as? JsonObject ?: return rawJson
         val adaptive = streaming["adaptiveFormats"] as? JsonArray ?: return rawJson
+        val filtered = filterAdaptiveFormats(adaptive) ?: return rawJson
+        val updatedStreaming = JsonObject(streaming + ("adaptiveFormats" to filtered))
+        val updatedRoot = JsonObject(root + ("streamingData" to updatedStreaming))
+        json.encodeToString(JsonObject.serializer(), updatedRoot)
+    }.getOrDefault(rawJson)
 
+    private fun filterAdaptiveFormats(adaptive: JsonArray): JsonArray? {
         val objects = adaptive.map { it as? JsonObject }
         val audios = objects.filterNotNull().filter(::isAudio)
-        if (audios.isEmpty()) return rawJson
+        if (audios.isEmpty()) return null
 
         val originalAudios = originalAudioTrack(audios)
         val playableOriginal = originalAudios.filter(::isPlayable)
-        if (playableOriginal.isEmpty()) return rawJson
+        if (playableOriginal.isEmpty()) return null
 
         val dropDrc = playableOriginal.any { !isDrc(it) }
         val cleanPlayableOriginal = if (dropDrc) playableOriginal.filter { !isDrc(it) } else playableOriginal
         val dropMidMp4 = cleanPlayableOriginal.any(::isGoodOpus)
-        if (!dropDrc && !dropMidMp4) return rawJson
+        if (!dropDrc && !dropMidMp4) return null
 
         val filtered = ArrayList<JsonElement>(adaptive.size)
         var removed = false
@@ -47,12 +66,57 @@ object AudioFormatSanitizer {
                 filtered.add(elem)
             }
         }
-        if (!removed || filtered.isEmpty()) return rawJson
+        if (!removed || filtered.isEmpty()) return null
+        return JsonArray(filtered)
+    }
 
-        val updatedStreaming = JsonObject(streaming + ("adaptiveFormats" to JsonArray(filtered)))
-        val updatedRoot = JsonObject(root + ("streamingData" to updatedStreaming))
-        json.encodeToString(JsonObject.serializer(), updatedRoot)
-    }.getOrDefault(rawJson)
+    /**
+     * Localiza el rango `[start, endExclusive)` del array JSON `"adaptiveFormats":[...]` dentro de `"streamingData"`
+     * sin parsear el resto del documento `/player` (~300 KB). Devuelve null si la estructura no es directa.
+     */
+    private fun findAdaptiveFormatsArrayRange(raw: String): Pair<Int, Int>? {
+        val sdIdx = raw.indexOf("\"streamingData\"")
+        if (sdIdx < 0) return null
+        val key = "\"adaptiveFormats\""
+        val keyIdx = raw.indexOf(key, sdIdx)
+        if (keyIdx < 0) return null
+        // Si aparece una segunda ocurrencia inesperada, cae al parseo completo para ser 100 % exacto.
+        if (raw.indexOf(key, keyIdx + key.length) >= 0) return null
+        var i = keyIdx + key.length
+        val len = raw.length
+        while (i < len && raw[i].isWhitespace()) i++
+        if (i >= len || raw[i] != ':') return null
+        i++
+        while (i < len && raw[i].isWhitespace()) i++
+        if (i >= len || raw[i] != '[') return null
+        val start = i
+        var depth = 0
+        var inString = false
+        var escaped = false
+        while (i < len) {
+            val c = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '[' -> depth++
+                    ']' -> {
+                        depth--
+                        if (depth == 0) return start to (i + 1)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
 
     private fun JsonObject.optString(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull

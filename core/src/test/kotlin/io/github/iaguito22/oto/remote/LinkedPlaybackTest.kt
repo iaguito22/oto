@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.remote
 
+import io.github.iaguito22.oto.dj.DjMode
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,6 +9,8 @@ import org.junit.Test
 
 class LinkedPlaybackTest {
     private class Player : LinkPlayer {
+        val sessions = mutableListOf<DjMode>()
+        override fun dj(mode: DjMode) { sessions += mode }
         var ready=false;var playingState=false;var position=0L;var repeat=false
         var added: JSONObject? = null; var nextAdded = false
         override fun snapshot()=JSONObject().put("id","song").put("duration",100000).put("buffering",!ready)
@@ -30,6 +33,15 @@ class LinkedPlaybackTest {
         override fun addToQueue(song:JSONObject,next:Boolean){added=song;nextAdded=next}
         override fun volume(value:Float){}
     }
+    @Test fun djKeepsQuickModeAndAcceptsOlderControllers() = runBlocking {
+        val player = Player()
+        val link = LinkedPlayback(player)
+        for (mode in listOf(null, "Adhd", "Normal", "Club", "unknown")) {
+            link.execute(JSONObject().put("action", "dj").put("mode", mode))
+        }
+        assertEquals(listOf(DjMode.Club, DjMode.Adhd, DjMode.Club, DjMode.Club, DjMode.Club), player.sessions)
+    }
+
     @Test fun queueActionsDoNotChangeSavedLoop() = runBlocking {
         val player = Player()
         val link = LinkedPlayback(player)

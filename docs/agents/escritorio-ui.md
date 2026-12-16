@@ -12,6 +12,7 @@
 - Biblioteca sin tres puntos; miniaturas de lista con las primeras cuatro canciones; la pista inferior lleva al origen. Me gusta sin relleno si no está marcado.
 - Letra con aspecto Android (subidas/bajadas/vibrato); no copiar su sincronización a ciegas. La letra de Awaken se corrigió y Iago confirmó la inglesa.
 - Tooltip del punto de la ventana principal: «Ventana principal del conjunto» + explicación (aparece en la barra de tareas, arrastra a las demás; para cambiar el orden se arrastra la barra de otra ventana hasta ella).
+- Cola del DJ (PC y móvil, 15/12): puestos fijos 01, 02, 03… con clave de LazyColumn por puesto, no por canción. Qué cambió en cada puesto lo dice `DjQueueSlots` (`:core`, con test): al avanzar, portada y texto suben con rebote; al sustituirse, entran de lado con más rebote y un destello. La 01 lleva el estado real de la próxima mezcla; las demás van bajo «Después · pueden cambiar». No inventar causas, progreso ni BPM.
 
 ## Ventanas: comportamiento y robustez
 

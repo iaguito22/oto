@@ -30,6 +30,7 @@ class DesktopOnnxStemSeparator(
         modelManager = modelManager,
         runnerFactory = ::DesktopOnnxRunner,
         idleCloseMs = DESKTOP_IDLE_CLOSE_MS,
+        maxCacheEntries = 1,
     )
 
     override val isAvailable: Boolean get() = delegate.isAvailable
@@ -60,7 +61,13 @@ class DesktopOnnxStemSeparator(
             val opts = OrtSession.SessionOptions().apply {
                 setInterOpNumThreads(1)
                 setIntraOpNumThreads(intra)
+                setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                runCatching {
+                    addConfigEntry("session.intra_op.allow_spinning", "0")
+                    addConfigEntry("session.inter_op.allow_spinning", "0")
+                    addConfigEntry("session.set_denormal_as_zero", "1")
+                }
             }
             session = env.createSession(modelFile.absolutePath, opts)
             opts.close()
@@ -81,18 +88,37 @@ class DesktopOnnxStemSeparator(
             return created
         }
 
-        override fun run(inputNchw: FloatArray, shape: LongArray): FloatArray {
+        override fun run(inputNchw: FloatArray, shape: LongArray): FloatArray =
+            runInternal(inputNchw, shape, outputNchw = null, shrinkArena = false)
+
+        override fun runInto(
+            inputNchw: FloatArray,
+            shape: LongArray,
+            outputNchw: FloatArray,
+            shrinkArena: Boolean,
+        ): FloatArray = runInternal(inputNchw, shape, outputNchw, shrinkArena)
+
+        private fun runInternal(
+            inputNchw: FloatArray,
+            shape: LongArray,
+            outputNchw: FloatArray?,
+            shrinkArena: Boolean,
+        ): FloatArray {
             val bufIn = reusableDirectBuffer(inputNchw.size)
             bufIn.put(inputNchw)
             bufIn.flip()
             val runOpts = OrtSession.RunOptions()
+            if (shrinkArena) {
+                runCatching { runOpts.addRunConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0") }
+            }
             activeRunOpts.set(runOpts)
             try {
                 OnnxTensor.createTensor(env, bufIn, shape).use { tensor ->
                     session.run(mapOf(inputName to tensor), runOpts).use { results ->
                         val outTensor = results[0] as OnnxTensor
                         val buf = outTensor.floatBuffer
-                        val out = FloatArray(buf.remaining())
+                        val rem = buf.remaining()
+                        val out = if (outputNchw != null && outputNchw.size == rem) outputNchw else FloatArray(rem)
                         buf.get(out)
                         return out
                     }
@@ -100,6 +126,7 @@ class DesktopOnnxStemSeparator(
             } finally {
                 activeRunOpts.compareAndSet(runOpts, null)
                 runCatching { runOpts.close() }
+                if (shrinkArena) directInputBuf = null
             }
         }
 
@@ -115,6 +142,6 @@ class DesktopOnnxStemSeparator(
     }
 
     private companion object {
-        private const val DESKTOP_IDLE_CLOSE_MS = 2 * 60_000L
+        private const val DESKTOP_IDLE_CLOSE_MS = 35_000L
     }
 }

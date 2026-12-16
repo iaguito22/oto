@@ -206,26 +206,33 @@ class Profile(
 
     /** Vibe estimado de una pista combinando su historial en listas, su título, sus artistas/vías y su análisis de audio si existe. */
     fun vibeOf(track: Track, vias: Set<String> = emptySet(), audio: AudioMetrics? = analysisCache?.get(track.id)): VibeScore {
-        val base = songVibes[track.key] ?: run {
-            var v = VibeAnalyzer.fromText("${track.title} ${track.artists.joinToString(" ")}", track.seconds)
-            val own = find(track.artistId, track.artist)
-            if (own != null) {
-                v = v.blend(own.vibe, 0.55)
-            } else if (vias.isNotEmpty()) {
-                val viaVibes = vias.mapNotNull { artists[it]?.vibe }
-                if (viaVibes.isNotEmpty()) {
-                    val avg = VibeScore(
-                        energy = viaVibes.map { it.energy }.average(),
-                        chill = viaVibes.map { it.chill }.average(),
-                        focus = viaVibes.map { it.focus }.average(),
-                        tags = viaVibes.flatMapTo(HashSet()) { it.tags },
-                    )
-                    v = v.blend(avg, 0.45)
-                }
-            }
-            v
-        }
+        val base = baseVibeOf(track, vias)
         return if (audio != null) base.blend(audio.toVibeScore(base.tags), 0.62) else base
+    }
+
+    fun vibeOf(track: Track, vias: Set<String>, summary: DjSelectionSummary?): VibeScore {
+        val base = baseVibeOf(track, vias)
+        return if (summary != null) base.blend(summary.toVibeScore(base.tags), 0.62) else base
+    }
+
+    private fun baseVibeOf(track: Track, vias: Set<String>): VibeScore = songVibes[track.key] ?: run {
+        var v = VibeAnalyzer.fromText("${track.title} ${track.artists.joinToString(" ")}", track.seconds)
+        val own = find(track.artistId, track.artist)
+        if (own != null) {
+            v = v.blend(own.vibe, 0.55)
+        } else if (vias.isNotEmpty()) {
+            val viaVibes = vias.mapNotNull { artists[it]?.vibe }
+            if (viaVibes.isNotEmpty()) {
+                val avg = VibeScore(
+                    energy = viaVibes.map { it.energy }.average(),
+                    chill = viaVibes.map { it.chill }.average(),
+                    focus = viaVibes.map { it.focus }.average(),
+                    tags = viaVibes.flatMapTo(HashSet()) { it.tags },
+                )
+                v = v.blend(avg, 0.45)
+            }
+        }
+        v
     }
 
     /** Preferencia horaria de un artista según tus escuchas previas: > 0 favorece noche, < 0 favorece día. */

@@ -38,19 +38,31 @@ class MdxNetStemSeparator(
     private val modelManager: StemModelManager,
     private val runnerFactory: (File) -> OnnxTensorRunner,
     private val idleCloseMs: Long = DEFAULT_IDLE_CLOSE_MS,
+    private val maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
+    private val threadSetup: (() -> Unit)? = null,
 ) : StemSeparator {
     private val mutex = Mutex()
-    private val cache = object : LinkedHashMap<String, SeparatedStems>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SeparatedStems>?): Boolean = size > MAX_CACHE_ENTRIES
+    private val cache = object : LinkedHashMap<String, SeparatedStems>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SeparatedStems>?): Boolean = size > maxCacheEntries
     }
     private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inferenceExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "oto-onnx-stems").apply {
-            isDaemon = true
-            priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+    private val inferenceExecutorLazy = lazy {
+        Executors.newSingleThreadExecutor { r ->
+            val setup = threadSetup
+            val wrapped = if (setup != null) Runnable {
+                runCatching { setup() }
+                r.run()
+            } else r
+            Thread(wrapped, "oto-onnx-stems").apply {
+                isDaemon = true
+                if (setup == null) {
+                    priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+                }
+            }
         }
     }
-    private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
+    private val inferenceDispatcherLazy = lazy { inferenceExecutorLazy.value.asCoroutineDispatcher() }
+    private val inferenceDispatcher get() = inferenceDispatcherLazy.value
 
     @Volatile private var runner: OnnxTensorRunner? = null
     @Volatile private var runnerModelPath: String? = null
@@ -59,7 +71,7 @@ class MdxNetStemSeparator(
     private var idleJob: Job? = null
 
     init {
-        modelManager.setOnDeleteListener { unload() }
+        modelManager.setOnDeleteListener { unload(deletingModel = true) }
     }
 
     override val isAvailable: Boolean get() = !closed && modelManager.isInstalled
@@ -102,24 +114,28 @@ class MdxNetStemSeparator(
                                 }
                             }
                             val activeRunner = ensureRunner(modelFile)
-                            touchIdleClose()
+                            idleJob?.cancel()
                             val shape = activeRunner.inputShape
                             val dimF = shape.getOrNull(2)?.toInt()?.takeIf { it > 0 } ?: DEFAULT_DIM_F
                             val dimT = shape.getOrNull(3)?.toInt()?.takeIf { it > 0 } ?: DEFAULT_DIM_T
                             val nFft = dimF * 2
                             val scratch = reusableScratch?.takeIf {
                                 it.nFft == nFft && it.hop == DEFAULT_HOP && it.dimF == dimF && it.dimT == dimT
-                            } ?: ChunkScratch(nFft, DEFAULT_HOP, dimF, dimT, cachedFftAndWindow(nFft).second).also {
-                                reusableScratch = it
-                            }
+                            } ?: ChunkScratch(nFft, DEFAULT_HOP, dimF, dimT, cachedWindow(nFft))
                             val startedNs = System.nanoTime()
-                            val result = separateWithRunner(
-                                stereoPcm = stereoPcm,
-                                sampleRate = sampleRate,
-                                runner = activeRunner,
-                                isCancelled = { cancelled.get() || closed || activeJob?.isCancelled == true },
-                                scratch = scratch,
-                            ) ?: return@withLock null
+                            val result = try {
+                                separateWithRunner(
+                                    stereoPcm = stereoPcm,
+                                    sampleRate = sampleRate,
+                                    runner = activeRunner,
+                                    isCancelled = { cancelled.get() || closed || activeJob?.isCancelled == true },
+                                    scratch = scratch,
+                                )
+                            } finally {
+                                // Soltar ~22 MB de scratch inmediatamente tras separar (recrearlo cuesta <1 ms).
+                                reusableScratch = null
+                                touchIdleClose()
+                            } ?: return@withLock null
                             recordTiming(stereoPcm.size / 2, sampleRate, (System.nanoTime() - startedNs) / 1_000_000L)
                             if (!cacheKey.isNullOrBlank()) {
                                 synchronized(cache) { cache[cacheKey] = result }
@@ -153,19 +169,22 @@ class MdxNetStemSeparator(
      * Descarga de RAM la sesión nativa ONNX y la caché de stems respetando [mutex] (sin UAF JNI),
      * manteniendo vivo [idleScope] para futuras descargas del modelo en la misma sesión.
      */
-    override fun unload() {
-        idleJob?.cancel()
-        idleJob = null
-        synchronized(cache) { cache.clear() }
-        runCatching { runner?.cancelActive() }
+    override fun unload() = unload(deletingModel = false)
+
+    private fun unload(deletingModel: Boolean) {
         if (closed) return
+        // Ocultar Oto también pide liberar memoria. El DJ sigue sonando en segundo plano.
+        if (deletingModel) {
+            runCatching { runner?.cancelActive() }
+        } else if (mutex.isLocked) return
         idleScope.launch {
-            mutex.withLock {
-                runCatching { runner?.close() }
-                runner = null
-                runnerModelPath = null
-                reusableScratch = null
-                synchronized(cache) { cache.clear() }
+            if (deletingModel) mutex.lock() else if (!mutex.tryLock()) return@launch
+            try {
+                idleJob?.cancel()
+                idleJob = null
+                releaseRunner()
+            } finally {
+                mutex.unlock()
             }
         }
     }
@@ -196,8 +215,8 @@ class MdxNetStemSeparator(
             }
         }
         synchronized(cache) { cache.clear() }
-        runCatching { inferenceDispatcher.close() }
-        runCatching { inferenceExecutor.shutdownNow() }
+        if (inferenceDispatcherLazy.isInitialized()) runCatching { inferenceDispatcherLazy.value.close() }
+        if (inferenceExecutorLazy.isInitialized()) runCatching { inferenceExecutorLazy.value.shutdownNow() }
     }
 
     /** Media móvil del coste por trozo; ventanas de menos de un trozo no cuentan (el relleno las encarece). */
@@ -225,14 +244,17 @@ class MdxNetStemSeparator(
         idleJob?.cancel()
         idleJob = idleScope.launch {
             delay(idleCloseMs)
-            mutex.withLock {
-                runCatching { runner?.close() }
-                runner = null
-                runnerModelPath = null
-                reusableScratch = null
-                synchronized(cache) { cache.clear() }
-            }
+            mutex.withLock { releaseRunner() }
         }
+    }
+
+    /** Solo bajo mutex. */
+    private fun releaseRunner() {
+        runCatching { runner?.close() }
+        runner = null
+        runnerModelPath = null
+        reusableScratch = null
+        synchronized(cache) { cache.clear() }
     }
 
     companion object {
@@ -244,15 +266,13 @@ class MdxNetStemSeparator(
         const val COMPENSATE = 1.035f
         private const val CHUNK_OVERLAP_FRAMES = 32 * DEFAULT_HOP
         private const val CHUNK_EDGE_TRIM = 8 * DEFAULT_HOP
-        private const val MAX_CACHE_ENTRIES = 3
-        private const val DEFAULT_IDLE_CLOSE_MS = 2 * 60_000L
+        private const val DEFAULT_MAX_CACHE_ENTRIES = 1
+        private const val DEFAULT_IDLE_CLOSE_MS = 35_000L
 
-        private val fftPlanCache = ConcurrentHashMap<Int, Pair<DjDsp.MixedRadixFft, DoubleArray>>()
+        private val windowCache = ConcurrentHashMap<Int, DoubleArray>()
 
-        private fun cachedFftAndWindow(nFft: Int): Pair<DjDsp.MixedRadixFft, DoubleArray> =
-            fftPlanCache.computeIfAbsent(nFft) { size ->
-                DjDsp.MixedRadixFft(size) to hannWindow(size)
-            }
+        private fun cachedWindow(nFft: Int): DoubleArray =
+            windowCache.computeIfAbsent(nFft) { size -> hannWindow(size) }
 
         internal class ChunkScratch(
             val nFft: Int,
@@ -263,12 +283,12 @@ class MdxNetStemSeparator(
         ) {
             val paddedLen: Int = (dimT - 1) * hop + nFft
             val chunkFrames: Int = (dimT - 1) * hop
-            val padL = DoubleArray(paddedLen)
-            val padR = DoubleArray(paddedLen)
-            val accL = DoubleArray(paddedLen)
-            val accR = DoubleArray(paddedLen)
+            // `padL/padR` (STFT) y `accL/accR` (ISTFT) no solapan en vida: comparten los mismos 2 arrays (−4,3 MB).
+            val bufL = DoubleArray(paddedLen)
+            val bufR = DoubleArray(paddedLen)
+            val fft = DjDsp.MixedRadixFft(nFft)
             val winNorm = DoubleArray(paddedLen).also { wn ->
-                val w = window ?: hannWindow(nFft)
+                val w = window ?: cachedWindow(nFft)
                 for (t in 0 until dimT) {
                     val base = t * hop
                     for (n in 0 until nFft) {
@@ -325,104 +345,95 @@ class MdxNetStemSeparator(
             if (isCancelled()) return null
 
             val frames44k = mix44k.size / 2
-            val left44k = FloatArray(frames44k) { i -> mix44k[i * 2] }
-            val right44k = FloatArray(frames44k) { i -> mix44k[i * 2 + 1] }
-
             val chunkFrames = (dimT - 1) * hop
-            val (fft, window) = cachedFftAndWindow(nFft)
+            val window = cachedWindow(nFft)
             val work = scratch ?: ChunkScratch(nFft, hop, dimF, dimT, window)
+            val fft = work.fft
             val tensorShape = longArrayOf(1L, 4L, dimF.toLong(), dimT.toLong())
 
-            val instL = FloatArray(frames44k)
-            val instR = FloatArray(frames44k)
+            // Acumula directamente en estéreo intercalado (elimina left44k, right44k, instL, instR, accW y chunkInL/R).
+            val inst44kStereo = FloatArray(frames44k * 2)
 
             if (frames44k <= chunkFrames) {
                 val paddedL = work.outL
                 val paddedR = work.outR
-                left44k.copyInto(paddedL, 0, 0, frames44k)
-                right44k.copyInto(paddedR, 0, 0, frames44k)
+                for (i in 0 until frames44k) {
+                    paddedL[i] = mix44k[i * 2]
+                    paddedR[i] = mix44k[i * 2 + 1]
+                }
                 if (frames44k < chunkFrames) {
                     paddedL.fill(0f, frames44k, chunkFrames)
                     paddedR.fill(0f, frames44k, chunkFrames)
                 }
                 val spec = stftStereoChunk(paddedL, paddedR, nFft, hop, dimF, dimT, fft, window, work)
                 if (isCancelled()) return null
-                val outSpec = runner.run(spec, tensorShape)
+                val outSpec = runner.runInto(spec, tensorShape, work.spec, shrinkArena = true)
                 if (isCancelled()) return null
                 istftStereoChunkInto(outSpec, dimF, dimT, nFft, hop, fft, window, frames44k, work, work.outL, work.outR)
                 for (i in 0 until frames44k) {
-                    instL[i] = work.outL[i] * compensate
-                    instR[i] = work.outR[i] * compensate
+                    inst44kStereo[i * 2] = work.outL[i] * compensate
+                    inst44kStereo[i * 2 + 1] = work.outR[i] * compensate
                 }
             } else {
                 val overlap = CHUNK_OVERLAP_FRAMES.coerceAtMost(chunkFrames / 3)
                 val trim = CHUNK_EDGE_TRIM.coerceAtMost(overlap / 3)
                 val step = (chunkFrames - overlap).coerceAtLeast(hop * 16)
-                val accW = FloatArray(frames44k)
-                // Reutiliza los dos arrays de entrada entre todos los chunks en lugar de reasignarlos cada iteración.
-                val chunkInL = FloatArray(chunkFrames)
-                val chunkInR = FloatArray(chunkFrames)
+                val blendLen = (overlap - 2 * trim).coerceAtLeast(hop)
+                val blendTable = FloatArray(blendLen) { k ->
+                    (0.5 * (1.0 - cos(PI * k.toDouble() / blendLen))).toFloat()
+                }
+                val paddedL = work.outL
+                val paddedR = work.outR
 
                 var start = 0
                 var firstChunk = true
                 while (start < frames44k) {
                     if (isCancelled()) return null
                     val available = min(chunkFrames, frames44k - start)
-                    left44k.copyInto(chunkInL, 0, start, start + available)
-                    right44k.copyInto(chunkInR, 0, start, start + available)
+                    val base2 = start * 2
+                    for (i in 0 until available) {
+                        paddedL[i] = mix44k[base2 + i * 2]
+                        paddedR[i] = mix44k[base2 + i * 2 + 1]
+                    }
                     if (available < chunkFrames) {
-                        chunkInL.fill(0f, available, chunkFrames)
-                        chunkInR.fill(0f, available, chunkFrames)
+                        paddedL.fill(0f, available, chunkFrames)
+                        paddedR.fill(0f, available, chunkFrames)
                     }
 
-                    val spec = stftStereoChunk(chunkInL, chunkInR, nFft, hop, dimF, dimT, fft, window, work)
+                    val lastChunk = start + chunkFrames >= frames44k
+                    val spec = stftStereoChunk(paddedL, paddedR, nFft, hop, dimF, dimT, fft, window, work)
                     if (isCancelled()) return null
-                    val outSpec = runner.run(spec, tensorShape)
+                    val outSpec = runner.runInto(spec, tensorShape, work.spec, shrinkArena = lastChunk)
                     if (isCancelled()) return null
                     istftStereoChunkInto(outSpec, dimF, dimT, nFft, hop, fft, window, available, work, work.outL, work.outR)
                     val outL = work.outL
                     val outR = work.outR
 
-                    val lastChunk = start + chunkFrames >= frames44k
-                    val blendLen = (overlap - 2 * trim).coerceAtLeast(hop)
-                    for (local in 0 until available) {
-                        val global = start + local
-                        if (!firstChunk && local < trim) continue
-                        if (!lastChunk && local >= chunkFrames - trim) continue
-                        var w = 1.0f
-                        if (!firstChunk && local < trim + blendLen) {
-                            val u = (local - trim).toDouble() / blendLen
-                            w = (0.5 * (1.0 - cos(PI * u))).toFloat()
-                        } else if (!lastChunk && local >= chunkFrames - trim - blendLen) {
-                            val u = (chunkFrames - trim - local).toDouble() / blendLen
-                            w = (0.5 * (1.0 - cos(PI * u))).toFloat()
+                    val localStart = if (firstChunk) 0 else trim
+                    val localEnd = if (lastChunk) available else min(available, chunkFrames - trim)
+                    val fadeInEnd = trim + blendLen
+                    val fadeOutStart = chunkFrames - trim - blendLen
+                    for (local in localStart until localEnd) {
+                        val w = if (!firstChunk && local < fadeInEnd) {
+                            blendTable[local - trim]
+                        } else if (!lastChunk && local >= fadeOutStart) {
+                            val rem = chunkFrames - trim - local
+                            if (rem in 0 until blendLen) blendTable[rem] else 1f
+                        } else {
+                            1f
                         }
-                        instL[global] += outL[local] * compensate * w
-                        instR[global] += outR[local] * compensate * w
-                        accW[global] += w
+                        val gain = compensate * w
+                        val gIdx = (start + local) * 2
+                        inst44kStereo[gIdx] += outL[local] * gain
+                        inst44kStereo[gIdx + 1] += outR[local] * gain
                     }
                     if (lastChunk) break
                     firstChunk = false
                     start += step
                 }
-                for (i in 0 until frames44k) {
-                    val w = accW[i]
-                    if (w > 1e-6f) {
-                        instL[i] /= w
-                        instR[i] /= w
-                    } else {
-                        instL[i] = left44k[i]
-                        instR[i] = right44k[i]
-                    }
-                }
             }
 
             if (isCancelled()) return null
-            val inst44kStereo = FloatArray(frames44k * 2)
-            for (i in 0 until frames44k) {
-                inst44kStereo[i * 2] = instL[i]
-                inst44kStereo[i * 2 + 1] = instR[i]
-            }
 
             val instRaw = if (sampleRate == MODEL_SAMPLE_RATE) inst44kStereo
             else DjDsp.resampleStereo(inst44kStereo, MODEL_SAMPLE_RATE, sampleRate)
@@ -477,8 +488,8 @@ class MdxNetStemSeparator(
                 out.fill(0f)
                 return out
             }
-            val padL = scratch?.padL ?: DoubleArray(paddedLen)
-            val padR = scratch?.padR ?: DoubleArray(paddedLen)
+            val padL = scratch?.bufL ?: DoubleArray(paddedLen)
+            val padR = scratch?.bufR ?: DoubleArray(paddedLen)
             for (i in 0 until paddedLen) {
                 val src = i - pad
                 padL[i] = if (src in left.indices) left[src].toDouble() else reflectSample(left, src)
@@ -578,8 +589,8 @@ class MdxNetStemSeparator(
             val pad = nFft / 2
             val plane = dimF * dimT
             val paddedLen = (dimT - 1) * hop + nFft
-            val accL = (scratch?.accL ?: DoubleArray(paddedLen)).also { if (scratch != null) it.fill(0.0) }
-            val accR = (scratch?.accR ?: DoubleArray(paddedLen)).also { if (scratch != null) it.fill(0.0) }
+            val accL = (scratch?.bufL ?: DoubleArray(paddedLen)).also { if (scratch != null) it.fill(0.0) }
+            val accR = (scratch?.bufR ?: DoubleArray(paddedLen)).also { if (scratch != null) it.fill(0.0) }
             val winNorm = scratch?.winNorm ?: DoubleArray(paddedLen).also { wn ->
                 for (t in 0 until dimT) {
                     val base = t * hop

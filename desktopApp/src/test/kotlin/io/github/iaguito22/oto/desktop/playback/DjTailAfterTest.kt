@@ -73,6 +73,20 @@ class DjTailAfterTest {
         },
     )
 
+    /**
+     * DJ Club con el selector: solo la que suena, la siguiente (su puente) y lo que se prepara. La de después sí se puede
+     * cambiar (es uno de sus dos huecos): si «Siguiente» avanza mientras se revisa, la época cambia y se deshace todo.
+     */
+    @Test
+    fun theClubSelectorProtectsWhatPlaysTheNextAndItsBridge() {
+        assertEquals(setOf("A", "B"), djClubProtected(listOf("A", "B", "C", "D"), currentIndex = 0, preparedId = null, preparingId = "B"))
+        assertEquals(
+            setOf("A", "manual", "X"),
+            djClubProtected(listOf("A", "manual", "B", "C"), currentIndex = 0, preparedId = "X", preparingId = null),
+        )
+        assertEquals(setOf("C", "D"), djClubProtected(listOf("A", "B", "C", "D"), currentIndex = 2, preparedId = null, preparingId = null))
+    }
+
     @Test
     fun twoAdvancesBeforePublishingUndoTheReview() {
         val gate = IndexGate()

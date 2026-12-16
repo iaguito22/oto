@@ -151,7 +151,7 @@ class AdhdV3PlannerTest {
         assertEquals(0L, seg!!.startMs)
         assertEquals(62_000L, seg.endMs)
         assertEquals(62_000L, seg.clipDurationMs)
-        assertEquals("DJ ADHD", DjMode.Adhd.label)
+        assertEquals("DJ rápido", DjMode.Adhd.label)
     }
 
     @Test

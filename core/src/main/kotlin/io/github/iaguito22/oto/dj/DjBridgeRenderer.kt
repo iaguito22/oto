@@ -297,20 +297,24 @@ object DjBridgeRenderer {
         }
 
         val transFrames = transitionStereo.size / 2
-        // Limitar picos solo sobre la transición (donde se suman A+B) con entrada/salida progresiva en los bordes;
-        // así `preRoll` y `postRoll` mantienen nivel y dinámica 1:1 con Player A y Player B sin escalón al relevar.
-        val limitedTrans = DjDsp.truePeakLimiterStereo(transitionStereo, sampleRate, ceilingDb = -0.8)
+        // Limitar picos in-place sobre la transición (donde se suman A+B) guardando solo los 120 ms de borde (~92 KB)
+        // en vez de duplicar todo `transitionStereo` (~23 MB en Club largo).
         val limBlend = min(transFrames / 4, (0.12 * sampleRate).roundToInt())
-        if (limBlend > 16) {
+        val headOrig = if (limBlend > 16) transitionStereo.copyOfRange(0, limBlend * 2) else null
+        val tailOrig = if (limBlend > 16) transitionStereo.copyOfRange((transFrames - limBlend) * 2, transFrames * 2) else null
+        val limitedTrans = DjDsp.truePeakLimiterStereo(transitionStereo, sampleRate, ceilingDb = -0.8, inPlace = true)
+        if (limBlend > 16 && headOrig != null && tailOrig != null) {
             for (f in 0 until limBlend) {
                 val u = smoothStep(f.toFloat() / limBlend)
+                val invU = 1f - u
                 val f2 = f * 2
-                limitedTrans[f2] = transitionStereo[f2] * (1f - u) + limitedTrans[f2] * u
-                limitedTrans[f2 + 1] = transitionStereo[f2 + 1] * (1f - u) + limitedTrans[f2 + 1] * u
+                limitedTrans[f2] = headOrig[f2] * invU + limitedTrans[f2] * u
+                limitedTrans[f2 + 1] = headOrig[f2 + 1] * invU + limitedTrans[f2 + 1] * u
                 val e = transFrames - 1 - f
                 val e2 = e * 2
-                limitedTrans[e2] = transitionStereo[e2] * (1f - u) + limitedTrans[e2] * u
-                limitedTrans[e2 + 1] = transitionStereo[e2 + 1] * (1f - u) + limitedTrans[e2 + 1] * u
+                val t2 = (limBlend - 1 - f) * 2
+                limitedTrans[e2] = tailOrig[t2] * invU + limitedTrans[e2] * u
+                limitedTrans[e2 + 1] = tailOrig[t2 + 1] * invU + limitedTrans[e2 + 1] * u
             }
         }
         val totalFrames = preRollFrames + transFrames + actualPostFrames
@@ -913,7 +917,7 @@ object DjBridgeRenderer {
                 out[i * 2 + 1] = lowB[i * 2 + 1] + midB[i * 2 + 1] + highB[i * 2 + 1]
             }
         }
-        val glued = DjDsp.glueCompressStereo(mixOverlay, sr, thresholdDb = -2.5, ratio = 1.6)
+        val glued = DjDsp.glueCompressStereo(mixOverlay, sr, thresholdDb = -2.5, ratio = 1.6, inPlace = true)
         System.arraycopy(glued, 0, out, 0, glued.size)
         smoothSpliceSeam(out, min(aFrames, total), sr)
 
@@ -957,7 +961,7 @@ object DjBridgeRenderer {
         val targetBpm = if (spec.bpmA > 20.0) spec.bpmA * ratioA else spec.bpmA
         val startAFrame = (((spec.cueOutStartMs - originA) / 1000.0) * sr).roundToInt().coerceAtLeast(0)
         val rawAFrames = (((spec.cueOutEndMs - spec.cueOutStartMs) / 1000.0) * sr).roundToInt().coerceAtLeast(sr * 2)
-        val (_, aVoc, aInst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr, rampSec = OUT_RAMP_SEC)
+        val (aVoc, aInst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr, rampSec = OUT_RAMP_SEC)
         val aFrames = min(aInst.size, aVoc.size) / 2
         val bandsA = DjDsp.linearPhaseThreeBandStereo(aInst, sr, lowHz = 160.0, highHz = 2_600.0)
 
@@ -1009,7 +1013,7 @@ object DjBridgeRenderer {
             }
         }
         noteOwnRise(overlayFrames, layers.musicIn, layers.beat, ownRise, notes)
-        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -2.5, ratio = 1.6)
+        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -2.5, ratio = 1.6, inPlace = true)
         System.arraycopy(glued, 0, out, 0, glued.size)
         smoothSpliceSeam(out, overlayFrames, sr)
         val handoffMs = blendContinuityHandoffB(out, total, bFrames, sliceB, entryBFrame + rawBFrames, originB, gainB, spec.entryInMs, sr)
@@ -2123,7 +2127,7 @@ object DjBridgeRenderer {
         val startAFrame = (((spec.cueOutStartMs - originA) / 1000.0) * sr).roundToInt().coerceAtLeast(0)
         val rawAFrames = (((spec.cueOutEndMs - spec.cueOutStartMs) / 1000.0) * sr).roundToInt().coerceAtLeast(sr * 2)
 
-        val (_, aVocDry, aInst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr)
+        val (aVocDry, aInst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr)
         val aFrames = min(aInst.size, aVocDry.size) / 2
         val bandsA = DjDsp.linearPhaseThreeBandStereo(aInst, sr, lowHz = 160.0, highHz = 2_600.0)
 
@@ -2245,7 +2249,7 @@ object DjBridgeRenderer {
                 out[i * 2 + 1] = bFull[i * 2 + 1]
             }
         }
-        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -1.8, ratio = 1.4, edgeFadeMs = 350.0)
+        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -1.8, ratio = 1.4, edgeFadeMs = 350.0, inPlace = true)
         System.arraycopy(glued, 0, out, 0, glued.size)
         smoothSpliceSeam(out, overlayFrames, sr)
         val handoffMs = blendContinuityHandoffB(out, total, bFrames, sliceB, entryBFrame + rawBFrames, originB, gainB, spec.entryInMs, sr)
@@ -2467,7 +2471,7 @@ object DjBridgeRenderer {
         val pulse = pulseLoopOf(spec, originA, originB, startAFrame, rawAFrames, entryBFrame, ratioA, ratioB, targetBpm,
             sliceA.size / 2, sliceB.size / 2, sr, notes)
         val (aVocDry, aInst, aInstLong) = if (pulse == null) {
-            val (_, voc, inst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr)
+            val (voc, inst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr)
             Triple(voc, inst, inst)
         } else {
             stretchOutStemsLooped(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr, pulse)
@@ -2531,6 +2535,22 @@ object DjBridgeRenderer {
             vocalHandoff(aVocDry, bVoc, overlayFrames, sr, beatMs, earliestP = 0.0f, nominalP = 0.03f, latestP = 0.14f, cues = cues)
         }
         notes?.add((if (vocalsAOnB) "voz A sobre B · " else "voz B sobre A · ") + handoffNote(vocalSwap, sr))
+        // Con el relevo ya decidido sobre las voces tal cual, el subgrave que cada voz arrastra de su bajo vuelve a ese bajo
+        // ([returnVoiceSubBass]): así se va con él en el cambio de graves. Antes de la reverb y el eco de A.
+        // Las ganancias de abajo (sin el hueco del resto de B, que no toca los graves): las voces del relevo, los graves de A
+        // (o su base con el pulso continuo) y los de B (con el bucle, todo su resto entra con sus golpes).
+        val gainVocA = { i: Int -> if (i < overlayFrames) vocalSwap.a[i] else 0f }
+        val gainVocB = { i: Int -> if (i < overlayFrames) vocalSwap.b[i] else 1f }
+        val gainLowA = { i: Int -> if (i < overlayFrames) pulse?.gain(i) ?: mashLayers.down(i, mashLayers.bass) else 0f }
+        val gainLowB = { i: Int ->
+            if (i >= overlayFrames) 1f else mashLayers.up(i, if (loopPlan == null) mashLayers.bass else mashLayers.drumsIn)
+        }
+        val lowB = if (loopPlan == null) bandsB.low else bInst
+        val subA = returnVoiceSubBass(aVocDry, bandsA.low, sr, gainVocA, gainLowA, lowB, gainLowB)
+        val subB = returnVoiceSubBass(bVoc, lowB, sr, gainVocB, gainLowB, bandsA.low, gainLowA)
+        if (subA > 0.0 || subB > 0.0) {
+            notes?.add("graves de la voz al bajo: A ${(subA * 100).roundToInt()} %, B ${(subB * 100).roundToInt()} %")
+        }
         val echoGateA = echoGate(vocalSwap, overlayFrames)
         val oneBeatFrac = ((beatMs / 1000.0 * sr) / max(1, aFrames - 1)).toFloat().coerceIn(0.025f, 0.14f)
         val aVocAir: FloatArray
@@ -2695,7 +2715,7 @@ object DjBridgeRenderer {
             }
         }
         if (pulse == null) noteOwnRise(overlayFrames, aMusicOut, mashLayers.beat, ownRise, notes)
-        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -1.8, ratio = 1.4, edgeFadeMs = 350.0)
+        val glued = DjDsp.glueCompressStereo(overlay, sr, thresholdDb = -1.8, ratio = 1.4, edgeFadeMs = 350.0, inPlace = true)
         System.arraycopy(glued, 0, out, 0, glued.size)
         smoothSpliceSeam(out, overlayFrames, sr)
         // Con el bucle, B va por detrás de su reloj (quizá a media vuelta): el tramo seco sigue desde donde de verdad lo deja.
@@ -2944,8 +2964,16 @@ object DjBridgeRenderer {
         /** El tramo en el que golpes y resto llevan ganancias distintas (en A o en B): solo ahí hay que separarlos. */
         val splitFrom = (min(bass, drumsIn) - beat).coerceAtLeast(0)
         val splitTo = (if (dropB) max(musicIn, max(bass, drumsIn)) else max(aMusicGone, max(musicIn, max(bass, drumsIn)))) + 1
-        fun up(i: Int, at: Int) = sin(smoothStep(((i - (at - beat)).toFloat() / beat).coerceIn(0f, 1f)) * PI.toFloat() * 0.5f)
-        fun down(i: Int, at: Int) = cos(smoothStep(((i - (at - beat)).toFloat() / beat).coerceIn(0f, 1f)) * PI.toFloat() * 0.5f)
+        fun up(i: Int, at: Int): Float {
+            if (i <= at - beat) return 0f
+            if (i >= at) return 1f
+            return sin(smoothStep((i - (at - beat)).toFloat() / beat) * PI.toFloat() * 0.5f)
+        }
+        fun down(i: Int, at: Int): Float {
+            if (i <= at - beat) return 1f
+            if (i >= at) return 0f
+            return cos(smoothStep((i - (at - beat)).toFloat() / beat) * PI.toFloat() * 0.5f)
+        }
         /**
          * Los golpes de arriba de A: siguen durante el compás del cambio de graves y se van cuando están los de B. Si B
          * entra con su propia subida ([dropB]), se van de golpe con los graves, como antes del 12/12.
@@ -2955,8 +2983,11 @@ object DjBridgeRenderer {
         fun aMusic(i: Int, at: Int) = if (dropB) down(i, at) else fadeOut(i, at - beat, min(at + A_MUSIC_FADE_BARS * bar, frames))
         /** Dónde se acaba de ir la música de A con [aMusic] (`at` igual). */
         fun aMusicGoneAt(at: Int) = if (dropB) at else min(at + A_MUSIC_FADE_BARS * bar, frames)
-        private fun fadeOut(i: Int, from: Int, to: Int) =
-            cos(smoothStep(((i - from).toFloat() / max(1, to - from)).coerceIn(0f, 1f)) * PI.toFloat() * 0.5f)
+        private fun fadeOut(i: Int, from: Int, to: Int): Float {
+            if (i <= from) return 1f
+            if (i >= to) return 0f
+            return cos(smoothStep((i - from).toFloat() / max(1, to - from)) * PI.toFloat() * 0.5f)
+        }
     }
 
     /** Los golpes de medios + agudos en un tramo; fuera, 0 (ahí golpes y resto llevan la misma ganancia). */
@@ -2964,6 +2995,95 @@ object DjBridgeRenderer {
         fun at(sample: Int): Float {
             val k = sample - fromSample
             return if (k >= 0 && k < drums.size) drums[k] else 0f
+        }
+    }
+
+    /**
+     * Graves de la voz (escucha 56, 15/12). El separador deja en la voz un resto del bajo por debajo de ~74 Hz: en las ocho
+     * voces de R55, unos −35 dB de la voz y en contrafase con el bajo de su instrumental (correlación −0,65 a −0,94). Si la
+     * voz y su bajo llevan ganancias distintas (la voz de A sobre los graves de B), ese resto suena solo: un bajo fantasma.
+     *
+     * Pasa a [bass] lo que [voice] tiene por debajo de [VOICE_SUB_HZ] (filtro de fase cero, así `voice + bass` no cambia),
+     * solo en los bloques de [VOICE_SUB_BLOCK_SEC] en los que ese subgrave sigue al bajo (|correlación| ≥
+     * [VOICE_SUB_MIN_CORR]) y se oiría: lo que cambia al moverlo (el subgrave por `|voiceGain − bassGain|`) llega a
+     * [VOICE_SUB_MASKED_DB] del subgrave que suena con él (el de [bass] por `bassGain` más el de [other] por `otherGain`) y a
+     * [VOICE_SUB_FLOOR]. Entre bloques, con un fundido. Un grave propio de la voz no sigue al bajo y se queda; un resto tapado
+     * por los graves que suenan, también. Sin ningún bloque así no toca nada (mismo PCM). Devuelve la parte movida (0..1).
+     * Sin ganancias, la voz se oye sola (sin bajo): cuenta cualquier resto que siga al bajo.
+     */
+    internal fun returnVoiceSubBass(
+        voice: FloatArray,
+        bass: FloatArray,
+        sr: Int,
+        voiceGain: (Int) -> Float = { 1f },
+        bassGain: (Int) -> Float = { 0f },
+        other: FloatArray? = null,
+        otherGain: (Int) -> Float = { 0f },
+    ): Double {
+        val frames = min(voice.size, bass.size) / 2
+        val block = (VOICE_SUB_BLOCK_SEC * sr).roundToInt().coerceAtLeast(64)
+        val blocks = frames / block
+        if (blocks < 2) return 0.0
+        fun mid(x: FloatArray) = FloatArray(frames) { if (it * 2 + 1 < x.size) 0.5f * (x[it * 2] + x[it * 2 + 1]) else 0f }
+        val lowV = mid(voice).also { zeroPhaseSubBass(it, sr) }
+        val lowB = mid(bass).also { zeroPhaseSubBass(it, sr) }
+        val lowO = other?.let { mid(it).also { o -> zeroPhaseSubBass(o, sr) } }
+        val masked = 10.0.pow(VOICE_SUB_MASKED_DB / 10.0)
+        val follows = BooleanArray(blocks) { k ->
+            val from = k * block
+            val to = if (k == blocks - 1) frames else from + block
+            var vv = 0.0
+            var bb = 0.0
+            var vb = 0.0
+            var heard = 0.0
+            var bed = 0.0
+            for (f in from until to) {
+                val v = lowV[f].toDouble()
+                val b = lowB[f].toDouble()
+                vv += v * v; bb += b * b; vb += v * b
+                val g = bassGain(f)
+                val change = v * (voiceGain(f) - g)
+                val playing = b * g + (lowO?.get(f) ?: 0f) * otherGain(f)
+                heard += change * change; bed += playing * playing
+            }
+            val n = (to - from).toDouble()
+            bb > 0.0 && abs(vb) / sqrt(vv * bb) >= VOICE_SUB_MIN_CORR &&
+                heard / n >= VOICE_SUB_FLOOR * VOICE_SUB_FLOOR && heard >= masked * bed
+        }
+        val moved = follows.count { it }
+        if (moved == 0) return 0.0
+        // Cuánto se mueve en cada trama: 1 o 0 en el centro de cada bloque y un fundido de un bloque entre centros.
+        fun share(f: Int): Float {
+            val x = (f - block / 2).toFloat() / block
+            if (x <= 0f) return if (follows[0]) 1f else 0f
+            val k = x.toInt()
+            if (k >= blocks - 1) return if (follows[blocks - 1]) 1f else 0f
+            val a = if (follows[k]) 1f else 0f
+            val b = if (follows[k + 1]) 1f else 0f
+            return if (a == b) a else a + (b - a) * smoothStep(x - k)
+        }
+        val low = lowV
+        for (ch in 0..1) {
+            for (f in 0 until frames) low[f] = voice[f * 2 + ch]
+            zeroPhaseSubBass(low, sr)
+            for (f in 0 until frames) {
+                val d = low[f] * share(f)
+                voice[f * 2 + ch] -= d
+                bass[f * 2 + ch] += d
+            }
+        }
+        return moved.toDouble() / blocks
+    }
+
+    /** Paso bajo Butterworth de orden 4 en [VOICE_SUB_HZ], hacia delante y hacia atrás (fase cero), en el sitio. */
+    private fun zeroPhaseSubBass(x: FloatArray, sr: Int) {
+        for (reverse in listOf(false, true)) {
+            val f1 = DjDsp.Biquad.lowpass(VOICE_SUB_HZ, sr, 0.5411961)
+            val f2 = DjDsp.Biquad.lowpass(VOICE_SUB_HZ, sr, 1.306563)
+            for (n in x.indices) {
+                val i = if (reverse) x.size - 1 - n else n
+                x[i] = f2.processSample(f1.processSample(x[i].toDouble())).toFloat()
+            }
         }
     }
 
@@ -2991,7 +3111,7 @@ object DjBridgeRenderer {
         val rawFrames: Int,
     )
 
-    /** Estira A y sus stems en fase exacta con una única trayectoria WSOLA. */
+    /** Estira los stems de A (`vocals`, `instrumental`) en fase exacta usando una única trayectoria WSOLA sobre `mix`. */
     private fun stretchOutStemsSegment(
         sliceA: FloatArray,
         stemsA: SeparatedStems,
@@ -3001,17 +3121,17 @@ object DjBridgeRenderer {
         gainA: Float,
         sr: Int,
         rampSec: Double = OUT_RAMP_STEMS_SEC,
-    ): Triple<FloatArray, FloatArray, FloatArray> {
-        val rawMix = DjDsp.sliceStereo(sliceA, startFrame, rawFrames)
+    ): Pair<FloatArray, FloatArray> {
         val rawVoc = DjDsp.sliceStereo(stemsA.vocals, startFrame, rawFrames)
         val rawInst = DjDsp.sliceStereo(stemsA.instrumental, startFrame, rawFrames)
-        scaleStereoInPlace(rawMix, gainA)
         scaleStereoInPlace(rawVoc, gainA)
         scaleStereoInPlace(rawInst, gainA)
-        if (!DjTempoMatch.isStretched(ratioA)) return Triple(rawMix, rawVoc, rawInst)
+        if (!DjTempoMatch.isStretched(ratioA)) return rawVoc to rawInst
+        val rawMix = DjDsp.sliceStereo(sliceA, startFrame, rawFrames)
+        scaleStereoInPlace(rawMix, gainA)
         val n = rawMix.size / 2
         val curve = outRampCurve(n, ratioA, outRampFrames(n, rampSec, sr))
-        return DjDsp.timeStretchStemsStereo(rawMix, rawVoc, rawInst, sr, curve)
+        return DjDsp.timeStretchTwoStemsStereo(rawMix, rawVoc, rawInst, sr, curve)
     }
 
     /** Estira B y sus stems con la misma trayectoria WSOLA para garantizar `bVoc + bInst == bFull` sin cortes al relevar. */
@@ -3983,7 +4103,8 @@ object DjBridgeRenderer {
         lowHz: Double,
         highHz: Double,
         scale: Float,
-        warmupFrames: Int = (1.2 * sr).roundToInt(),
+        // El FIR de fase lineal tiene soporte finito de 1024 muestras: 2048 basta de sobra (antes 57.600 = 1,2 s).
+        warmupFrames: Int = 2048,
     ): Triple<FloatArray, FloatArray, FloatArray> {
         val totalInSlice = slice.size / 2
         val safeStart = startFrame.coerceAtLeast(0)
@@ -4044,8 +4165,28 @@ object DjBridgeRenderer {
     /** Relevo en el cierre de la frase: parte del cruce en la que A sigue entera antes de bajar. */
     private const val HANDOFF_A_HOLD = 0.40f
 
+    /** Corte del subgrave que [returnVoiceSubBass] devuelve de la voz al bajo (el del prototipo de la escucha 56). */
+    private const val VOICE_SUB_HZ = 74.0
+
+    /** Bloque (s) en el que se mide si el subgrave de la voz sigue al bajo: unas 18 vueltas a 74 Hz. */
+    private const val VOICE_SUB_BLOCK_SEC = 0.25
+
+    /** |Correlación| mínima entre el subgrave de la voz y el del bajo para tratarlo como bajo (R55: 0,65–0,94 en toda la voz). */
+    private const val VOICE_SUB_MIN_CORR = 0.5
+
+    /** Nivel eficaz mínimo de lo que cambia en un bloque (−80 dBFS): por debajo no se oye y se deja. */
+    private const val VOICE_SUB_FLOOR = 1e-4
+
+    /**
+     * Lo que cambia al mover el subgrave, frente a los graves que suenan con él, a partir de lo que se oiría (dB): el índice
+     * de enmascaramiento de un tono en la banda crítica más baja (~−15 dB, modelo psicoacústico 1 de MPEG) con 9 dB de
+     * margen. Fijado antes de medir La Favorita.
+     */
+    private const val VOICE_SUB_MASKED_DB = -24.0
+
     private fun smoothStep(x: Float): Float {
-        val c = x.coerceIn(0f, 1f)
-        return (0.5f * (1f - cos(c * PI).toFloat()))
+        if (x <= 0f) return 0f
+        if (x >= 1f) return 1f
+        return (0.5f * (1f - cos(x * PI).toFloat()))
     }
 }

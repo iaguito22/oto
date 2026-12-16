@@ -71,13 +71,19 @@ compose.desktop {
     application {
         mainClass = "io.github.iaguito22.oto.desktop.MainKt"
         jvmArgs += listOf(
-            "-Xms48m",
+            "-Xms16m",
             "-Xmx512m",
-            "-XX:MinHeapFreeRatio=15",
-            "-XX:MaxHeapFreeRatio=30",
-            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:G1HeapRegionSize=1m",
+            "-XX:ParallelGCThreads=2",
+            "-XX:ConcGCThreads=1",
+            "-XX:CICompilerCount=2",
+            "-XX:ReservedCodeCacheSize=64m",
+            "-Xss384k",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=20",
+            "-XX:G1PeriodicGCInterval=30000",
             "-XX:+UseStringDeduplication",
-            "-XX:SoftRefLRUPolicyMSPerMB=50",
+            "-XX:SoftRefLRUPolicyMSPerMB=25",
         )
         nativeDistributions {
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))

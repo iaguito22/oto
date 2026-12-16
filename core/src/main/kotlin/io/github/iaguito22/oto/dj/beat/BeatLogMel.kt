@@ -17,11 +17,8 @@ import kotlin.math.min
  */
 internal class BeatLogMel {
     private val fft = DjDsp.Radix2Fft(N_FFT)
-    private val window = DoubleArray(N_FFT) { i -> 0.5 - 0.5 * cos(2.0 * PI * i / N_FFT) }
     private val windowed = DoubleArray(N_FFT)
     private val mag = DoubleArray(N_FFT / 2 + 1)
-    private val melFirst = IntArray(N_MELS)
-    private val melWeights: Array<DoubleArray>
 
     // Las primeras muestras (para reflejar el principio) y una ventana deslizante con lo que piden las tramas pendientes.
     private val head = FloatArray(HEAD)
@@ -37,35 +34,10 @@ internal class BeatLogMel {
         private set
 
     /** Frecuencia (Hz) del bin con más peso de cada banda (como `argmax` del banco de torchaudio). */
-    internal val bandPeakHz = DoubleArray(N_MELS)
+    internal val bandPeakHz: DoubleArray get() = BAND_PEAK_HZ
 
-    init {
-        val nFreqs = N_FFT / 2 + 1
-        val allFreqs = DoubleArray(nFreqs) { it * (SAMPLE_RATE / 2).toDouble() / (nFreqs - 1) }
-        val mMin = hzToMel(F_MIN)
-        val mMax = hzToMel(F_MAX)
-        val fPts = DoubleArray(N_MELS + 2) { melToHz(mMin + (mMax - mMin) * it / (N_MELS + 1)) }
-        melWeights = Array(N_MELS) { j ->
-            val lo = fPts[j]
-            val mid = fPts[j + 1]
-            val hi = fPts[j + 2]
-            var first = -1
-            var last = -1
-            val w = DoubleArray(nFreqs) { k ->
-                val f = allFreqs[k]
-                val down = (f - lo) / (mid - lo)
-                val up = (hi - f) / (hi - mid)
-                max(0.0, min(down, up))
-            }
-            var peak = 0
-            for (k in 1 until nFreqs) if (w[k] > w[peak]) peak = k
-            bandPeakHz[j] = allFreqs[peak]
-            for (k in 0 until nFreqs) if (w[k] > 0.0) { if (first < 0) first = k; last = k }
-            if (first < 0) { first = 0; last = -1 }
-            melFirst[j] = first
-            w.copyOfRange(first, last + 1)
-        }
-    }
+    /** Acceso de solo lectura al bloque interno de tramas sin copiar 6 MB (usado por [NeuralDrums]). */
+    internal fun blockAt(blockIndex: Int): FloatArray = blocks[blockIndex]
 
     /** Una muestra mono a 22050 Hz. */
     fun push(x: Float) {
@@ -126,15 +98,24 @@ internal class BeatLogMel {
 
     private fun emitFrame() {
         val from = nextFrame * HOP - N_FFT / 2
-        for (i in 0 until N_FFT) windowed[i] = window[i] * sample(from + i)
+        val win = WINDOW
+        if (from >= bufStart && from + N_FFT <= total) {
+            val base = (from - bufStart).toInt()
+            val b = buf
+            for (i in 0 until N_FFT) windowed[i] = win[i] * b[base + i]
+        } else {
+            for (i in 0 until N_FFT) windowed[i] = win[i] * sample(from + i)
+        }
         fft.magnitudeSpectrum(windowed, mag)
         val f = frameCount
         if (f / BLOCK_FRAMES == blocks.size) blocks += FloatArray(BLOCK_FRAMES * N_MELS)
         val block = blocks[f / BLOCK_FRAMES]
         val o = (f % BLOCK_FRAMES) * N_MELS
+        val firsts = MEL_FIRST
+        val weights = MEL_WEIGHTS
         for (j in 0 until N_MELS) {
-            val w = melWeights[j]
-            val k0 = melFirst[j]
+            val w = weights[j]
+            val k0 = firsts[j]
             var acc = 0.0
             for (k in w.indices) acc += w[k] * mag[k0 + k]
             block[o + j] = ln(1.0 + LOG_MULTIPLIER * acc * FRAME_NORM).toFloat()
@@ -154,7 +135,7 @@ internal class BeatLogMel {
         private const val LOG_MULTIPLIER = 1000.0
         private const val FRAME_NORM = 1.0 / 32.0 // torch.stft(normalized=True): 1/sqrt(n_fft)
         private const val HEAD = N_FFT / 2 + 1
-        private const val BLOCK_FRAMES = 1500
+        internal const val BLOCK_FRAMES = 1500
 
         // Escala mel de Slaney (la de librosa/torchaudio con mel_scale="slaney").
         private const val F_SP = 200.0 / 3.0
@@ -167,5 +148,36 @@ internal class BeatLogMel {
 
         private fun melToHz(m: Double): Double =
             if (m >= MIN_LOG_MEL) MIN_LOG_HZ * exp(LOGSTEP * (m - MIN_LOG_MEL)) else F_SP * m
+
+        private val WINDOW = DoubleArray(N_FFT) { i -> 0.5 - 0.5 * cos(2.0 * PI * i / N_FFT) }
+        private val MEL_FIRST = IntArray(N_MELS)
+        private val BAND_PEAK_HZ = DoubleArray(N_MELS)
+        private val MEL_WEIGHTS: Array<DoubleArray> = run {
+            val nFreqs = N_FFT / 2 + 1
+            val allFreqs = DoubleArray(nFreqs) { it * (SAMPLE_RATE / 2).toDouble() / (nFreqs - 1) }
+            val mMin = hzToMel(F_MIN)
+            val mMax = hzToMel(F_MAX)
+            val fPts = DoubleArray(N_MELS + 2) { melToHz(mMin + (mMax - mMin) * it / (N_MELS + 1)) }
+            Array(N_MELS) { j ->
+                val lo = fPts[j]
+                val mid = fPts[j + 1]
+                val hi = fPts[j + 2]
+                var first = -1
+                var last = -1
+                val w = DoubleArray(nFreqs) { k ->
+                    val f = allFreqs[k]
+                    val down = (f - lo) / (mid - lo)
+                    val up = (hi - f) / (hi - mid)
+                    max(0.0, min(down, up))
+                }
+                var peak = 0
+                for (k in 1 until nFreqs) if (w[k] > w[peak]) peak = k
+                BAND_PEAK_HZ[j] = allFreqs[peak]
+                for (k in 0 until nFreqs) if (w[k] > 0.0) { if (first < 0) first = k; last = k }
+                if (first < 0) { first = 0; last = -1 }
+                MEL_FIRST[j] = first
+                w.copyOfRange(first, last + 1)
+            }
+        }
     }
 }

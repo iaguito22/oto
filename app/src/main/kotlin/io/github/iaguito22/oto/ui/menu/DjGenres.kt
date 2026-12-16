@@ -17,18 +17,28 @@ import kotlinx.coroutines.withContext
 @Composable
 fun rememberDjGenres(): List<DjGenre> {
     val app = LocalContext.current.applicationContext as OtoApp
-    return produceState(emptyList<DjGenre>()) {
+    return produceState(cachedDjGenres) {
         val profile = withContext(Dispatchers.Default) {
             Profile(app.prefs.playlists.first(), app.prefs.liked.first(), app.prefs.history.first(), app.plays.all(), System.currentTimeMillis())
         }
         val genres = app.genres.ready()
-        value = withContext(Dispatchers.Default) { genres.top(profile) }
+        val initial = withContext(Dispatchers.Default) { genres.top(profile) }
+        cachedDjGenres = initial
+        value = initial
         runCatching {
-            genres.fill(profile, onFound = {
-                // Recalcular es barato; se hace en este mismo hilo de la corrutina.
-                value = genres.top(profile)
-            })
+            withContext(Dispatchers.Default) {
+                genres.fill(profile, onFound = {
+                    val updated = genres.top(profile)
+                    cachedDjGenres = updated
+                    value = updated
+                })
+            }
         }
-        value = withContext(Dispatchers.Default) { genres.top(profile) }
+        val finalList = withContext(Dispatchers.Default) { genres.top(profile) }
+        cachedDjGenres = finalList
+        value = finalList
     }.value
 }
+
+@Volatile
+private var cachedDjGenres: List<DjGenre> = emptyList()

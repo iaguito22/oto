@@ -148,7 +148,7 @@ import io.github.iaguito22.oto.SmartMixMode
 import io.github.iaguito22.oto.QualityMode
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.dj.DjPickInfo
-import io.github.iaguito22.oto.dj.Kind
+import io.github.iaguito22.oto.playback.DjSlotChange
 import io.github.iaguito22.oto.account.Account
 import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.trackLink
@@ -4217,7 +4217,7 @@ internal fun QueuePane(
     wholeTracks: Boolean = false,
     onWholeTracks: ((Boolean) -> Unit)? = null,
     djActive: Boolean = false,
-    djMode: DjMode = DjMode.Normal,
+    djMode: DjMode = DjMode.Club,
     djTanda: String? = null,
     djFullOnce: Boolean = false,
     djNextUp: List<DjPickInfo> = emptyList(),
@@ -4236,6 +4236,8 @@ internal fun QueuePane(
     val nextUpIds = remember(djActive, djNextUp) {
         if (djActive) djNextUp.mapTo(HashSet()) { it.track.id } else emptySet()
     }
+    val djSlotIds = remember(djActive, djNextUp) { if (djActive) djNextUp.map { it.track.id } else emptyList() }
+    val djSlotChanges = rememberDjSlotChanges(djSlotIds) { currentMediaId }
     val curIdx = currentIndex ?: queue.firstOrNull { it.id == currentMediaId }?.index
     val compactDj = refined && djActive
     val keyedQueue = remember(queue) {
@@ -4354,27 +4356,17 @@ internal fun QueuePane(
                 }
                 if (djActive && (onToggleAdhd != null || onSelectDjMode != null)) {
                     MenuTabPill(
-                        label = "DJ ADHD",
+                        label = "DJ rápido",
                         selected = djMode == DjMode.Adhd,
                         accent = palette.primary,
                         onClick = {
                             if (onSelectDjMode != null) {
-                                onSelectDjMode(if (djMode == DjMode.Adhd) DjMode.Normal else DjMode.Adhd)
+                                onSelectDjMode(if (djMode == DjMode.Adhd) DjMode.Club else DjMode.Adhd)
                             } else {
                                 onToggleAdhd?.invoke()
                             }
                         },
                     )
-                    if (onSelectDjMode != null) {
-                        MenuTabPill(
-                            label = "DJ Club",
-                            selected = djMode == DjMode.Club,
-                            accent = palette.primary,
-                            onClick = {
-                                onSelectDjMode(if (djMode == DjMode.Club) DjMode.Normal else DjMode.Club)
-                            },
-                        )
-                    }
                 }
                 if (djActive && !compactDj && djMode == DjMode.Adhd && onPlayDjFullOnce != null) {
                     MenuTabPill(
@@ -4524,21 +4516,28 @@ internal fun QueuePane(
                         }
                     }
                 }
-                itemsIndexed(djNextUp, key = { i, info -> "dj_nextup:${info.track.id}:$i" }) { i, info ->
-                    val skipIdx = queue.withIndex().firstOrNull { (qIdx, e) ->
-                        qIdx > (curIdx ?: -1) && e.id == info.track.id
-                    }?.index
-                    Box(rowPadding) {
-                        DjNextUpRowDesktop(
-                            offset = i + 1,
-                            info = info,
-                            compact = compactDj,
-                            accent = palette.primary,
-                            onClick = skipIdx?.let { { onSkipTo(it) } },
-                            onArtist = onArtist?.let { open -> { open(info.track.artist, info.track.artistId) } },
-                            onVeto = onVetoDjNextUp?.let { veto -> { veto(info.track.id) } },
-                            mix = nextMix?.takeIf { i == 0 && it.nextId == info.track.id },
-                        )
+                djNextUp.forEachIndexed { i, info ->
+                    if (i == 1) item(key = "dj_later") { DjLaterCaptionDesktop(rowPadding.animateItem()) }
+                    // Clave del puesto (01, 02…), no de la canción: al avanzar o sustituirse, el puesto se queda y su
+                    // portada y texto cambian con dirección.
+                    item(key = "dj_slot:$i") {
+                        val skipIdx = queue.withIndex().firstOrNull { (qIdx, e) ->
+                            qIdx > (curIdx ?: -1) && e.id == info.track.id
+                        }?.index
+                        val mix = nextMix?.takeIf { i == 0 && it.nextId == info.track.id }
+                        Box(rowPadding.animateItem()) {
+                            DjSlotRowDesktop(
+                                position = i,
+                                info = info,
+                                change = djSlotChanges.getOrElse(i) { DjSlotChange.Same },
+                                compact = compactDj,
+                                accent = palette.primary,
+                                onClick = skipIdx?.let { { onSkipTo(it) } },
+                                onArtist = onArtist?.let { open -> { open(info.track.artist, info.track.artistId) } },
+                                onVeto = onVetoDjNextUp?.let { veto -> { veto(info.track.id) } },
+                                badge = mix?.let { { MixBadgeDesktop(it, palette.primary) } },
+                            )
+                        }
                     }
                 }
             }
@@ -4569,124 +4568,23 @@ private fun MixBadgeDesktop(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (!mix.ready) {
-            val pulse = rememberInfiniteTransition(label = "mixPrep")
-            val a by pulse.animateFloat(0.25f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "mixPrepDot")
-            Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(accent))
+            val active = LocalWindowDrawing.current
+            // Pulso suave a ~20 Hz (en vez de rememberInfiniteTransition a 120 Hz para un punto de 6 dp).
+            val dotAlpha = remember { androidx.compose.runtime.mutableFloatStateOf(0.65f) }
+            LaunchedEffect(active) {
+                if (!active) { dotAlpha.floatValue = 0.65f; return@LaunchedEffect }
+                val t0 = System.nanoTime()
+                while (true) {
+                    val t = (System.nanoTime() - t0) / 1_000_000_000.0
+                    dotAlpha.floatValue = (0.625 - 0.375 * kotlin.math.cos(t * kotlin.math.PI / 0.7)).toFloat()
+                    kotlinx.coroutines.delay(50L)
+                }
+            }
+            Box(Modifier.size(6.dp).graphicsLayer { alpha = dotAlpha.floatValue }.clip(CircleShape).background(accent))
         } else {
             Icon(MobileIcons.graphicEq, null, tint = fg, modifier = Modifier.size(11.dp))
         }
         Text(label, style = OtoType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
-    }
-}
-
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
-@Composable
-private fun DjNextUpRowDesktop(
-    offset: Int,
-    info: DjPickInfo,
-    accent: Color,
-    onClick: (() -> Unit)?,
-    onVeto: (() -> Unit)?,
-    mix: io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix? = null,
-    onArtist: (() -> Unit)? = null,
-    compact: Boolean = false,
-) {
-    val track = info.track
-    val bridge = info.isBridge || info.kind == Kind.BRIDGE
-    val highlight = bridge || info.kind == Kind.NEW
-    val kindLabel = when {
-        bridge -> "Puente"
-        info.kind == Kind.NEW -> "Descubrimiento"
-        info.kind == Kind.DEEP -> "De tus artistas"
-        else -> "Clásico tuyo"
-    }
-    val reason = info.reason.trim()
-    val label = when {
-        bridge && reason.startsWith("Puente ", ignoreCase = true) -> reason
-        bridge && info.bridgeFrom != null && info.bridgeTo != null ->
-            "Puente · ${info.bridgeFrom} → ${info.bridgeTo}"
-        else -> kindLabel
-    }
-    val detail = reason.takeUnless { it.isBlank() || it.equals(label, ignoreCase = true) }
-
-    var hovered by remember { mutableStateOf(false) }
-    val hover by animateFloatAsState(if (hovered) 1f else 0f, tween(160), label = "nextUpHover")
-    val shape = RoundedCornerShape(14.dp)
-    val tint = if (highlight) accent else Color.White
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(tint.copy(alpha = (if (highlight) 0.07f else 0.012f) + 0.035f * hover))
-            .border(1.dp, tint.copy(alpha = (if (highlight) 0.095f else 0.025f) + 0.06f * hover), shape)
-            .trackLink(onClick)
-            .onPointerEvent(PointerEventType.Enter) { hovered = true }
-            .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .padding(if (compact) 10.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box {
-                LibraryArt(track.artwork, Modifier.size(if (compact) 58.dp else 64.dp))
-                Text(
-                    text = "+$offset",
-                    style = OtoType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(3.dp)
-                        .clip(CircleShape).background(Color(0xD9101010))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(track.title, style = OtoType.rowTitle, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (track.artist.isNotBlank()) {
-                    Text(
-                        text = track.artist,
-                        modifier = Modifier.trackLink(onArtist),
-                        style = OtoType.rowSub,
-                        color = Color.White.copy(alpha = 0.65f),
-                    )
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = label,
-                    style = OtoType.label.copy(fontSize = 10.sp),
-                    color = tint.copy(alpha = if (highlight) 1f else 0.72f),
-                )
-                if (mix != null) MixBadgeDesktop(mix, accent)
-            }
-            if (onVeto != null) {
-                Row(
-                    Modifier.clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .trackLink(onVeto, "Cambiar ${track.title} por otra")
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(MobileIcons.refresh, null, tint = Color.White.copy(alpha = 0.76f), modifier = Modifier.size(13.dp))
-                    Text("Otra", style = OtoType.label.copy(fontSize = 11.sp), color = Color.White.copy(alpha = 0.82f))
-                }
-            }
-        }
-        if (detail != null) {
-            Text(detail, style = OtoType.rowSub, color = Color.White.copy(alpha = 0.56f))
-        }
     }
 }
 

@@ -52,8 +52,8 @@ class DjClubModeTest {
     }
 
     @Test
-    fun clubModeUsesClubLabelAndPlaysFullTracksWithoutAdhdCrop() = runBlocking {
-        assertEquals("DJ Club", DjMode.Club.label)
+    fun clubModeUsesDjLabelAndPlaysFullTracksWithoutAdhdCrop() = runBlocking {
+        assertEquals("DJ", DjMode.Club.label)
         val dir = File("build/tmp/dj_club_test_${System.nanoTime()}").apply { mkdirs() }
         try {
             val t1 = Track("c1", "Groove 1", listOf("Artist A"), seconds = 220)

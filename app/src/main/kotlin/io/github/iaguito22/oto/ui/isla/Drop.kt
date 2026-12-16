@@ -79,6 +79,9 @@ class DropState {
     internal var leanFrame by mutableLongStateOf(0L)
         private set
     private var lastLean = 0f
+    internal var pulseFrame by mutableLongStateOf(0L)
+        private set
+    private var lastPulse = 0f
 
     /** El dedo está tocando la gota (para el tutorial). */
     val touching get() = target != null || pressTarget > 1f
@@ -118,6 +121,10 @@ class DropState {
         if (abs(curLean - lastLean) > 1e-4f) {
             lastLean = curLean
             leanFrame++
+        }
+        if (abs(pulse - lastPulse) > 0.002f) {
+            lastPulse = pulse
+            pulseFrame++
         }
         frame++
     }

@@ -79,13 +79,14 @@ private val DEFAULT_OUTPUT = Output("Este móvil", R.drawable.ic_smartphone)
  * se ve: cambiar de salida en ese panel no avisa a la app.
  */
 @Composable
-fun OutputChip(modifier: Modifier = Modifier) {
+fun OutputChip(modifier: Modifier = Modifier, active: Boolean = true) {
     val c = Oto.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val audio = remember { context.getSystemService(AudioManager::class.java) }
     var out by remember { mutableStateOf(DEFAULT_OUTPUT) }
-    LaunchedEffect(audio, lifecycleOwner) {
+    LaunchedEffect(audio, lifecycleOwner, active) {
+        if (!active) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val trigger = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
             val callback = object : android.media.AudioDeviceCallback() {

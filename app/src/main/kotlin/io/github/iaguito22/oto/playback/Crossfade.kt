@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.MediaSource
@@ -157,7 +158,11 @@ class Crossfade(
     private val stemSeparator: StemSeparator? = null,
     private val stemsAllowed: () -> Boolean = { false },
     private val audioSessionId: () -> Int = { C.AUDIO_SESSION_ID_UNSET },
+    /** Avisa al terminar un render de puente (éxito, fallo o cancelación) para reanudar precargas diferidas. */
+    private val onBridgePreparationIdle: () -> Unit = {},
 ) {
+    /** Verdadero mientras hay un render de puente en curso (thread-safe para diferir análisis de fondo). */
+    val isPreparingBridge: Boolean get() = bridgeRenderJob?.isActive == true
     private val sliceHold = IncomingSliceHold()
 
     /** ¿Sigue algún puente (renderizándose, listo o cargado) leyendo el tramo de [id]? */
@@ -208,6 +213,20 @@ class Crossfade(
     private val mixAttempt = MixAttemptRecovery()
     private var fallbackAttempted = false
     private var deckDiscontinued = false
+    private fun audioDiagnostics(deck: String) = object : AnalyticsListener {
+        override fun onAudioUnderrun(
+            eventTime: AnalyticsListener.EventTime,
+            bufferSize: Int,
+            bufferSizeMs: Long,
+            elapsedSinceLastFeedMs: Long,
+        ) {
+            if (handingOver || mixingActive) {
+                MixLog.i("relevo: búfer agotado en $deck, pos=${eventTime.currentPlaybackPositionMs}, " +
+                    "búfer=${bufferSizeMs}ms, sin alimentar=${elapsedSinceLastFeedMs}ms")
+            }
+        }
+    }
+    private val sessionDiagnostics = audioDiagnostics("sesión")
     private val seekListener = object : Player.Listener {
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             if (handingOver) return
@@ -218,6 +237,8 @@ class Crossfade(
                 mixAttempt.watch(null)
             } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 mixAttempt.seek(current, old.positionMs, new.positionMs)
+                MixLog.i("búsqueda: ${old.positionMs}→${new.positionMs} ms, listo=${preparedBridge?.spec?.style?.id}, " +
+                    "preparando=${bridgeRenderJob?.isActive == true}")
             }
             wake()
         }
@@ -232,11 +253,39 @@ class Crossfade(
     @Volatile var handingOver: Boolean = false
         private set
 
-    private var bridgeRenderJob: Job? = null
+    @Volatile private var bridgeRenderJob: Job? = null
     private var bridgeRenderKey: Triple<String, Int, String>? = null
     /** Vigilante del render: [BRIDGE_RENDER_TIMEOUT_MS] más el plazo de los stems si el puente los separa. */
     private var bridgeRenderTimeoutMs = BRIDGE_RENDER_TIMEOUT_MS
     private var preparedBridge: PreparedBridge? = null
+    private var renderingStemCueMs: Long? = null
+    private val returnSlot = BridgeReturnSlot<PreparedBridge> { runCatching { it.wavFile.delete() } }
+
+    private val PreparedBridge.key get() = Triple(outgoingId, outgoingKey.second, incomingId)
+
+    internal fun hasStemWork(pair: Triple<String, Int, String>, positionMs: Long): Boolean {
+        val ready = preparedBridge
+        if (ready != null && ready.plannedSpec.useStems &&
+            keepStemPlan(pair, ready.key, positionMs, ready.spec.cueOutStartMs)) return true
+        val cue = renderingStemCueMs ?: return false
+        return bridgeRenderJob?.isActive == true && keepStemPlan(pair, bridgeRenderKey, positionMs, cue)
+    }
+
+    private fun changeBridgePair(next: Triple<String, Int, String>?) {
+        val restored = next?.let(returnSlot::take)
+        val old = preparedBridge
+        if (old != null && old !== preparedBridgeWav) {
+            preparedBridge = null
+            returnSlot.store(old.key, old)
+        }
+        clearBridge()
+        if (restored != null && restored.wavFile.isFile) {
+            // step vuelve a validar duración, estribillos, margen y posibles cambios de plan.
+            preparedBridge = restored
+            AudioLevels.tapEnabled = true
+            MixLog.i("puente recuperado al volver: ${restored.spec.style.id}")
+        }
+    }
     private var preparedBridgeFailedFor: Triple<String, Int, String>? = null
     private var preparedAnalysisFor: Triple<String, Int, String>? = null
     private val mixNotice = MixNoticeDedup()
@@ -244,6 +293,7 @@ class Crossfade(
 
     /** Settings can change while paused, when step() does not recalculate a plan. */
     fun invalidateMixUi() {
+        returnSlot.clear()
         mixUiRevision++
         mixNotice.reset()
         wake()
@@ -388,7 +438,10 @@ class Crossfade(
 
     /** Empieza a vigilar el final de cada canción. */
     fun start() {
-        if (job == null) player.addListener(seekListener)
+        if (job == null) {
+            player.addListener(seekListener)
+            player.addAnalyticsListener(sessionDiagnostics)
+        }
         job?.cancel()
         job = scope.launch {
             while (isActive) {
@@ -410,6 +463,8 @@ class Crossfade(
         tailIdleReleaseJob = null
         AudioLevels.tapEnabled = false
         player.removeListener(seekListener)
+        player.removeAnalyticsListener(sessionDiagnostics)
+        returnSlot.clear()
         clearBridge()
         cleanBridgeDir()
         setMixing(false)
@@ -429,7 +484,10 @@ class Crossfade(
             stopTail()
             if (item == null || !player.hasNextMediaItem()) {
                 mixAttempt.watch(null)
-                clearBridge()
+                if (item == null) {
+                    returnSlot.clear()
+                    clearBridge()
+                } else changeBridgePair(null)
                 preparedAnalysisFor = null
                 notifyMixUi(null)
             }
@@ -442,11 +500,12 @@ class Crossfade(
         val nextItem = if (nextIndex in 0 until player.mediaItemCount) player.getMediaItemAt(nextIndex) else null
         val pairKey = nextItem?.let { Triple(item.mediaId, me.second, it.mediaId) }
         val activeRenderKey = bridgeRenderKey
-        val existingBridgeKey = preparedBridge?.let { Triple(it.outgoingId, it.outgoingKey.second, it.incomingId) }
+        val existingBridgeKey = preparedBridge?.key
         if (pairKey == null || (activeRenderKey != null && activeRenderKey != pairKey) ||
-            (existingBridgeKey != null && existingBridgeKey != pairKey)
+            (existingBridgeKey != null && existingBridgeKey != pairKey) ||
+            (existingBridgeKey == null && activeRenderKey == null && returnSlot.has(pairKey))
         ) {
-            clearBridge()
+            changeBridgePair(pairKey)
         }
         if (pairKey == null || (preparedAnalysisFor != null && preparedAnalysisFor != pairKey)) {
             preparedAnalysisFor = null
@@ -496,7 +555,8 @@ class Crossfade(
                 "fade=$fade dur=$dur transitionAt=$transitionAt base=$baseFade plan=${mixPlan != null}" +
                     (mixPlan?.let { ", " + it.decisionDescription(dur, nextItem.mediaMetadata.durationMs) } ?: ""),
                 rejectionKey = mixPlan?.reason?.takeIf { fade <= 0L })
-            return IDLE_MS
+            // Sin DJ, sin mezcla inteligente y sin fundido: dormir hasta el próximo evento en vez de sondear cada 500 ms.
+            return if (!fallbackEnabled && fade <= 0L && adhdPlan == null) SLEEP_UNTIL_EVENT_MS else IDLE_MS
         }
         val rawAt = mixPlan?.outgoingFadeStartMs ?: (transitionAt - fade).coerceAtLeast(0L)
         val at = SongSections.safeExitAt(rawAt, sectionsFor(item.mediaId), dur, fade)
@@ -1286,6 +1346,7 @@ class Crossfade(
         bridgeRenderKey = pairKey
         bridgeRenderStartedNs = System.nanoTime()
         val wantsStems = DjBridgeRenderer.wantsStems(spec) && stemSeparator != null && stemSeparator.isAvailable && stemsAllowed()
+        renderingStemCueMs = spec.cueOutStartMs.takeIf { wantsStems && spec.useStems }
         bridgeRenderTimeoutMs = BRIDGE_RENDER_TIMEOUT_MS + if (wantsStems) {
             StemTiming.budgetMs(spec.preRollStartMs - player.currentPosition, ANDROID_STEM_RENDER_RESERVE_MS)
         } else 0L
@@ -1321,13 +1382,15 @@ class Crossfade(
             val wavFile = File(dir, "dj_bridge_${startedNs}.wav")
             var published = false
             try {
-                val (sliceA, sliceB) = withContext(Dispatchers.IO) {
+                val decodeT0 = System.nanoTime()
+                var (sliceA, sliceB) = withContext(Dispatchers.IO) {
                     coroutineScope {
                         val defA = async { decoder.decodeWindow(outgoing.mediaId, outCacheKey, aFrom, aTo) }
                         val defB = async { decoder.decodeWindow(incoming.mediaId, inCacheKey, bFrom, bTo) }
                         defA.await() to defB.await()
                     }
                 }
+                val decodeMs = (System.nanoTime() - decodeT0) / 1_000_000L
                 if (sliceA == null || sliceB == null) {
                     MixLog.i("puente ${spec.style.id}: tramos insuficientes (A=${sliceA != null}, B=${sliceB != null})")
                     if (spec.preRollStartMs - player.currentPosition < 5_000L) {
@@ -1338,8 +1401,12 @@ class Crossfade(
                     }
                     return@launch
                 }
+                val sliceInfo =
+                    "A=${sliceA.mime}@${sliceA.sourceSampleRate}/d${sliceA.encoderDelay}(+${sliceA.originMs - aFrom}ms) " +
+                        "B=${sliceB.mime}@${sliceB.sourceSampleRate}/d${sliceB.encoderDelay}(+${sliceB.originMs - bFrom}ms)"
                 var stemsA: SeparatedStems? = null
                 var stemsB: SeparatedStems? = null
+                var stemsElapsedMs = 0L
                 if (wantsStems && stemSeparator != null) {
                     // Plazo: lo que queda hasta el preRoll menos lo que cuesta renderizar y cargar el puente (antes, 10 s fijos).
                     val budget = StemTiming.budgetMs(spec.preRollStartMs - player.currentPosition, ANDROID_STEM_RENDER_RESERVE_MS)
@@ -1357,48 +1424,56 @@ class Crossfade(
                         cacheKeyBase = stemKey,
                         timeoutMs = budget,
                     )
+                    stemsElapsedMs = (System.nanoTime() - stemsT0) / 1_000_000L
                     MixLog.i(
                         "puente ${spec.style.id}: stems " + when {
                             estimate != null && estimate > budget -> "no llegan (estimados $estimate ms, quedan $budget ms)"
-                            sA != null -> "listos en ${(System.nanoTime() - stemsT0) / 1_000_000L} ms (plazo $budget ms)"
-                            else -> "sin llegar en ${(System.nanoTime() - stemsT0) / 1_000_000L} ms (plazo $budget ms)"
+                            sA != null -> "listos en $stemsElapsedMs ms (plazo $budget ms)"
+                            else -> "sin llegar en $stemsElapsedMs ms (plazo $budget ms)"
                         } + ", ${stemSeparator.msPerChunk ?: "?"} ms/trozo",
                     )
                     stemsA = sA
                     stemsB = sB
                     ensureActive()
                 }
+                val dspT0 = System.nanoTime()
                 val (rendered, preRoll12k, syncRefB) = withContext(Dispatchers.Default) {
+                    val sA = sliceA!!
+                    val sB = sliceB!!
                     val r = DjBridgeRenderer.renderSliceBridge(
                         spec = spec,
-                        sliceA = sliceA.stereoPcm,
-                        sliceAOriginMs = sliceA.originMs,
-                        sliceB = sliceB.stereoPcm,
-                        sliceBOriginMs = sliceB.originMs,
+                        sliceA = sA.stereoPcm,
+                        sliceAOriginMs = sA.originMs,
+                        sliceB = sB.stereoPcm,
+                        sliceBOriginMs = sB.originMs,
                         gainA = gainA,
                         gainB = gainB,
                         stemsA = stemsA,
                         stemsB = stemsB,
                     )
                     val pre12 = DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
-                    val totalBFrames = sliceB.stereoPcm.size / 2
-                    val bAnchorMs = (r.handoffBTrackMs - 3_400L).coerceAtLeast(sliceB.originMs)
-                    val syncStartFrame = (((bAnchorMs - sliceB.originMs) / 1000.0) * r.sampleRate)
+                    val totalBFrames = sB.stereoPcm.size / 2
+                    val bAnchorMs = (r.handoffBTrackMs - 3_400L).coerceAtLeast(sB.originMs)
+                    val syncStartFrame = (((bAnchorMs - sB.originMs) / 1000.0) * r.sampleRate)
                         .roundToInt().coerceIn(0, totalBFrames)
-                    val syncEndFrame = (((r.endBTrackMs - sliceB.originMs) / 1000.0) * r.sampleRate)
+                    val syncEndFrame = (((r.endBTrackMs - sB.originMs) / 1000.0) * r.sampleRate)
                         .roundToInt().coerceIn(syncStartFrame, totalBFrames)
                     val postFrames = r.totalFrames - r.dryBStartOffsetFrames
                     val syncPair = if (syncEndFrame - syncStartFrame >= postFrames) {
-                        val originMs = sliceB.originMs + ((syncStartFrame * 1000.0) / r.sampleRate).roundToLong()
-                        DjDsp.stereoToMono12k(sliceB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to originMs
+                        val originMs = sB.originMs + ((syncStartFrame * 1000.0) / r.sampleRate).roundToLong()
+                        DjDsp.stereoToMono12k(sB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to originMs
                     } else {
                         DjDsp.stereoToMono12k(r.stereoPcm, r.dryBStartOffsetFrames, postFrames, r.sampleRate) to r.handoffBTrackMs
                     }
                     Triple(r, pre12, syncPair)
                 }
-                val sliceInfo =
-                    "A=${sliceA.mime}@${sliceA.sourceSampleRate}/d${sliceA.encoderDelay}(+${sliceA.originMs - aFrom}ms) " +
-                        "B=${sliceB.mime}@${sliceB.sourceSampleRate}/d${sliceB.encoderDelay}(+${sliceB.originMs - bFrom}ms)"
+                val dspMs = (System.nanoTime() - dspT0) / 1_000_000L
+                // Soltar ~60 MB de slices y stems antes de escribir el WAV a disco (evita pico combinado en ART).
+                sliceA = null
+                sliceB = null
+                stemsA = null
+                stemsB = null
+                val wavT0 = System.nanoTime()
                 withContext(Dispatchers.IO) {
                     dir.mkdirs()
                     rendered.writeWavPcm16(tmpFile)
@@ -1407,6 +1482,7 @@ class Crossfade(
                         tmpFile.delete()
                     }
                 }
+                val wavMs = (System.nanoTime() - wavT0) / 1_000_000L
                 if (!isActive || bridgeRenderKey != pairKey || uiRevision != mixUiRevision) {
                     return@launch
                 }
@@ -1449,7 +1525,8 @@ class Crossfade(
                 published = true
                 MixLog.i(
                     "puente ${rendered.spec.style.id} listo en ${(System.nanoTime() - startedNs) / 1_000_000} ms " +
-                        "(${rendered.totalMs} ms, pre=${rendered.preRollMs} ms, cambio=${rendered.audibleSwitchMs} ms, " +
+                        "(decode=${decodeMs}ms, stems=${stemsElapsedMs}ms, dsp=${dspMs}ms, wav=${wavMs}ms; " +
+                        "${rendered.totalMs} ms, pre=${rendered.preRollMs} ms, cambio=${rendered.audibleSwitchMs} ms, " +
                         "dryB=${rendered.dryBStartOffsetMs} ms → B=${rendered.handoffBTrackMs}..${rendered.endBTrackMs} ms, " +
                         "fase B=${"%.0f".format(rendered.spec.kickShiftMs)} ms, alineado B=${rendered.spec.beatAligned}, " +
                         "velocidad B=${"%.3f".format(rendered.spec.tempoMatchRatio)}×, " +
@@ -1464,6 +1541,10 @@ class Crossfade(
             } finally {
                 if (!published) runCatching { wavFile.delete() }
                 runCatching { tmpFile.delete() }
+                if (bridgeRenderJob === coroutineContext[Job]) {
+                    bridgeRenderJob = null
+                    onBridgePreparationIdle()
+                }
             }
         }
     }
@@ -2279,11 +2360,16 @@ class Crossfade(
                 return LoopSink(CaptureGateSink(sink, tailGate), loop).also { tailSink = it }
             }
         }
+        val tailLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 4_000, 250, 500)
+            .setTargetBufferBytes(2 shl 20)
+            .build()
         return ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(sources)
+            .setLoadControl(tailLoadControl)
             // Sin foco de audio: si lo pidiera, le quitaría el suyo a [player], que se pararía.
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
-            .build()
+            .build().also { it.addAnalyticsListener(audioDiagnostics("segundo reproductor")) }
     }
 
     internal companion object {

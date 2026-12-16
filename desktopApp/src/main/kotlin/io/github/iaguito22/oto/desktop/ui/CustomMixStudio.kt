@@ -190,7 +190,7 @@ internal fun CustomMixStudio(
             onToggleLive = { controller.setLiveAutoUpdate(!ui.liveAutoUpdate) },
             onMonitorMode = { controller.setMonitorMode(it) },
             onVolume = { controller.setPreviewVolume(it) },
-            onLoadAutoNormal = { controller.applyOtoAutoPlan(DjMode.Normal) },
+            onLoadAutoNormal = { controller.applyOtoAutoPlan(DjMode.Club) },
             onLoadAutoAdhd = { controller.applyOtoAutoPlan(DjMode.Adhd) },
             onSeek = { ms -> controller.seekPreview(ms) },
         )
@@ -613,7 +613,7 @@ private fun PreviewTransportBar(
                 StudioSmallPill("Re-renderizar", false, accent, onForceRender)
             }
             StudioSmallPill("Plan Oto", false, accent, onLoadAutoNormal)
-            StudioSmallPill("Plan ADHD", false, accent, onLoadAutoAdhd)
+            StudioSmallPill("Plan rápido", false, accent, onLoadAutoAdhd)
         }
 
         val bridge = ui.rendered
@@ -959,7 +959,13 @@ private fun SaveAndJustifySection(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         STUDIO_TAGS.forEach { tag ->
             val on = tag in recipe.tags
-            StudioSmallPill(tag, on, accent) {
+            // Los identificadores también se guardan en recetas antiguas.
+            val label = when (tag) {
+                "Para DJ ADHD" -> "Para DJ rápido"
+                "Para DJ Club" -> "Para DJ"
+                else -> tag
+            }
+            StudioSmallPill(label, on, accent) {
                 onUpdate { cur ->
                     val next = if (on) cur.tags - tag else cur.tags + tag
                     cur.copy(tags = next)

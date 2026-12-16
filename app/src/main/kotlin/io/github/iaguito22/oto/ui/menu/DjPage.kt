@@ -67,9 +67,8 @@ internal fun DjPage(
     val moodGenre = djGenreLabel(tanda)
     val genres = rememberDjGenres()
     val modeLabel = when (mode) {
-        DjMode.Adhd -> "DJ ADHD"
-        DjMode.Club -> "DJ Club"
-        DjMode.Normal -> "Normal"
+        DjMode.Adhd -> "DJ rápido"
+        DjMode.Club, DjMode.Normal -> "DJ"
     }
 
     LazyColumn(
@@ -162,24 +161,24 @@ internal fun DjPage(
         item(key = "modesTitle") {
             SectionTitle("Cómo pinchar", Modifier.padding(start = 0.dp, end = 0.dp))
         }
-        item(key = "mode:normal") {
+        item(key = "mode:club") {
             ModeCard(
                 icon = R.drawable.ic_play_arrow,
-                title = "Normal",
+                title = "DJ",
                 badge = "Temas enteros",
-                body = "Canciones enteras, por tandas de artistas que encajan entre sí.",
-                selected = mode == DjMode.Normal,
+                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
+                selected = mode == DjMode.Club,
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                if (playing) connection.setDjMode(DjMode.Normal) else onStart(DjMode.Normal)
+                if (playing) connection.setDjMode(DjMode.Club) else onStart(DjMode.Club)
             }
             Spacer(Modifier.height(Space.sm))
         }
         item(key = "mode:adhd") {
             ModeCard(
                 icon = R.drawable.ic_timer,
-                title = "DJ ADHD",
-                badge = "Trozos de ~50 s",
+                title = "DJ rápido",
+                badge = "Trozos de ~42 s",
                 body = "Lo mejor de cada canción: entra justo antes de la voz y mezcla al acabar el estribillo.",
                 selected = mode == DjMode.Adhd,
             ) {
@@ -187,18 +186,6 @@ internal fun DjPage(
                 if (playing) connection.setDjMode(DjMode.Adhd) else onStart(DjMode.Adhd)
             }
             Spacer(Modifier.height(Space.sm))
-        }
-        item(key = "mode:club") {
-            ModeCard(
-                icon = R.drawable.ic_graphic_eq,
-                title = "DJ Club",
-                badge = "Sesión club · temas completos",
-                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
-                selected = mode == DjMode.Club,
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                if (playing) connection.setDjMode(DjMode.Club) else onStart(DjMode.Club)
-            }
         }
 
         item(key = "genresTitle") {
@@ -295,16 +282,21 @@ private fun LiveBadge(playing: Boolean, label: String) {
     }
 }
 
+private val DjCardShape = RoundedCornerShape(Radius.lg)
+private val DjBadgeStyle = OtoType.label.copy(fontSize = 10.sp)
+private val DjChipStyle = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.04f)
+private val DjCountStyle = OtoType.label.copy(fontSize = 10.5.sp)
+
 /** Tarjeta selectora sin bordes para un modo del DJ: superficie tonal limpia. */
 @Composable
 private fun ModeCard(icon: Int, title: String, badge: String, body: String, selected: Boolean, onClick: () -> Unit) {
     val c = Oto.colors
-    val bg by animateColorAsState(if (selected) c.accent.copy(alpha = 0.15f) else c.field, tween(Motion.EFFECTS), label = "modeBg")
-    val iconBg by animateColorAsState(if (selected) c.accent.copy(alpha = 0.22f) else c.field, tween(Motion.EFFECTS), label = "modeIconBg")
+    val bg = if (selected) c.accent.copy(alpha = 0.15f) else c.field
+    val iconBg = if (selected) c.accent.copy(alpha = 0.22f) else c.field
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.lg))
+            .clip(DjCardShape)
             .background(bg)
             .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onClick)
             .padding(horizontal = Space.md, vertical = 14.dp),
@@ -325,7 +317,7 @@ private fun ModeCard(icon: Int, title: String, badge: String, body: String, sele
                 Text(title, style = OtoType.rowTitle, color = if (selected) c.accent else c.text)
                 Text(
                     badge,
-                    style = OtoType.label.copy(fontSize = 10.sp),
+                    style = DjBadgeStyle,
                     color = if (selected) c.accent else c.textMuted,
                     modifier = Modifier
                         .clip(CircleShape)
@@ -351,8 +343,8 @@ private fun ModeCard(icon: Int, title: String, badge: String, body: String, sele
 @Composable
 private fun DjGenreChip(label: String, count: Int?, selected: Boolean, onClick: () -> Unit) {
     val c = Oto.colors
-    val bg by animateColorAsState(if (selected) c.accent.copy(alpha = 0.22f) else c.field, tween(Motion.EFFECTS), label = "djGenreBg")
-    val fg by animateColorAsState(if (selected) c.accent else c.text, tween(Motion.EFFECTS), label = "djGenreFg")
+    val bg = if (selected) c.accent.copy(alpha = 0.22f) else c.field
+    val fg = if (selected) c.accent else c.text
     Row(
         Modifier
             .clip(CircleShape)
@@ -364,14 +356,14 @@ private fun DjGenreChip(label: String, count: Int?, selected: Boolean, onClick: 
     ) {
         Text(
             label,
-            style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.04f),
+            style = DjChipStyle,
             color = fg,
             maxLines = 1,
         )
         if (count != null) {
             Text(
                 "$count",
-                style = OtoType.label.copy(fontSize = 10.5.sp),
+                style = DjCountStyle,
                 color = if (selected) c.accent.copy(alpha = 0.85f) else c.textFaint,
                 maxLines = 1,
             )

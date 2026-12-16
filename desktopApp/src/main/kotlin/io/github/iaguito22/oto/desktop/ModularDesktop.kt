@@ -196,6 +196,10 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     val playlists by prefs.playlists.collectAsState(initial = emptyList())
     val isLiked = nowPlaying.id != null && nowPlaying.id in likedIds
     val uiScope = rememberCoroutineScope()
+    DisposableEffect(player) {
+        RamSaver.onTrimNative = { player.unloadStems() }
+        onDispose { RamSaver.onTrimNative = null }
+    }
     // Con el móvil a la vista, las órdenes van al móvil; si no, a este reproductor.
     fun toMobile(action: String, fill: (org.json.JSONObject) -> Unit = {}) = uiScope.launch {
         runCatching { devices.link.command(org.json.JSONObject().put("action", action).also(fill)) }
@@ -221,8 +225,14 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     fun seek(ms: Long) { if (mirrored != null) { devices.mirror.jump(ms); toMobile("seek") { it.put("position", ms) } } else player.seekTo(ms) }
     var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
     var palette by remember { mutableStateOf(ArtworkPalette()) }
-    LaunchedEffect(nowPlaying.artwork) { val (bmp, pal) = ArtworkLoader.load(nowPlaying.artwork); artwork = bmp; palette = pal }
-    val backdrop by produceState<ImageBitmap?>(null, artwork, artworkBackground) { value = if(artworkBackground && artwork != null) blurredBackdrop(artwork!!) else null }
+    LaunchedEffect(nowPlaying.artwork, windowsHidden) {
+        if (windowsHidden) return@LaunchedEffect
+        val (bmp, pal) = ArtworkLoader.load(nowPlaying.artwork)
+        artwork = bmp; palette = pal
+    }
+    val backdrop by produceState<ImageBitmap?>(null, artwork, artworkBackground, windowsHidden) {
+        value = if (!windowsHidden && artworkBackground && artwork != null) blurredBackdrop(artwork!!) else null
+    }
     fun like() {
         nowPlaying.id?.let { id ->
             val liking = !isLiked
@@ -390,7 +400,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             onSkipTanda = player::skipDjTanda,
             onToggleAdhd = {
                 player.setDjMode(
-                    if (djMode == io.github.iaguito22.oto.dj.DjMode.Adhd) io.github.iaguito22.oto.dj.DjMode.Normal
+                    if (djMode == io.github.iaguito22.oto.dj.DjMode.Adhd) io.github.iaguito22.oto.dj.DjMode.Club
                     else io.github.iaguito22.oto.dj.DjMode.Adhd
                 )
             },

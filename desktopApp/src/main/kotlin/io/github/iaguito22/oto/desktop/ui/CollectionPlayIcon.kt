@@ -57,21 +57,36 @@ private val barTimings = listOf(520, 680, 440, 600)
 
 @Composable
 private fun SoundBars(size: Dp, tint: Color) {
-    val motion = rememberInfiniteTransition(label = "barrasSonido")
-    val heights = barTimings.mapIndexed { i, duration ->
-        motion.animateFloat(.25f + .1f * (i % 2), 1f,
-            infiniteRepeatable(tween(duration, easing = FastOutSlowInEasing), RepeatMode.Reverse, StartOffset(i * 130)),
-            label = "barra$i")
+    val active = LocalWindowDrawing.current
+    // Ticker ligero (~25 Hz) en lugar de rememberInfiniteTransition (120 Hz): 5× menos despertares de Skiko
+    // para 4 barritas de ~3 px, y 0 Hz cuando el panel está oculto (mini, tras letra o minimizado).
+    val phase = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        val t0 = System.nanoTime()
+        while (true) {
+            phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
+            kotlinx.coroutines.delay(40L)
+        }
     }
     Canvas(Modifier.size(size).semantics { contentDescription = "Sonando" }) {
+        val t = phase.floatValue
         val bar = this.size.width * .13f
         val gap = this.size.width * .08f
         val total = barTimings.size * bar + (barTimings.size - 1) * gap
         val max = this.size.height * .66f
         var x = (this.size.width - total) / 2
         val bottom = (this.size.height + max) / 2
-        for (h in heights) {
-            val height = max * h.value
+        for (i in barTimings.indices) {
+            val minH = .25f + .1f * (i % 2)
+            val h = if (!active) {
+                minH + (1f - minH) * (0.35f + 0.15f * (i % 3))
+            } else {
+                val periodSec = (barTimings[i] * 2f) / 1000f
+                val wave = 0.5f - 0.5f * kotlin.math.cos((t + i * 0.13f) * (2f * kotlin.math.PI.toFloat() / periodSec))
+                minH + (1f - minH) * wave
+            }
+            val height = max * h
             drawRoundRect(tint, Offset(x, bottom - height), Size(bar, height), CornerRadius(bar / 2))
             x += bar + gap
         }

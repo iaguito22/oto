@@ -26,7 +26,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -46,8 +45,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjMode
-import io.github.iaguito22.oto.dj.DjPickInfo
-import io.github.iaguito22.oto.dj.Kind
+import io.github.iaguito22.oto.playback.DjSlotChange
 import io.github.iaguito22.oto.playback.NextMix
 import io.github.iaguito22.oto.playback.QueueEntry
 import io.github.iaguito22.oto.ui.theme.Motion
@@ -117,7 +115,7 @@ private fun Divider(text: String, modifier: Modifier = Modifier) {
 
 /** Mantener la gota: lo que viene después. Tocar una salta a ella; mantenerla la mueve y deslizarla la quita. */
 @Composable
-fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> Unit) {
+fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = true, onClose: () -> Unit) {
     val queue by connection.queue.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
@@ -133,11 +131,19 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
         val source by connection.source.collectAsStateWithLifecycle()
         val nextUp by connection.djNextUp.collectAsStateWithLifecycle()
         val djTanda by connection.djTanda.collectAsStateWithLifecycle()
-        val nextTransitionStyle by connection.djNextTransitionStyle.collectAsStateWithLifecycle()
-        val nextMix by connection.djMix.collectAsStateWithLifecycle()
         val isDj = source?.kind == "DJ" && !connection.mirrored
         val nextUpById = remember(nextUp) { nextUp.associateBy { it.track.id } }
-        val nextUpOrderById = remember(nextUp) { nextUp.withIndex().associate { (idx, it) -> it.track.id to (idx + 1) } }
+        // Los puestos del DJ (01, 02…) en el orden en que se ven; lo que cambia entre dos estados se anima por puesto.
+        val djSlotIds = remember(isDj, shown, nextUp, nextUpById) {
+            when {
+                !isDj -> emptyList()
+                shown.isEmpty() -> nextUp.map { it.track.id }
+                else -> shown.mapNotNull { e -> e.id.takeIf { it in nextUpById } }
+            }
+        }
+        val djSlotChanges = rememberDjSlotChanges(djSlotIds) { connection.state.value.id }
+        // La mezcla que se prepara es la de la siguiente: si es del DJ, su estado va en su puesto (01) y no arriba.
+        val djSlotCarriesMix = isDj && queue.firstOrNull()?.id?.let { it in nextUpById } == true
         val countLabel = if (queue.isEmpty()) null else if (queue.size == 1) "1 canción" else "${queue.size} canciones"
         val djGenre = djGenreLabel(djTanda)
         val headerSub = if (isDj) listOfNotNull(djGenre, countLabel).joinToString(" · ").ifEmpty { "Sesión inteligente" } else countLabel
@@ -164,7 +170,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
             }
         }
         Row(Modifier.padding(start = Space.lg, end = Space.lg, bottom = Space.sm).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            OutputChip(Modifier.weight(1f, fill = false))
+            OutputChip(Modifier.weight(1f, fill = false), active = open)
             val available by connection.listMixAvailable.collectAsStateWithLifecycle()
             val localWhole by connection.localWholeTracks.collectAsStateWithLifecycle()
             val remoteWhole by connection.remoteWholeTracks.collectAsStateWithLifecycle()
@@ -174,14 +180,14 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     connection.setWholeTracks(!whole)
                 }, if (whole) R.drawable.ic_check else R.drawable.ic_transition_fade)
-            } else if (isDj && !connection.mirrored && (nextTransitionStyle != null || nextMix != null)) {
-                MixTransitionBadge(nextTransitionStyle, nextMix, Modifier.widthIn(max = 164.dp))
+            } else if (isDj && !connection.mirrored && !djSlotCarriesMix) {
+                MixTransitionBadgeSlot(connection, active = open, modifier = Modifier.widthIn(max = 164.dp))
             }
         }
         if (isDj) DjQueueControls(connection)
         // El indicador pertenece a la transición, nunca a la altura de la primera fila arrastrable.
-        if (!isDj && !connection.mirrored && (nextTransitionStyle != null || nextMix != null)) {
-            MixTransitionBadge(nextTransitionStyle, nextMix, Modifier.padding(start = Space.lg, bottom = Space.xs))
+        if (!isDj && !connection.mirrored) {
+            MixTransitionBadgeSlot(connection, active = open, modifier = Modifier.padding(start = Space.lg, bottom = Space.xs))
         }
         if (queue.isEmpty()) {
             if (isDj && nextUp.isNotEmpty()) {
@@ -191,21 +197,27 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     item(key = NEXT_UP_DIVIDER) { DjSectionDivider(Modifier.animateItem()) }
-                    itemsIndexed(nextUp, key = { _, it -> "nextup:" + it.track.id }) { idx, pick ->
-                        val swap = {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            connection.vetoDjNextUp(pick.track.id)
-                        }
-                        Removable(onRemove = swap) {
-                            DjNextUpRow(
-                                order = idx + 1,
-                                title = pick.track.title,
-                                artist = pick.track.artist,
-                                artwork = pick.track.artwork,
-                                pick = pick,
-                                onClick = {},
-                                onSwap = swap,
-                            )
+                    nextUp.forEachIndexed { idx, pick ->
+                        if (idx == 1) item(key = LATER_CAPTION) { DjLaterCaption(Modifier.animateItem()) }
+                        // Clave del puesto, no de la canción: al cambiar la canción, el puesto se queda y anima.
+                        item(key = djSlotKey(idx)) {
+                            val swap = {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                connection.vetoDjNextUp(pick.track.id)
+                            }
+                            Removable(onRemove = swap, resetKey = pick.track.id) {
+                                DjSlotRow(
+                                    position = idx,
+                                    pick = pick,
+                                    title = pick.track.title,
+                                    artist = pick.track.artist,
+                                    artwork = pick.track.artwork,
+                                    change = djSlotChanges.getOrElse(idx) { DjSlotChange.Same },
+                                    onClick = {},
+                                    onSwap = swap,
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
                         }
                     }
                 }
@@ -248,6 +260,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
                 }
             }
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.lg)) {
+                var slot = 0
                 shown.forEachIndexed { i, e ->
                     // Los avisos van en su propia fila, fuera de las canciones: pegados a una, al subir otra a su
                     // sitio el aviso saltaba de una a otra, cambiaban de alto a mitad del arrastre y se intercambiaban
@@ -257,22 +270,29 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
                     if (i == border) item(key = WRAP_DIVIDER) { Divider("Y vuelve a empezar", Modifier.animateItem()) }
                     val key = keys[i]
                     val pick = if (isDj) nextUpById[e.id] else null
-                    item(key = key) {
+                    val position = if (pick != null) slot++ else -1
+                    if (position == 1) item(key = LATER_CAPTION) { DjLaterCaption(Modifier.animateItem()) }
+                    // Los puestos del DJ van por su número: al sustituirse o avanzar, la fila se queda y su contenido anima.
+                    item(key = if (pick != null) djSlotKey(position) else key) {
                         if (pick != null) {
                             val swap = {
                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 connection.vetoDjNextUp(e.id)
                             }
-                            Removable(onRemove = swap) {
-                                DjNextUpRow(
-                                    order = nextUpOrderById[e.id],
+                            Removable(onRemove = swap, resetKey = e.id) {
+                                DjSlotRow(
+                                    position = position,
+                                    pick = pick,
                                     title = e.title,
                                     artist = e.artist,
                                     artwork = e.artwork,
-                                    pick = pick,
+                                    change = djSlotChanges.getOrElse(position) { DjSlotChange.Same },
                                     onClick = { connection.skipTo(e.index); onClose() },
                                     onSwap = swap,
                                     modifier = Modifier.animateItem().padding(vertical = 3.dp),
+                                    badge = if (i == 0 && djSlotCarriesMix) {
+                                        { MixTransitionBadgeSlot(connection, active = open) }
+                                    } else null,
                                 )
                             }
                         } else {
@@ -347,6 +367,9 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, onClose: () -> U
 private const val AUTO_DIVIDER = 1
 private const val WRAP_DIVIDER = 2
 private const val NEXT_UP_DIVIDER = 3
+private const val LATER_CAPTION = 4
+
+private fun djSlotKey(position: Int) = "djslot:$position"
 
 @Composable
 private fun DjSkipMoodPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -403,88 +426,17 @@ private fun DjQueueEmptyState() {
     }
 }
 
-private fun djKindCategory(pick: DjPickInfo): String = when {
-    pick.isBridge || pick.kind == Kind.BRIDGE -> "Puente"
-    pick.kind == Kind.FAMILIAR -> "Clásico"
-    pick.kind == Kind.DEEP -> "De tus artistas"
-    pick.kind == Kind.NEW -> "Descubrimiento"
-    else -> ""
-}
+private val QueueRowShape = RoundedCornerShape(Radius.lg)
+private val MixBadgeTextStyle = OtoType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+private val QueueChipTextStyle = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 0.96f)
 
-private fun djReasonText(pick: DjPickInfo, category: String): String {
-    val reason = pick.reason.trim()
-    if (reason.isEmpty()) return ""
-    if (reason.equals(category, ignoreCase = true)) return ""
-    return reason
-}
-
+/** Aísla las lecturas de mezcla para que cambiar el estado del puente no recomponga toda la cola. */
 @Composable
-private fun DjNextUpRow(
-    order: Int?,
-    title: String,
-    artist: String,
-    artwork: String?,
-    pick: DjPickInfo,
-    onClick: () -> Unit,
-    onSwap: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = Oto.colors
-    val category = remember(pick) { djKindCategory(pick) }
-    val reason = remember(pick, category) { djReasonText(pick, category) }
-    val highlight = pick.isBridge || pick.kind == Kind.NEW
-    val shape = RoundedCornerShape(Radius.lg)
-    val cardBg = if (highlight) c.accent.copy(alpha = 0.065f) else Color.Transparent
-    Row(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = Space.xs)
-            .clip(shape)
-            .background(cardBg)
-            .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onClick)
-            .padding(horizontal = Space.md, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (order != null) {
-            Text(
-                "+$order",
-                style = OtoType.label.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                color = if (highlight) c.accent else c.textFaint,
-                modifier = Modifier.width(24.dp),
-            )
-        }
-        Art(artwork, 46.dp, Radius.sm)
-        Spacer(Modifier.width(Space.md))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = OtoType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (artist.isNotEmpty()) {
-                Text(artist, style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (category.isNotEmpty() || reason.isNotEmpty()) {
-                var expanded by remember(pick) { mutableStateOf(false) }
-                Text(
-                    if (expanded) listOf(category, reason).filter { it.isNotBlank() }.joinToString(" · ")
-                    else category.ifBlank { "Por qué suena" } + if (reason.isNotEmpty()) " ›" else "",
-                    style = OtoType.rowSub.copy(fontSize = 12.sp),
-                    color = if (highlight) c.accent else c.textMuted,
-                    modifier = Modifier.animateContentSize().clickable(enabled = reason.isNotEmpty()) { expanded = !expanded }
-                        .padding(vertical = 3.dp),
-                )
-            }
-        }
-        Spacer(Modifier.width(Space.sm))
-        Row(
-            Modifier
-                .clip(CircleShape)
-                .background(c.field)
-                .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onSwap)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(painterResource(R.drawable.ic_refresh), contentDescription = "Cambiar por otra", modifier = Modifier.size(13.dp), tint = c.textMuted)
-            Text("Otra", style = OtoType.label.copy(fontSize = 11.sp), color = c.textMuted)
-        }
+private fun MixTransitionBadgeSlot(connection: PlayerConnection, active: Boolean, modifier: Modifier = Modifier) {
+    val nextTransitionStyle by connection.djNextTransitionStyle.collectAsStateWithLifecycle()
+    val nextMix by connection.djMix.collectAsStateWithLifecycle()
+    if (nextTransitionStyle != null || nextMix != null) {
+        MixTransitionBadge(nextTransitionStyle, nextMix, active = active, modifier = modifier)
     }
 }
 
@@ -496,6 +448,7 @@ private fun DjNextUpRow(
 private fun MixTransitionBadge(
     style: DjBridgeStyle?,
     mix: NextMix?,
+    active: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = Oto.colors
@@ -509,8 +462,8 @@ private fun MixTransitionBadge(
         styleLabel != null -> styleLabel
         else -> return
     }
-    val fg by animateColorAsState(if (ready) c.accent else c.textMuted, tween(Motion.EFFECTS), label = "mixBadgeFg")
-    val bg by animateColorAsState(if (ready) c.accent.copy(alpha = 0.16f) else c.field, tween(Motion.EFFECTS), label = "mixBadgeBg")
+    val fg = if (ready) c.accent else c.textMuted
+    val bg = if (ready) c.accent.copy(alpha = 0.16f) else c.field
     Row(
         modifier
             .clip(CircleShape)
@@ -521,13 +474,17 @@ private fun MixTransitionBadge(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (preparing) {
-            val pulse = rememberInfiniteTransition(label = "mixPrep")
-            val a by pulse.animateFloat(
-                0.25f, 1f,
-                infiniteRepeatable(tween(700, easing = Motion.Standard), RepeatMode.Reverse),
-                label = "mixPrepDot",
-            )
-            Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(c.accent))
+            if (active) {
+                val pulse = rememberInfiniteTransition(label = "mixPrep")
+                val a by pulse.animateFloat(
+                    0.25f, 1f,
+                    infiniteRepeatable(tween(700, easing = Motion.Standard), RepeatMode.Reverse),
+                    label = "mixPrepDot",
+                )
+                Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(c.accent))
+            } else {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(c.accent))
+            }
         } else {
             Icon(painterResource(R.drawable.ic_transition_fade), contentDescription = null, modifier = Modifier.size(11.dp), tint = fg)
         }
@@ -538,7 +495,7 @@ private fun MixTransitionBadge(
         ) { text ->
             Text(
                 text,
-                style = OtoType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                style = MixBadgeTextStyle,
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -549,8 +506,19 @@ private fun MixTransitionBadge(
 
 /** Deslizar a cualquier lado la quita, con el fondo en rojo suave y una papelera. */
 @Composable
-private fun Removable(onRemove: () -> Unit, content: @Composable () -> Unit) {
+private fun Removable(onRemove: () -> Unit, resetKey: Any? = null, content: @Composable () -> Unit) {
     val state = rememberSwipeToDismissBoxState()
+    if (resetKey != null) {
+        // Un puesto del DJ no desaparece al vetarlo: vuelve a su sitio con la canción nueva (o, si no llega ninguna,
+        // al poco), en vez de quedarse fuera de la pantalla.
+        LaunchedEffect(resetKey) { state.reset() }
+        LaunchedEffect(state.currentValue) {
+            if (state.currentValue != SwipeToDismissBoxValue.Settled) {
+                kotlinx.coroutines.delay(1_500)
+                state.reset()
+            }
+        }
+    }
     SwipeToDismissBox(
         state,
         backgroundContent = {
@@ -594,7 +562,7 @@ private fun DjQueueControls(connection: PlayerConnection) {
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
         verticalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        for ((choice, label) in listOf(DjMode.Normal to "Normal", DjMode.Adhd to "ADHD", DjMode.Club to "Club")) {
+        for ((choice, label) in listOf(DjMode.Club to "DJ", DjMode.Adhd to "DJ rápido")) {
             QueueChip(label, mode == choice, {
                 if (mode != choice) {
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -604,15 +572,21 @@ private fun DjQueueControls(connection: PlayerConnection) {
         }
         Box {
             QueueChip("${genre ?: "Todo"} ▾", genre != null, { choosing = true })
-            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false },
-                containerColor = Oto.colors.base, shape = RoundedCornerShape(Radius.lg)) {
-                (listOf(null) + genres.map { it.name }).forEach { name ->
-                    DropdownMenuItem(text = {
-                        Text(name ?: "Todo", color = if (name == genre) Oto.colors.accent else Oto.colors.text)
-                    }, onClick = {
-                        choosing = false
-                        if (name != genre) connection.setDjGenre(name, temporary = true)
-                    })
+            if (choosing) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { choosing = false },
+                    containerColor = Oto.colors.base,
+                    shape = QueueRowShape,
+                ) {
+                    (listOf(null) + genres.map { it.name }).forEach { name ->
+                        DropdownMenuItem(text = {
+                            Text(name ?: "Todo", color = if (name == genre) Oto.colors.accent else Oto.colors.text)
+                        }, onClick = {
+                            choosing = false
+                            if (name != genre) connection.setDjGenre(name, temporary = true)
+                        })
+                    }
                 }
             }
         }
@@ -625,8 +599,8 @@ private fun DjQueueControls(connection: PlayerConnection) {
 @Composable
 private fun QueueChip(label: String, selected: Boolean, onClick: () -> Unit, icon: Int? = null) {
     val c = Oto.colors
-    val bg by animateColorAsState(if (selected) c.accent.copy(alpha = 0.20f) else c.field, tween(Motion.EFFECTS), label = "qChipBg")
-    val fg by animateColorAsState(if (selected) c.accent else c.textMuted, tween(Motion.EFFECTS), label = "qChipFg")
+    val bg = if (selected) c.accent.copy(alpha = 0.20f) else c.field
+    val fg = if (selected) c.accent else c.textMuted
     Row(
         Modifier
             .clip(CircleShape)
@@ -643,7 +617,7 @@ private fun QueueChip(label: String, selected: Boolean, onClick: () -> Unit, ico
         }
         Text(
             label,
-            style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 0.96f),
+            style = QueueChipTextStyle,
             color = fg,
             maxLines = 1,
         )

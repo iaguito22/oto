@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.dj.beat
 
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -10,7 +11,7 @@ interface ClosableBeatModel : BeatActivationModel, AutoCloseable
 
 /**
  * El modelo de pulsos compartido de la app. Cada plataforma pone [factory] al arrancar (el modelo va empaquetado);
- * sin ella, el análisis sigue con la rejilla de siempre. Se carga al analizar y se cierra a los [IDLE_CLOSE_MS] sin uso:
+ * sin ella, el análisis sigue con la rejilla de siempre. Se carga al analizar y se cierra a los [idleCloseMs] sin uso:
  * no ocupa memoria mientras no se analiza nada. Un análisis a la vez (el modelo ya usa varios hilos).
  */
 object NeuralBeats {
@@ -31,7 +32,8 @@ object NeuralBeats {
     /** Para el registro: cuántos ms tardó la última canción y si falló la carga. */
     @Volatile var log: ((String) -> Unit)? = null
 
-    private const val IDLE_CLOSE_MS = 60_000L
+    /** Tiempo sin uso antes de cerrar la sesión nativa ONNX (configurable por plataforma). */
+    @Volatile var idleCloseMs: Long = 30_000L
     private var model: ClosableBeatModel? = null
     private var failed = false
     private var closer: ScheduledFuture<*>? = null
@@ -41,11 +43,57 @@ object NeuralBeats {
 
     val available: Boolean get() = factory != null && !failed
 
-    /** El modelo empaquetado (`core/src/main/resources/models`, ~10 MB), o null si no está. */
+    /** El modelo empaquetado (`core/src/main/resources/models`, ~22 MB), o null si no está. */
     fun bundledModel(): ByteArray? =
         NeuralBeats::class.java.getResourceAsStream(MODEL_RESOURCE)?.use { it.readBytes() }
 
+    /**
+     * Extrae el modelo empaquetado una sola vez a [cacheDir] para abrir la sesión ONNX directamente desde disco
+     * (evita leer 22 MB a un `ByteArray` en heap JVM y duplicarlo en nativo en cada recarga).
+     */
+    fun bundledModelFile(cacheDir: File): File? = synchronized(extractLock) {
+        val dir = File(cacheDir, "models").apply { mkdirs() }
+        val target = File(dir, MODEL_CACHE_NAME)
+        val url = NeuralBeats::class.java.getResource(MODEL_RESOURCE) ?: return null
+        val expectedBytes = runCatching {
+            val c = url.openConnection()
+            c.contentLengthLong
+        }.getOrDefault(-1L)
+        if (target.isFile && target.length() > 0L && (expectedBytes <= 0L || target.length() == expectedBytes)) {
+            return target
+        }
+        val tmp = File(dir, "$MODEL_CACHE_NAME.tmp.${System.nanoTime()}")
+        val ok = runCatching {
+            NeuralBeats::class.java.getResourceAsStream(MODEL_RESOURCE)?.use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out, bufferSize = 64 * 1024) }
+            } ?: return@runCatching false
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            target.isFile && target.length() > 0L
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { tmp.delete() }
+            return null
+        }
+        target
+    }
+
+    private val extractLock = Any()
+    private const val MODEL_CACHE_NAME = "beat_this_final0_int8.onnx"
     const val MODEL_RESOURCE = "/models/beat_this_final0_int8.onnx"
+
+    /** Descarga de inmediato el modelo nativo si está ocioso (p. ej. al pasar a bandeja o `onTrimMemory`). */
+    fun unloadNow() {
+        synchronized(lock) {
+            closer?.cancel(false)
+            closer = null
+            runCatching { model?.close() }
+            model = null
+        }
+    }
 
     /** La rejilla de la IA para un espectro ya cerrado, o null sin modelo, si falla o si se cancela. */
     internal fun track(spec: BeatLogMel, cancelled: () -> Boolean = { false }): NeuralBeatGrid? {
@@ -71,7 +119,8 @@ object NeuralBeats {
                 log?.invoke("rejilla IA falló: ${t.message}")
                 null
             } finally {
-                closer = scheduler.schedule({ closeIdle() }, IDLE_CLOSE_MS, TimeUnit.MILLISECONDS)
+                val ttl = idleCloseMs.coerceAtLeast(1_000L)
+                closer = scheduler.schedule({ closeIdle() }, ttl, TimeUnit.MILLISECONDS)
             }
         }
     }

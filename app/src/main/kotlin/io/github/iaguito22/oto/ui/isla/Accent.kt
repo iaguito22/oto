@@ -35,6 +35,11 @@ private const val SMALL_ART = 240
 private val cache = LruCache<String, Color>(64)
 private val blurs = LruCache<String, ImageBitmap>(6)
 
+/** Libera los bitmaps desenfocados en caché ante `onTrimMemory`. */
+fun clearBlurredArtworkCache() {
+    blurs.evictAll()
+}
+
 /**
  * La carátula pequeña ya desenfocada, para el fondo. Se hace aquí, una vez y fuera del hilo de la interfaz: con
  * BlurEffect la GPU desenfocaba la pantalla entera en el fotograma en que cambiaba la canción (10-15 ms de GPU en uno

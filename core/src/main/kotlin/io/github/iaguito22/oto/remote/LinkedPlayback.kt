@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.remote
 
+import io.github.iaguito22.oto.dj.DjMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -44,7 +45,7 @@ interface LinkPlayer {
     fun replace(state: JSONObject)
     fun setPlaying(on: Boolean)
     /** Empieza la mezcla del DJ en este dispositivo. */
-    fun dj() {}
+    fun dj(mode: DjMode) {}
 }
 
 /** Lo que suena en el otro dispositivo, leído de su estado periódico. */
@@ -96,7 +97,7 @@ class LinkedPlayback(private val player: LinkPlayer) {
             }
             "volume" -> player.volume(message.getDouble("value").toFloat().coerceIn(0f, 1f))
             "pause" -> player.setPlaying(false)
-            "dj" -> player.dj()
+            "dj" -> player.dj(DjMode.fromSessionName(message.optString("mode")) ?: DjMode.Club)
             "transfer" -> {
                 val state = message.getJSONObject("state")
                 require(state.getJSONArray("queue").length() in 1..10000)

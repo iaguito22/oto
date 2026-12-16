@@ -91,12 +91,19 @@ class PoTokenGenerator(context: Context) {
         }
     }
 
+    /** Cierra el WebView inmediatamente si está ocioso (p. ej. ante `onTrimMemory`). */
+    fun closeIdleNow() {
+        idleCloseJob?.cancel()
+        idleCloseJob = null
+        idleScope.launch { clearGenerator() }
+    }
+
     private companion object {
         // Healthy cold-start (WebView spin-up + botguard JS + token gen) is ~2–5s in practice;
         // 8s leaves slack for a slow device without making the user wait too long before the
         // fallback chain (ANDROID_VR, etc.) takes over when the WebView hangs.
         const val POTOKEN_TIMEOUT_MS = 8_000L
-        const val IDLE_CLOSE_MS = 90_000L
+        const val IDLE_CLOSE_MS = 25_000L
     }
 
     /**

@@ -13,6 +13,25 @@ internal object DjScout {
     const val SCOUTS_PER_TRACK = 3
 
     /**
+     * DJ Club: el selector compara hasta cuatro candidatas por hueco en dos huecos ([io.github.iaguito22.oto.dj.DjClubSelector]),
+     * y las que no estén analizadas hay que bajarlas (calidad baja). En el banco `graves56` salen ~1,9 análisis por canción.
+     */
+    const val CLUB_SCOUTS_PER_TRACK = 6
+
+    /** Descargas por canción que suena: más en el Club, salvo con Ahorro de datos. */
+    fun budget(club: Boolean, dataSaver: Boolean): Int = if (club && !dataSaver) CLUB_SCOUTS_PER_TRACK else SCOUTS_PER_TRACK
+
+    /**
+     * Lo que se analiza por adelantado en el DJ Club: primero la cola (lo que va a sonar) y luego las candidatas del
+     * selector que no estén ya en ella. Con Ahorro de datos, de las candidatas solo las descargadas: no se baja nada
+     * que quizá no suene.
+     */
+    fun withShortlist(upcoming: List<String>, shortlist: List<String>, dataSaver: Boolean, local: (String) -> Boolean): List<String> {
+        val queued = upcoming.toHashSet()
+        return upcoming + shortlist.filter { it !in queued && (!dataSaver || local(it)) }.distinct()
+    }
+
+    /**
      * La primera de [upcoming] (en orden: la más cercana antes) sin analizar ni en [skip]. Las descargadas no cuestan
      * red y van aunque no quede presupuesto. null: nada que hacer.
      */

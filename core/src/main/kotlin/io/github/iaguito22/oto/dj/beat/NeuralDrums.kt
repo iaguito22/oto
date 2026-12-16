@@ -38,26 +38,42 @@ internal object NeuralDrums {
             }
         }
         val flux = Array(3) { FloatArray(n) }
-        val prev = FloatArray(bands)
-        val block = FloatArray(BLOCK * bands)
-        var start = 0
-        while (start < n) {
-            val count = minOf(BLOCK, n - start)
-            spec.copyFrames(start, count, block)
+        val blockFrames = BeatLogMel.BLOCK_FRAMES
+        var prevBlock: FloatArray? = null
+        var prevOffset = 0
+        var f = 0
+        var blockIdx = 0
+        while (f < n) {
+            val block = spec.blockAt(blockIdx)
+            val count = minOf(blockFrames, n - f)
             for (i in 0 until count) {
-                val f = start + i
                 val o = i * bands
-                if (f > 0) {
+                val pb = prevBlock
+                if (pb != null) {
+                    var f0 = 0f
+                    var f1 = 0f
+                    var f2 = 0f
                     for (j in 0 until bands) {
                         val g = group[j]
                         if (g < 0) continue
-                        val d = block[o + j] - prev[j]
-                        if (d > 0f) flux[g][f] += d
+                        val d = block[o + j] - pb[prevOffset + j]
+                        if (d > 0f) {
+                            when (g) {
+                                0 -> f0 += d
+                                1 -> f1 += d
+                                else -> f2 += d
+                            }
+                        }
                     }
+                    flux[0][f] = f0
+                    flux[1][f] = f1
+                    flux[2][f] = f2
                 }
-                System.arraycopy(block, o, prev, 0, bands)
+                prevBlock = block
+                prevOffset = o
+                f++
             }
-            start += count
+            blockIdx++
         }
         val bandsIn = IntArray(3)
         for (g in group) if (g >= 0) bandsIn[g]++

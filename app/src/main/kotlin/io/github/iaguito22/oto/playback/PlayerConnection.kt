@@ -115,10 +115,10 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     val modes: StateFlow<Map<String, PlaylistMode>> = _modes.asStateFlow()
     private val _djMood = MutableStateFlow(DjMood.Auto)
     val djMood: StateFlow<DjMood> = _djMood.asStateFlow()
-    @Volatile var savedDjMode = DjMode.Normal
+    @Volatile var savedDjMode = DjMode.Club
         private set
     @Volatile private var savedGenre: String? = null
-    private val _djMode = MutableStateFlow(DjMode.Normal)
+    private val _djMode = MutableStateFlow(DjMode.Club)
     val djMode: StateFlow<DjMode> = _djMode.asStateFlow()
     // La sesión de Media3 y el menú comparten esta excepción, nunca se escribe en DataStore.
     private val _wholeTracks = MutableStateFlow(false)
@@ -312,6 +312,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     private var remoteQueue: Pair<JSONArray, List<QueueEntry>>? = null
+    private var remoteQueueKey: Triple<List<QueueEntry>, Int, Boolean>? = null
 
     /** Muestra y controla lo que suena en el ordenador ([state]: su estado periódico). */
     fun showRemote(state: JSONObject, target: Mirror) {
@@ -346,8 +347,13 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             artwork = state.text("artwork").ifBlank { null }?.resize(ARTWORK_PX), playing = state.optBoolean("playing"), buffering = state.optBoolean("buffering"),
             durationMs = state.optLong("duration").coerceAtLeast(0), upNext = (all.size - index - 1).coerceAtLeast(0), index = index,
         )
-        val nextQueue = all.drop(index + 1) + (if (loop) all.take(index) else emptyList())
-        if (_queue.value != nextQueue) _queue.value = nextQueue
+        val nextQueue = if (remoteQueueKey == Triple(all, index, loop)) {
+            _queue.value
+        } else {
+            remoteQueueKey = Triple(all, index, loop)
+            all.drop(index + 1) + (if (loop) all.take(index) else emptyList())
+        }
+        if (_queue.value !== nextQueue && _queue.value != nextQueue) _queue.value = nextQueue
         val nextPrev = all.getOrNull(index - 1)
         if (_previous.value != nextPrev) _previous.value = nextPrev
         _remoteWholeTracks.value = if (state.has("wholeTracks")) state.optBoolean("wholeTracks") else null
@@ -360,7 +366,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     /** Vuelve a mostrar lo de este teléfono. */
     fun hideRemote() {
         if (mirror == null) return
-        mirror = null; pendingId = null
+        mirror = null; pendingId = null; remoteQueueKey = null
         _remoteWholeTracks.value = null
         _state.value = _localState.value
         _queue.value = localQueue; _previous.value = localPrevious
@@ -582,14 +588,15 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
      * El DJ (ver [io.github.iaguito22.oto.dj.Dj]): lo elige el servicio, de una en una. [onFail]: aún no sabe nada de
      * ti (no hay listas, Me gusta ni historial).
      */
-    override fun playDj(onFail: () -> Unit) = playDj(DjMode.Normal, onFail)
+    override fun playDj(onFail: () -> Unit) = playDj(DjMode.Club, onFail)
 
     fun playDjAdhd(onFail: () -> Unit = {}) = playDj(DjMode.Adhd, onFail)
 
     fun playDjClub(onFail: () -> Unit = {}) = playDj(DjMode.Club, onFail)
 
-    fun playDj(mode: DjMode, onFail: () -> Unit = {}) {
-        mirror?.let { return it.send("dj") }
+    fun playDj(requestedMode: DjMode, onFail: () -> Unit = {}) {
+        val mode = requestedMode.sessionMode
+        mirror?.let { return it.send("dj") { json -> json.put("mode", mode.name) } }
         _djMode.value = mode
         scope.launch { prefs.setDjMode(mode) }
         playDjHere(mode, onFail)
@@ -619,7 +626,8 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         controller?.sendCustomCommand(SessionCommand(DJ_MOOD_COMMAND, Bundle.EMPTY), Bundle().apply { putString(EXTRA_DJ_MOOD, mood.name) })
     }
 
-    fun setDjMode(mode: DjMode, temporary: Boolean = false) {
+    fun setDjMode(requestedMode: DjMode, temporary: Boolean = false) {
+        val mode = requestedMode.sessionMode
         _djMode.value = mode
         if (_source.value?.kind == "DJ") _source.value = djSource(mode)
         if (!temporary) {
@@ -664,8 +672,9 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     /** Arranca el DJ usando [song] como semilla inicial («Arrancar DJ desde aquí»). */
-    fun playDjFrom(song: SongItem, mode: DjMode = savedDjMode, onFail: () -> Unit = {}) {
-        mirror?.let { return it.send("dj") }
+    fun playDjFrom(song: SongItem, requestedMode: DjMode = savedDjMode, onFail: () -> Unit = {}) {
+        val mode = requestedMode.sessionMode
+        mirror?.let { return it.send("dj") { json -> json.put("mode", mode.name) } }
         _djMode.value = mode
         scope.launch { prefs.setDjMode(mode) }
         withController { c ->
@@ -710,8 +719,8 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     private fun djSource(mode: DjMode) = Source("DJ", when (mode) {
-        DjMode.Adhd -> "DJ ADHD"
-        DjMode.Club -> "DJ Club"
+        DjMode.Adhd -> "DJ rápido"
+        DjMode.Club -> "DJ"
         DjMode.Normal -> "Mezcla para ti"
     })
 

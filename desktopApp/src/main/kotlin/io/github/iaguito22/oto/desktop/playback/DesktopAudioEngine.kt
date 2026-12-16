@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -42,6 +43,12 @@ internal fun ffmpegPcmCommand(executable: String, input: File, offsetMs: Long): 
     "-i", input.absolutePath, "-vn", "-ac", "2",
     "-af", FFMPEG_RESAMPLE_FILTER, "-f", "f32le", "pipe:1",
 )
+
+// El puente ya contiene el tramo seco de B. Leer alrededor de su FINAL para que quepan
+// la correlación (450 ms antes), el ajuste de fase (±260 ms) y el remanente en vivo.
+internal const val BRIDGE_READ_FRAMES = 72_000 // 1,5 s a 48 kHz
+internal fun bridgeResumeSeekMs(bridge: RenderedDjBridge): Long =
+    (bridge.endBTrackMs - 1_000L).coerceAtLeast(0L)
 
 internal fun canUseFfmpegPcm(
     ffmpegAvailable: Boolean = DesktopTools.find("ffmpeg") != null,
@@ -93,6 +100,7 @@ class DesktopAudioEngine(
     internal interface PcmAnalysisConsumer {
         fun onSamples(samples: FloatArray, count: Int)
         fun onFinish(bassPulses: FloatArray, durationMs: Long)
+        fun onRelease() {}
     }
 
     internal var createAnalysisConsumer: ((trackId: String, file: File) -> PcmAnalysisConsumer?)? = null
@@ -134,6 +142,13 @@ class DesktopAudioEngine(
     @Volatile private var beatFile: String? = null
     @Volatile private var beatLength = 0L
     private var beatJob: Job? = null
+    /** Hilo único a prioridad mínima para FFmpeg+ONNX en segundo plano: no roba CPU a AWT/Skia 120 Hz ni al audio. */
+    private val analyzeDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "oto-desktop-analyze").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }.asCoroutineDispatcher()
 
     /**
      * Golpe de graves de lo que suena. La carátula lo lee cada ~20 ms y un bombo dura uno o dos trozos de
@@ -178,44 +193,52 @@ class DesktopAudioEngine(
         beats = FloatArray(0)
         beatFile = file.absolutePath
         beatLength = file.length()
-        beatJob = scope.launch(Dispatchers.IO) {
-            // Si la pista ya está en AudioAnalysisCache (consumer == null), el pulso en vivo de writePcmBytes
-            // cubre la carátula sin lanzar un segundo proceso FFmpeg completo por canción.
+        beatJob = scope.launch(analyzeDispatcher) {
+            // Si la pista ya está en AudioAnalysisCache o analizándose en otro hilo (consumer == null), el pulso en vivo
+            // de writePcmBytes cubre la carátula sin lanzar un segundo proceso FFmpeg + ONNX por canción.
             val consumer = trackId?.let { id -> createAnalysisConsumer?.invoke(id, file) } ?: return@launch
-            val result = runCatching {
-                DesktopBeat.analyze(
-                    file = file,
-                    cancelled = { !isActive },
-                    onChunk = { samples, count -> consumer.onSamples(samples, count) },
-                )
-            }.getOrNull()
-            if (isActive && result != null) {
-                beats = result
-                consumer.onFinish(result, activeDurationMs)
+            try {
+                val result = runCatching {
+                    DesktopBeat.analyze(
+                        file = file,
+                        cancelled = { !isActive },
+                        onChunk = { samples, count -> consumer.onSamples(samples, count) },
+                    )
+                }.getOrNull()
+                if (isActive && result != null) {
+                    beats = result
+                    consumer.onFinish(result, activeDurationMs)
+                }
+            } finally {
+                consumer.onRelease()
             }
         }
     }
 
     /** Analiza de forma síncrona (para preparar métricas antes del fundido si aún no existen). */
     internal suspend fun analyzeSync(file: File, trackId: String): FloatArray? =
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            val consumer = createAnalysisConsumer?.invoke(trackId, file)
-            val result = runCatching {
-                DesktopBeat.analyze(
-                    file = file,
-                    cancelled = { !isActive },
-                    onChunk = consumer?.let { c -> { samples, count -> c.onSamples(samples, count) } },
-                )
-            }.getOrNull()
-            if (result != null) {
-                if (activeFile?.absolutePath == file.absolutePath) {
-                    beats = result
-                    beatFile = file.absolutePath
-                    beatLength = file.length()
+        kotlinx.coroutines.withContext(analyzeDispatcher) {
+            val consumer = createAnalysisConsumer?.invoke(trackId, file) ?: return@withContext null
+            try {
+                val result = runCatching {
+                    DesktopBeat.analyze(
+                        file = file,
+                        cancelled = { !isActive },
+                        onChunk = { samples, count -> consumer.onSamples(samples, count) },
+                    )
+                }.getOrNull()
+                if (result != null) {
+                    if (activeFile?.absolutePath == file.absolutePath) {
+                        beats = result
+                        beatFile = file.absolutePath
+                        beatLength = file.length()
+                    }
+                    consumer.onFinish(result, activeDurationMs)
                 }
-                consumer?.onFinish(result, activeDurationMs)
+                result
+            } finally {
+                consumer.onRelease()
             }
-            result
         }
 
     fun cachedAudioFile(): File? = activeFile?.takeIf { it.exists() && it.length() > 0L }
@@ -799,7 +822,7 @@ class DesktopAudioEngine(
                     var prefetchJob: kotlinx.coroutines.Deferred<PrefetchedHandoff?>? = null
                     val handoffCrossFrames = SPLICE_FADE_FRAMES
                     val stopBridgeAt = (bridge.totalFrames - handoffCrossFrames).coerceAtLeast(bFrame)
-                    // Lanza el prefetch de B (spawn FFmpeg + 1 s PCM + correlación 12 kHz) en paralelo ~1,8 s antes
+                    // Lanza el prefetch de B (spawn FFmpeg + 1,5 s PCM + correlación 12 kHz) en paralelo ~1,8 s antes
                     // del relevo para no bloquear jamás el bucle vivo de `SourceDataLine` (128 ms de búfer).
                     val handoffSpawnAtFrame = (stopBridgeAt - (bridge.sampleRate * 1.8).roundToInt()).coerceAtLeast(bFrame)
                     val outChunk = ByteArray(CHUNK_BYTES)
@@ -811,7 +834,7 @@ class DesktopAudioEngine(
                                 armed.onAudibleSwitch()
                             }
                             if (prefetchJob == null && bFrame >= handoffSpawnAtFrame && armed.nextFile.isFile) {
-                                val bSeekMs = (bridge.handoffBTrackMs - 300L).coerceAtLeast(0L)
+                                val bSeekMs = bridgeResumeSeekMs(bridge)
                                 preSpawnOffsetMs = bSeekMs
                                 prefetchJob = scope.async(Dispatchers.IO) {
                                     val startedProc = runCatching {
@@ -819,7 +842,7 @@ class DesktopAudioEngine(
                                             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
                                     }.getOrNull() ?: return@async null
                                     try {
-                                        val bFloats = preReadFloats(startedProc.inputStream, targetFrames = 48_000)
+                                        val bFloats = preReadFloats(startedProc.inputStream, targetFrames = BRIDGE_READ_FRAMES)
                                         val framesRead = bFloats.size / 2
                                         var bShift = 0.0
                                         if (framesRead > handoffCrossFrames + 480) {

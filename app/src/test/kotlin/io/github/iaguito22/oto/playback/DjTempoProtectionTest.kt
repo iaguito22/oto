@@ -17,4 +17,30 @@ class DjTempoProtectionTest {
         assertTrue(protected.containsAll(upcoming.dropLast(1)))
         assertFalse("G" in protected)
     }
+
+    /** DJ Club: la que suena y la siguiente (su puente); la de después es un hueco del selector. */
+    @Test fun theClubSelectorOnlyProtectsWhatPlaysAndTheNext() {
+        assertEquals(setOf("A", "B"), androidDjClubProtected(listOf("A", "B", "C", "D"), 0))
+        assertEquals(setOf("A", "manual"), androidDjClubProtected(listOf("A", "manual", "B", "C"), 0))
+        assertEquals(setOf("C"), androidDjClubProtected(listOf("A", "B", "C"), 2))
+    }
+
+    /** Ahorro de datos con datos móviles: nada de red para candidatas que quizá no suenen; con datos móviles, menos. */
+    @Test fun theShortlistBudgetFollowsTheDataSaver() {
+        assertEquals(0, androidDjShortlistBudget(saver = true, metered = true))
+        assertTrue(androidDjShortlistBudget(saver = false, metered = true) in 1 until androidDjShortlistBudget(saver = false, metered = false))
+        assertEquals(androidDjShortlistBudget(saver = false, metered = false), androidDjShortlistBudget(saver = true, metered = false))
+    }
+
+    @Test fun theShortlistTargetSkipsTheQueueWhatIsKnownAndWhatFailed() {
+        val shortlist = listOf("C", "x", "y", "z")
+        val target = { tried: Set<String>, budget: Int, local: (String) -> Boolean ->
+            androidDjShortlistTarget(shortlist, queued = setOf("A", "B", "C"), tried = tried, known = { it == "x" }, local = local, budgetLeft = budget)
+        }
+        assertEquals("y", target(emptySet(), 3) { false })
+        assertEquals("z", target(setOf("y"), 3) { false })
+        // Sin presupuesto, solo lo descargado (no gasta red).
+        assertNull(target(emptySet(), 0) { false })
+        assertEquals("z", target(emptySet(), 0) { it == "z" })
+    }
 }

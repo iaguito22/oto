@@ -477,6 +477,21 @@ object AudioAnalyzer {
     /** Solo para pruebas: recibe detalles internos del análisis. */
     @Volatile var PROBE: ((String) -> Unit)? = null
 
+    private val FFT_WIN_2048 = DoubleArray(2048) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / 2048)) }
+    private val binToChromaCache = java.util.concurrent.ConcurrentHashMap<Long, IntArray>()
+    private fun cachedBinToChroma(dsRate: Double): IntArray {
+        val key = dsRate.roundToLong()
+        return binToChromaCache.computeIfAbsent(key) {
+            IntArray(1025) { b ->
+                val f = b * dsRate / 2048.0
+                if (f in 65.0..2000.0) {
+                    val midi = (12.0 * (ln(f / 440.0) / ln(2.0)) + 69.0).roundToInt()
+                    ((midi % 12) + 12) % 12
+                } else -1
+            }
+        }
+    }
+
     /** Sesión incremental que procesa bloques de PCM s16le o muestras flotantes en tiempo real / streaming. */
     class Session(
         private val trackId: String,
@@ -524,21 +539,16 @@ object AudioAnalyzer {
         private val fftSize = 2048
         private val fftHop = 512
         private val fft = DjDsp.Radix2Fft(fftSize)
-        private val fftWin = DoubleArray(fftSize) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / fftSize)) }
+        private val fftWin = FFT_WIN_2048
         private val fftRing = DoubleArray(fftSize)
         private val fftInput = DoubleArray(fftSize)
         private val fftMag = DoubleArray(fftSize / 2 + 1)
         private val prevMag = DoubleArray(fftSize / 2 + 1)
+        private val cBins = DoubleArray(12)
         private var ringIdx = 0
         private var hopAcc = 0
         private var totalDsSamples = 0L
-        private val binToChroma = IntArray(fftSize / 2 + 1) { b ->
-            val f = b * dsRate / fftSize
-            if (f in 65.0..2000.0) {
-                val midi = (12.0 * (ln(f / 440.0) / ln(2.0)) + 69.0).roundToInt()
-                ((midi % 12) + 12) % 12
-            } else -1
-        }
+        private val binToChroma = cachedBinToChroma(dsRate)
         private val coreLoBin = ((220.0 * fftSize) / dsRate).roundToInt().coerceIn(1, fftSize / 2)
         private val coreHiBin = ((2600.0 * fftSize) / dsRate).roundToInt().coerceIn(coreLoBin + 1, fftSize / 2)
         private val harshLoBin = ((2600.0 * fftSize) / dsRate).roundToInt().coerceIn(coreLoBin + 1, fftSize / 2)
@@ -562,15 +572,39 @@ object AudioAnalyzer {
 
         // Rejilla de la IA (Beat This!): el espectro que pide el modelo, en streaming (~6 MB por canción de 4 min). Solo
         // si la app tiene el modelo; los tests y el análisis de antes no lo tocan.
-        private val beatSpec: BeatLogMel? = if (NeuralBeats.available) BeatLogMel() else null
-        private val beatResampler: BeatResampler? = beatSpec?.let { spec ->
+        private var beatSpec: BeatLogMel? = if (NeuralBeats.available) BeatLogMel() else null
+        private var beatResampler: BeatResampler? = beatSpec?.let { spec ->
             BeatResampler(rate, BeatLogMel.SAMPLE_RATE) { spec.push(it) }
+        }
+        private val monoBatch = FloatArray(1024)
+        private var monoBatchLen = 0
+
+        private fun flushBeatBatch() {
+            val len = monoBatchLen
+            if (len > 0) {
+                monoBatchLen = 0
+                beatResampler?.pushBlock(monoBatch, len)
+            }
         }
 
         fun feedPcm16(bytes: ByteArray, length: Int = bytes.size) {
+            if (ch == 2) {
+                val limit = length and 3.inv()
+                var i = 0
+                val inv = 1f / 32768f
+                while (i < limit) {
+                    val l = (((bytes[i + 1].toInt() shl 8) or (bytes[i].toInt() and 0xFF)).toShort()) * inv
+                    val r = (((bytes[i + 3].toInt() shl 8) or (bytes[i + 2].toInt() and 0xFF)).toShort()) * inv
+                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
+                    i += 4
+                }
+                flushBeatBatch()
+                return
+            }
             val frameBytes = ch * 2
             val limit = length - (length % frameBytes)
             var i = 0
+            val inv = 1f / 32768f
             while (i < limit) {
                 var mono = 0f
                 var l = 0f
@@ -578,7 +612,7 @@ object AudioAnalyzer {
                 for (c in 0 until ch) {
                     val lo = bytes[i].toInt() and 0xFF
                     val hi = bytes[i + 1].toInt()
-                    val sample = ((hi shl 8) or lo).toShort() / 32768f
+                    val sample = ((hi shl 8) or lo).toShort() * inv
                     if (c == 0) l = sample else if (c == 1) r = sample
                     mono += sample
                     i += 2
@@ -587,17 +621,32 @@ object AudioAnalyzer {
                 val side = if (ch >= 2) 0.5f * (l - r) else 0f
                 pushStereo(mid, side)
             }
+            flushBeatBatch()
         }
 
         fun feedSamples(samples: ShortArray, count: Int = samples.size) {
+            if (ch == 2) {
+                val limit = count and 1.inv()
+                var i = 0
+                val inv = 1f / 32768f
+                while (i < limit) {
+                    val l = samples[i] * inv
+                    val r = samples[i + 1] * inv
+                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
+                    i += 2
+                }
+                flushBeatBatch()
+                return
+            }
             val limit = count - (count % ch)
             var i = 0
+            val inv = 1f / 32768f
             while (i < limit) {
                 var mono = 0f
                 var l = 0f
                 var r = 0f
                 for (c in 0 until ch) {
-                    val sample = samples[i++] / 32768f
+                    val sample = samples[i++] * inv
                     if (c == 0) l = sample else if (c == 1) r = sample
                     mono += sample
                 }
@@ -605,9 +654,22 @@ object AudioAnalyzer {
                 val side = if (ch >= 2) 0.5f * (l - r) else 0f
                 pushStereo(mid, side)
             }
+            flushBeatBatch()
         }
 
         fun feedSamples(samples: FloatArray, count: Int = samples.size) {
+            if (ch == 2) {
+                val limit = count and 1.inv()
+                var i = 0
+                while (i < limit) {
+                    val l = samples[i]
+                    val r = samples[i + 1]
+                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
+                    i += 2
+                }
+                flushBeatBatch()
+                return
+            }
             val limit = count - (count % ch)
             var i = 0
             while (i < limit) {
@@ -623,23 +685,27 @@ object AudioAnalyzer {
                 val side = if (ch >= 2) 0.5f * (l - r) else 0f
                 pushStereo(mid, side)
             }
+            flushBeatBatch()
         }
 
         private fun pushStereo(x: Float, side: Float) {
-            beatResampler?.push(x)
+            if (beatResampler != null) {
+                monoBatch[monoBatchLen++] = x
+                if (monoBatchLen == monoBatch.size) flushBeatBatch()
+            }
             lp1 += alphaLow * (x - lp1)
             lp2 += alphaLow * (lp1 - lp2)
             hp1 += alphaMid * (x - hp1)
             hp2 += alphaMid * (hp1 - hp2)
             val mid = hp2 - lp2
             val high = x - hp2
-            var hat = x
-            for (st in 0 until 4) {
-                val y = alphaHat * (hatY[st] + hat - hatX[st])
-                hatX[st] = hat
-                hatY[st] = y
-                hat = y
-            }
+            val ah = alphaHat
+            val hx = hatX
+            val hy = hatY
+            val h0 = ah * (hy[0] + x - hx[0]); hx[0] = x; hy[0] = h0
+            val h1 = ah * (hy[1] + h0 - hx[1]); hx[1] = h0; hy[1] = h1
+            val h2 = ah * (hy[2] + h1 - hx[2]); hx[2] = h1; hy[2] = h2
+            val hat = ah * (hy[3] + h2 - hx[3]); hx[3] = h2; hy[3] = hat
             hatSum += (hat * hat).toDouble()
             // Banda vocal Mid vs Side (300–3400 Hz)
             val mvHp = alphaVocHp * (mvHpY + x - mvHpX)
@@ -711,7 +777,7 @@ object AudioAnalyzer {
             var vocE = 0.0
             var totalE = 0.0
             var fluxE = 0.0
-            val cBins = DoubleArray(12)
+            cBins.fill(0.0)
             for (b in 1..fftSize / 2) {
                 val m = fftMag[b]
                 val p = m * m
@@ -747,11 +813,14 @@ object AudioAnalyzer {
                 sideVocEnv.add(sqrt(sideVocSum / countInFrame).toFloat())
                 kwEnv.add((kwSum / countInFrame).toFloat())
             }
+            flushBeatBatch()
             val neural = beatSpec?.let { spec ->
                 beatResampler?.finish()
                 spec.finish()
                 NeuralBeats.track(spec)
             }
+            beatSpec = null
+            beatResampler = null
             return analyzeEnvelopes(
                 trackId = trackId,
                 fullEnv = fullEnv.toArray(),
@@ -931,9 +1000,12 @@ object AudioAnalyzer {
         // 3. Curva de onsets para BPM, fases y fuerza de bombos.
         val startFrame = (introEndMs / frameMs).toInt().coerceIn(0, (n - 1).coerceAtLeast(0))
         val endFrame = (outroStartMs / frameMs).toInt().coerceIn(startFrame + 1, n)
-        // Dos curvas de golpes: graves + volumen (va bien con bombo a negras) y por bandas en escala logarítmica (un
-        // charles o una caja cuentan aunque el 808 suene mucho más: rap, reguetón). Se queda la de pulso más claro y
-        // más constante a lo largo de la canción.
+        // La rejilla de la IA manda si la hay (validada de oído; la de envolventes iba desfasada en 8 de 11 canciones):
+        // comprobarla ANTES de correr estimateTempo (dos autocorrelaciones de ~15 M ops que luego se descartaban).
+        val neuralGrid = neural?.takeIf {
+            it.coverage >= MIN_NEURAL_COVERAGE && it.bpm in NEURAL_BPM_RANGE && it.beatsMs.isNotEmpty() &&
+                it.beatsMs.first() < durationMs
+        }
         val linearRaw = FloatArray(n)
         for (i in 1 until n) {
             val dBass = (bassEnv[i] - bassEnv[i - 1]).coerceAtLeast(0f)
@@ -941,73 +1013,82 @@ object AudioAnalyzer {
             linearRaw[i] = dBass + 0.45f * dFull
         }
         val linearOnset = normalizeOnset(linearRaw, frameMs)
-        val linearTempo = estimateTempo(linearOnset, bassEnv, frameMs, startFrame, endFrame)
         var onset = linearOnset
-        var tempo = linearTempo
-        if (midEnv != null && highEnv != null && midEnv.size >= n && highEnv.size >= n) {
-            val bandRaw = FloatArray(n)
-            val bands = arrayOf(bassEnv, midEnv, highEnv)
-            val weights = floatArrayOf(1.0f, 0.7f, 0.8f)
-            for ((b, env) in bands.withIndex()) {
-                val ref = percentile(if (env.size == n) env else env.copyOf(n), 0.9).coerceAtLeast(1e-5f)
-                val gamma = 100f / ref
-                var prev = ln(1f + gamma * env[0])
-                for (i in 1 until n) {
-                    val cur = ln(1f + gamma * env[i])
-                    bandRaw[i] += weights[b] * (cur - prev).coerceAtLeast(0f)
-                    prev = cur
-                }
-            }
-            val bandOnset = normalizeOnset(bandRaw, frameMs)
-            val bandTempo = estimateTempo(bandOnset, bassEnv, frameMs, startFrame, endFrame)
-            PROBE?.invoke("lineal ${linearTempo.describe()} | bandas ${bandTempo.describe()}")
-            if (bandTempo.quality > linearTempo.quality) {
-                onset = bandOnset
-                tempo = bandTempo
-            }
-        }
-        // En temas muy comprimidos o acústicos sin mucho salto de envolvente temporal, el flujo espectral conserva cada transitorio.
-        if (tempo.bpm == null && specTimeMs != null && specFlux != null && specTimeMs.isNotEmpty() && specFlux.size == specTimeMs.size) {
-            val fluxRaw = FloatArray(n)
-            var sp = 0
-            for (i in 0 until n) {
-                val tMs = (i * frameMs).toFloat()
-                while (sp + 1 < specTimeMs.size && specTimeMs[sp + 1] < tMs) sp++
-                val v0 = specFlux[sp]
-                val v1 = specFlux.getOrNull(sp + 1) ?: v0
-                val t0 = specTimeMs[sp]
-                val t1 = specTimeMs.getOrNull(sp + 1) ?: t0
-                val frac = if (t1 > t0) ((tMs - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
-                val interpFlux = v0 + (v1 - v0) * frac
-                val bassEdge = if (i > 0) (bassEnv[i] - bassEnv[i - 1]).coerceAtLeast(0f) else 0f
-                fluxRaw[i] = interpFlux + 0.55f * (bassEdge / bassRef)
-            }
-            val fluxOnset = normalizeOnset(fluxRaw, frameMs)
-            val fluxTempo = estimateTempo(fluxOnset, bassEnv, frameMs, startFrame, endFrame)
-            PROBE?.invoke("flujo ${fluxTempo.describe()}")
-            if (fluxTempo.bpm != null && fluxTempo.quality > tempo.quality) {
-                onset = fluxOnset
-                tempo = fluxTempo
-            }
-        }
-
-        // La rejilla de la IA manda si la hay (validada de oído; la de envolventes iba desfasada en 8 de 11 canciones):
-        // tempo, todos los pulsos y los «1». Su fiabilidad es la parte de la canción con pulso regular.
-        val neuralGrid = neural?.takeIf {
-            it.coverage >= MIN_NEURAL_COVERAGE && it.bpm in NEURAL_BPM_RANGE && it.beatsMs.isNotEmpty() &&
-                it.beatsMs.first() < durationMs
-        }
-        if (neuralGrid != null) {
-            PROBE?.invoke("IA %.2f BPM, cubre %.2f (antes %s)".format(neuralGrid.bpm, neuralGrid.coverage, tempo.describe()))
+        var tempo: TempoResult
+        if (neuralGrid != null && PROBE == null) {
             tempo = TempoResult(
                 bpm = neuralGrid.bpm,
                 confidence = neuralGrid.coverage.coerceIn(0.0, 0.98),
                 beatPhaseMs = neuralGrid.beatsMs.first(),
                 downbeatPhaseMs = neuralGrid.downbeatsMs.firstOrNull() ?: neuralGrid.beatsMs.first(),
                 grid = neuralGrid.beatsMs.filter { it < durationMs },
-                clarity = tempo.clarity,
+                clarity = neuralGrid.coverage.coerceIn(0.0, 1.0),
                 steadiness = 1.0,
             )
+        } else {
+            // Dos curvas de golpes: graves + volumen (va bien con bombo a negras) y por bandas en escala logarítmica (un
+            // charles o una caja cuentan aunque el 808 suene mucho más: rap, reguetón). Se queda la de pulso más claro y
+            // más constante a lo largo de la canción.
+            val linearTempo = estimateTempo(linearOnset, bassEnv, frameMs, startFrame, endFrame)
+            tempo = linearTempo
+            if (midEnv != null && highEnv != null && midEnv.size >= n && highEnv.size >= n) {
+                val bandRaw = FloatArray(n)
+                val bands = arrayOf(bassEnv, midEnv, highEnv)
+                val weights = floatArrayOf(1.0f, 0.7f, 0.8f)
+                for ((b, env) in bands.withIndex()) {
+                    val ref = percentile(if (env.size == n) env else env.copyOf(n), 0.9).coerceAtLeast(1e-5f)
+                    val gamma = 100f / ref
+                    var prev = ln(1f + gamma * env[0])
+                    for (i in 1 until n) {
+                        val cur = ln(1f + gamma * env[i])
+                        bandRaw[i] += weights[b] * (cur - prev).coerceAtLeast(0f)
+                        prev = cur
+                    }
+                }
+                val bandOnset = normalizeOnset(bandRaw, frameMs)
+                val bandTempo = estimateTempo(bandOnset, bassEnv, frameMs, startFrame, endFrame)
+                PROBE?.invoke("lineal ${linearTempo.describe()} | bandas ${bandTempo.describe()}")
+                if (bandTempo.quality > linearTempo.quality) {
+                    onset = bandOnset
+                    tempo = bandTempo
+                }
+            }
+            // En temas muy comprimidos o acústicos sin mucho salto de envolvente temporal, el flujo espectral conserva cada transitorio.
+            if (tempo.bpm == null && specTimeMs != null && specFlux != null && specTimeMs.isNotEmpty() && specFlux.size == specTimeMs.size) {
+                val fluxRaw = FloatArray(n)
+                var sp = 0
+                for (i in 0 until n) {
+                    val tMs = (i * frameMs).toFloat()
+                    while (sp + 1 < specTimeMs.size && specTimeMs[sp + 1] < tMs) sp++
+                    val v0 = specFlux[sp]
+                    val v1 = specFlux.getOrNull(sp + 1) ?: v0
+                    val t0 = specTimeMs[sp]
+                    val t1 = specTimeMs.getOrNull(sp + 1) ?: t0
+                    val frac = if (t1 > t0) ((tMs - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
+                    val interpFlux = v0 + (v1 - v0) * frac
+                    val bassEdge = if (i > 0) (bassEnv[i] - bassEnv[i - 1]).coerceAtLeast(0f) else 0f
+                    fluxRaw[i] = interpFlux + 0.55f * (bassEdge / bassRef)
+                }
+                val fluxOnset = normalizeOnset(fluxRaw, frameMs)
+                val fluxTempo = estimateTempo(fluxOnset, bassEnv, frameMs, startFrame, endFrame)
+                PROBE?.invoke("flujo ${fluxTempo.describe()}")
+                if (fluxTempo.bpm != null && fluxTempo.quality > tempo.quality) {
+                    onset = fluxOnset
+                    tempo = fluxTempo
+                }
+            }
+            if (neuralGrid != null) {
+                PROBE?.invoke("IA %.2f BPM, cubre %.2f (antes %s)".format(neuralGrid.bpm, neuralGrid.coverage, tempo.describe()))
+                tempo = TempoResult(
+                    bpm = neuralGrid.bpm,
+                    confidence = neuralGrid.coverage.coerceIn(0.0, 0.98),
+                    beatPhaseMs = neuralGrid.beatsMs.first(),
+                    downbeatPhaseMs = neuralGrid.downbeatsMs.firstOrNull() ?: neuralGrid.beatsMs.first(),
+                    grid = neuralGrid.beatsMs.filter { it < durationMs },
+                    clarity = tempo.clarity,
+                    steadiness = 1.0,
+                )
+            }
         }
         val neuralDownbeats = neuralGrid?.downbeatsMs?.filter { it < durationMs }.orEmpty()
 
@@ -2129,9 +2210,28 @@ class AudioAnalysisCache(
     }
     private val dirty = HashMap<String, AudioMetrics>()
     @Volatile private var migrated = false
+    @Volatile private var diskIndexLoaded = false
+    private val knownDiskFiles = ConcurrentHashMap.newKeySet<String>()
 
     /** Tempo y bombo de todo lo analizado, aunque suba [AudioMetrics.VERSION] (ver [DjTempoIndex]). */
     val tempoIndex = DjTempoIndex(file?.let { File(it.parentFile, "tempo-index.json") })
+
+    /** Resumen ligero en memoria para selección rápida del DJ sin parsear JSONs completos ni saturar el LRU. */
+    val selectionIndex = DjSelectionIndex(file?.let { File(it.parentFile, "selection-index.json") })
+
+    private fun ensureDiskIndex() {
+        if (diskIndexLoaded) return
+        synchronized(lock) {
+            if (diskIndexLoaded) return
+            val dir = entryDir
+            if (dir != null && dir.isDirectory) {
+                dir.list()?.forEach { name ->
+                    if (name.endsWith(".json")) knownDiskFiles.add(name)
+                }
+            }
+            diskIndexLoaded = true
+        }
+    }
 
     fun get(trackId: String): AudioMetrics? {
         migrateLegacyIfNeeded()
@@ -2142,12 +2242,40 @@ class AudioAnalysisCache(
                 return m
             }
         }
-        val f = trackFile(trackId)?.takeIf { it.isFile } ?: return null
+        val dir = entryDir ?: return null
+        ensureDiskIndex()
+        val fileName = "${trackId.replace(SAFE_ID_REGEX, "_")}.json"
+        if (fileName !in knownDiskFiles) return null
+        val f = File(dir, fileName)
+        if (!f.isFile) {
+            knownDiskFiles.remove(fileName)
+            return null
+        }
         val loaded = runCatching { AudioMetrics.fromJson(JSONObject(f.readText())) }.getOrNull() ?: return null
         synchronized(lock) {
             cache[trackId] = loaded
         }
+        selectionIndex.offer(DjSelectionSummary.fromMetrics(loaded))
         return loaded
+    }
+
+    /**
+     * Resumen ligero de selección para [trackId]: O(1) en memoria (sin syscalls ni JSON completos).
+     * Si el análisis ya estaba en disco de antes de existir `selection-index.json`, lo extrae una sola vez.
+     */
+    fun selectionSummary(trackId: String): DjSelectionSummary? {
+        migrateLegacyIfNeeded()
+        selectionIndex.get(trackId)?.let { return it }
+        val inMem = synchronized(lock) { cache[trackId] ?: dirty[trackId] }
+        if (inMem != null) {
+            return DjSelectionSummary.fromMetrics(inMem).also { selectionIndex.offer(it) }
+        }
+        val dir = entryDir ?: return null
+        ensureDiskIndex()
+        val fileName = "${trackId.replace(SAFE_ID_REGEX, "_")}.json"
+        if (fileName !in knownDiskFiles) return null
+        val loaded = get(trackId) ?: return null
+        return selectionIndex.get(trackId) ?: DjSelectionSummary.fromMetrics(loaded).also { selectionIndex.offer(it) }
     }
 
     /** Lo que se sabe del tempo de [trackId] para elegir canciones: del índice (que recoge cada análisis). */
@@ -2164,9 +2292,11 @@ class AudioAnalysisCache(
             else if (file != null && persist) dirty.remove(metrics.trackId)
         }
         tempoIndex.offer(DjTempoMatch.profileOf(metrics))
+        selectionIndex.offer(DjSelectionSummary.fromMetrics(metrics))
         if (persist) {
             writeTrackFile(metrics)
             tempoIndex.save()
+            selectionIndex.save()
         }
     }
 
@@ -2194,6 +2324,7 @@ class AudioAnalysisCache(
     fun save() {
         migrateLegacyIfNeeded()
         tempoIndex.save()
+        selectionIndex.save()
         if (file == null) return
         val toWrite = synchronized(lock) {
             if (dirty.isEmpty()) return
@@ -2220,6 +2351,7 @@ class AudioAnalysisCache(
                     target.delete()
                     tmp.renameTo(target)
                 }
+                if (diskIndexLoaded) knownDiskFiles.add(target.name)
             }
         }
     }
@@ -2239,6 +2371,7 @@ class AudioAnalysisCache(
                         if (m != null) {
                             valid.add(m)
                             tempoIndex.offer(DjTempoMatch.profileOf(m))
+                            selectionIndex.offer(DjSelectionSummary.fromMetrics(m))
                         } else {
                             // De una versión anterior: se reanaliza, pero su tempo sigue sirviendo para elegir.
                             tempoIndex.offer(DjTempoMatch.TempoProfile.fromAnalysisJson(o))
@@ -2249,6 +2382,7 @@ class AudioAnalysisCache(
                     for (m in kept) writeTrackFile(m)
                     for (m in kept.take(maxMemEntries).asReversed()) cache[m.trackId] = m
                     tempoIndex.save()
+                    selectionIndex.save()
                     legacy.delete()
                 }
             }
@@ -2263,7 +2397,9 @@ class AudioAnalysisCache(
         files.map { it to it.lastModified() }
             .sortedBy { it.second }
             .take(files.size - MAX_ENTRIES)
-            .forEach { it.first.delete() }
+            .forEach { (f, _) ->
+                if (f.delete() && diskIndexLoaded) knownDiskFiles.remove(f.name)
+            }
     }
 
     companion object {

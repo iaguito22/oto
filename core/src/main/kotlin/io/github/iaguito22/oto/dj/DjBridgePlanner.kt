@@ -195,8 +195,8 @@ object DjBridgePlanner {
             ?: 0L
 
         // Use the lyrics even when callers have not cached the derived sections yet.
-        val sectionsA = (outgoingVocals + outgoingLyrics?.let { SongSections.of(it.lines) }.orEmpty()).distinct()
-        val sectionsB = (incomingVocals + incomingLyrics?.let { SongSections.of(it.lines) }.orEmpty()).distinct()
+        val sectionsA = if (outgoingVocals.isNotEmpty()) outgoingVocals else outgoingLyrics?.let { SongSections.of(it.lines) }.orEmpty()
+        val sectionsB = if (incomingVocals.isNotEmpty()) incomingVocals else incomingLyrics?.let { SongSections.of(it.lines) }.orEmpty()
         val structureA = SongStructure.analyze(outgoingAudio, sectionsA)
         val structureB = SongStructure.analyze(incomingAudio, sectionsB)
         fun protectsChorus(start: Long, end: Long, entry: Long): Boolean =
@@ -2255,8 +2255,9 @@ object DjBridgePlanner {
         val phaseBounds = if (aligned) {
             val bounds = phaseBoundsB(spec.entryInMs)
             // Con las dos rejillas de la IA y A y B ya en un pulso, el render solo afina (±1/8 de pulso): buscando hasta
-            // medio pulso por los graves se enganchaba a contratiempo (escucha a ciegas del 11/12, `gridPhaseSlackMs`).
-            gridPhaseSlackMs(spec, outgoingAudio, incomingAudio)?.let { w -> max(bounds.first, -w)..min(bounds.last, w) } ?: bounds
+            // medio pulso por los graves se enganchaba a contratiempo (escucha a ciegas del 11/12, `gridPhaseWindowMs`).
+            gridPhaseWindowMs(spec, outgoingAudio, incomingAudio)?.let { w -> max(bounds.first, w.first)..min(bounds.last, w.last) }
+                ?.takeIf { !it.isEmpty() } ?: bounds
         } else null
         return spec.copy(
             tempoNote = tempoNote + (if (spec.introLoopAtBMs >= 0L) ", bucle de la intro de B" else "") +
@@ -2676,13 +2677,23 @@ object DjBridgePlanner {
      * Medido el 11/12 (`BlindMixBench` con solo A y solo B): con la rejilla sola, B queda a ±25–30 ms; el ajuste por
      * graves sin límite se iba a −233 ms o a 131–140 ms en dos de seis cuadres.
      */
-    internal fun gridPhaseSlackMs(spec: DjBridgeSpec, outgoingAudio: AudioMetrics?, incomingAudio: AudioMetrics?): Long? {
+    /**
+     * Desplazamientos de B (ms, como `kickShiftMs`) que el render puede probar cuando las dos rejillas de la IA ya dicen
+     * dónde cae el pulso: ±1/8 de pulso alrededor del pulso de B más cercano a su entrada. Ronda 55 (Una Nota → El
+     * Efecto): B entraba 30 ms antes de su primer pulso (para no pisar su primera palabra), sin ventana, y el render, buscando
+     * por el bombo de una intro casi sin él, la desplazó 416 ms, a contratiempo. Null si A no sale en un pulso o B queda
+     * a más de un cuarto de pulso del suyo.
+     */
+    internal fun gridPhaseWindowMs(spec: DjBridgeSpec, outgoingAudio: AudioMetrics?, incomingAudio: AudioMetrics?): LongRange? {
         if (outgoingAudio?.downbeats.isNullOrEmpty() || incomingAudio?.downbeats.isNullOrEmpty()) return null
         val onBeatA = outgoingAudio!!.nearestBeatMs(spec.cueOutStartMs)?.let { abs(it - spec.cueOutStartMs) <= GRID_ON_BEAT_MS } == true
-        val onBeatB = incomingAudio!!.nearestBeatMs(spec.entryInMs)?.let { abs(it - spec.entryInMs) <= GRID_ON_BEAT_MS } == true
-        if (!onBeatA || !onBeatB) return null
+        if (!onBeatA) return null
+        val beatB = incomingAudio!!.nearestBeatMs(spec.entryInMs) ?: return null
         val period = incomingAudio.localPeriodMs(spec.entryInMs) ?: incomingAudio.beatPeriodMs ?: return null
-        return (period / 8.0).roundToLong().coerceIn(35L, 70L)
+        val off = (beatB - spec.entryInMs).roundToLong()
+        if (abs(off) > period / 4.0) return null
+        val w = (period / 8.0).roundToLong().coerceIn(35L, 70L)
+        return (off - w)..(off + w)
     }
 
     private fun buildSpec(
@@ -3289,7 +3300,7 @@ object DjBridgePlanner {
     /** Compás con pulso ([pulseBars]): golpe en el pulso de la IA o bombo y graves a menos de 10 dB de su mediana. */
     private const val PULSE_KICK_ON_BEAT = 0.5
     private const val PULSE_LEVEL = 0.316
-    /** Lo que puede separarse de su pulso un lado ya cuadrado a la rejilla de la IA (`gridPhaseSlackMs`). */
+    /** Lo que puede separarse A de su pulso para fiarse de la rejilla de la IA (`gridPhaseWindowMs`). */
     private const val GRID_ON_BEAT_MS = 25.0
     /** Con la rejilla de la IA, un tramo con golpe en como mucho esta parte de sus compases es «sin golpe» (`kicksFit`). */
     internal const val BEATLESS_KICK = 0.2

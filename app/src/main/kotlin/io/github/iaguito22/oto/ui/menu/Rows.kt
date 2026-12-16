@@ -175,7 +175,14 @@ fun NowBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
 @Composable
 fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
     val c = Oto.colors
-    val frame = modifier.size(size).clip(if (radius >= size / 2) CircleShape else RoundedCornerShape(radius)).background(c.field)
+    val shape = when {
+        radius >= size / 2 -> CircleShape
+        radius == Radius.sm -> RowShapeSm
+        radius == Radius.md -> RowShapeMd
+        radius == Radius.lg -> RowShapeLg
+        else -> remember(radius) { RoundedCornerShape(radius) }
+    }
+    val frame = modifier.size(size).clip(shape).background(c.field)
     if (url.isNullOrBlank()) {
         Box(frame, contentAlignment = Alignment.Center) {
             Icon(painterResource(io.github.iaguito22.oto.R.drawable.ic_queue_music), null, Modifier.size(size * .44f), tint = c.textFaint)

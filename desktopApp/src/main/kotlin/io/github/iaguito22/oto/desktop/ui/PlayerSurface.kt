@@ -183,7 +183,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     qualityLabel:String? = null, verticalPin:(@Composable () -> Unit)? = null,
     shuffle:Boolean=false, loopMode:io.github.iaguito22.oto.LoopMode=io.github.iaguito22.oto.LoopMode.Off,
     onShuffle:(()->Unit)?=null, onLoop:(()->Unit)?=null,
-    djActive:Boolean=false, djMode:DjMode=DjMode.Normal, djTanda:String?=null,
+    djActive:Boolean=false, djMode:DjMode=DjMode.Club, djTanda:String?=null,
     djFullOnce:Boolean=false, mixing:Boolean=false, mix:MixMark?=null,
     onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null) {
     val pulse = rememberCoverPulse(np.playing,beatEnabled,beat)
@@ -427,10 +427,10 @@ internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,la
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if(hovered && enabled) 1.12f else 1f,Motion.hover(),label="hover")
-    val press by animateFloatAsState(if(pressed && enabled) .82f else 1f,if(pressed) Motion.press() else Motion.release(),label="press")
+    val scale = animateFloatAsState(if(hovered && enabled) 1.12f else 1f,Motion.hover(),label="hover")
+    val press = animateFloatAsState(if(pressed && enabled) .82f else 1f,if(pressed) Motion.press() else Motion.release(),label="press")
     val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(145), label = "actionHover")
-    Box(modifier.size(size).drawBehind { drawCircle(tint.copy(alpha = highlight.value)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
-        Icon(icon,label,Modifier.size(18.dp).graphicsLayer { scaleX=scale*press;scaleY=scale*press },tint=tint)
+    Box(modifier.size(size).drawBehind { val a = highlight.value; if (a > 0.001f) drawCircle(tint.copy(alpha = a)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
+        Icon(icon,label,Modifier.size(18.dp).graphicsLayer { val s = scale.value * press.value; scaleX=s; scaleY=s },tint=tint)
     }
 }

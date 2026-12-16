@@ -82,8 +82,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,6 +113,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -210,7 +215,9 @@ fun MenuSheet(
     val s by vm.state.collectAsStateWithLifecycle()
     val app = LocalContext.current.applicationContext as OtoApp
     val prefs = app.prefs
-    val remoteDevice by app.devices.link.remote.collectAsStateWithLifecycle()
+    val hasRemoteDevice by remember(app) {
+        app.devices.link.remote.map { it != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = app.devices.link.remote.value != null)
     val memory = remember { MenuMemory.of() }
     val history by prefs.history.collectAsStateWithLifecycle(initialValue = null)
     val savedLists by prefs.playlists.collectAsStateWithLifecycle(initialValue = null)
@@ -428,33 +435,45 @@ fun MenuSheet(
                 RoundIcon(R.drawable.ic_settings, selected = settings) { settings = !settings; importing = false; accounting = false; focus.clearFocus() }
             }
 
-            AnimatedContent(
-                targetState = Nav(view, s.pages.size),
-                transitionSpec = {
-                    val deeper = targetState.view.ordinal > initialState.view.ordinal ||
-                        (targetState.view == initialState.view && targetState.depth > initialState.depth)
-                    val d = if (deeper) 1 else -1
-                    (fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) + slideInHorizontally(spring(dampingRatio = 0.85f, stiffness = 420f)) { d * it / 10 }) togetherWith
-                        (fadeOut(tween(Motion.EFFECTS_FAST)) + slideOutHorizontally(tween(Motion.EFFECTS_FAST)) { -d * it / 14 })
-                },
-                // Lo de arriba se desvanece antes de llegar al buscador, en vez de cortarse contra él.
-                modifier = Modifier
+            val fadeColor = androidx.compose.ui.graphics.lerp(Oto.colors.base, Oto.colors.glass.copy(alpha = 1f), 0.22f).copy(alpha = 0.92f)
+            Box(
+                Modifier
                     .weight(1f)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithCache {
                         val fade = 28.dp.toPx()
-                        val brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = size.height - fade, endY = size.height)
+                        val brush = Brush.verticalGradient(listOf(Color.Transparent, fadeColor), startY = size.height - fade, endY = size.height)
                         val topLeft = Offset(0f, size.height - fade)
                         val rectSize = Size(size.width, fade)
                         onDrawWithContent {
                             drawContent()
-                            drawRect(brush, topLeft, rectSize, blendMode = BlendMode.DstOut)
+                            drawRect(brush, topLeft, rectSize)
                         }
                     },
-                label = "menuView",
-            ) { nav ->
-                when (nav.view) {
-                    View.Tabs -> HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, userScrollEnabled = !arranging) { page ->
+            ) {
+                // Mantiene «Tu música» y «Explorar» montados al abrir DJ, listas o Ajustes: volver no recompone toda la biblioteca.
+                val tabsActive = view == View.Tabs
+                val tabsAlpha = animateFloatAsState(if (tabsActive) 1f else 0f, tween(if (tabsActive) Motion.EFFECTS else Motion.EFFECTS_FAST), label = "tabsAlpha")
+                val tabsShift = animateFloatAsState(if (tabsActive) 0f else -1f, spring(dampingRatio = 0.85f, stiffness = 420f), label = "tabsShift")
+                val tabsPlaced by remember { derivedStateOf { tabsActive || tabsAlpha.value > 0.01f } }
+                val playingNow = LocalPlaying.current
+                CompositionLocalProvider(LocalPlaying provides (playingNow && tabsActive)) {
+                    HorizontalPager(
+                        pager,
+                        Modifier
+                            .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                val p = measurable.measure(constraints)
+                                layout(p.width, p.height) {
+                                    p.place(0, if (tabsPlaced) 0 else constraints.maxHeight * 3)
+                                }
+                            }
+                            .graphicsLayer {
+                                alpha = tabsAlpha.value
+                                translationX = tabsShift.value * size.width / 14f
+                            },
+                        beyondViewportPageCount = 0,
+                        userScrollEnabled = !arranging && tabsActive,
+                    ) { page ->
                         val launchDj: (DjMode) -> Unit = { mode ->
                             if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
                             else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
@@ -477,6 +496,26 @@ fun MenuSheet(
                             onChip = vm::onChip, state = exploreList,
                         )
                     }
+                }
+                AnimatedContent(
+                    targetState = if (view == View.Tabs) null else Nav(view, s.pages.size),
+                    transitionSpec = {
+                        val t = targetState
+                        val i = initialState
+                        val deeper = when {
+                            t == null -> false
+                            i == null -> true
+                            else -> t.view.ordinal > i.view.ordinal || (t.view == i.view && t.depth > i.depth)
+                        }
+                        val d = if (deeper) 1 else -1
+                        (fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) + slideInHorizontally(spring(dampingRatio = 0.85f, stiffness = 420f)) { d * it / 10 }) togetherWith
+                            (fadeOut(tween(Motion.EFFECTS_FAST)) + slideOutHorizontally(tween(Motion.EFFECTS_FAST)) { -d * it / 14 })
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "menuView",
+                ) { nav ->
+                    if (nav != null) when (nav.view) {
+                        View.Tabs -> Unit
                     View.Recent -> Recents(
                         recents,
                         onPick = { r ->
@@ -591,6 +630,7 @@ fun MenuSheet(
                         scope.launch { pager.animateScrollToPage(0, animationSpec = Motion.spatial()) }
                     })
                 }
+                }
             }
 
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -634,7 +674,7 @@ fun MenuSheet(
                     onClose()
                 },
                 onSave = { held = null; saving = Saving(h.song.toHeard()) },
-                onRemoteQueue = if (remoteDevice != null) ({
+                onRemoteQueue = if (hasRemoteDevice) ({
                     held = null
                     scope.launch {
                         try {
@@ -676,8 +716,8 @@ fun MenuSheet(
         }
         Floating(djMenu.takeIf { it }, onDismiss = { djMenu = false }) {
             val djSub = when (djMode) {
-                DjMode.Adhd -> "DJ ADHD"
-                DjMode.Club -> "DJ Club"
+                DjMode.Adhd -> "DJ rápido"
+                DjMode.Club -> "DJ"
                 DjMode.Normal -> "Mezcla para ti"
             }
             val startFromMenu: (DjMode) -> Unit = { mode ->
@@ -686,9 +726,8 @@ fun MenuSheet(
                 else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
             }
             FloatHeader({ DjArt(48.dp, source?.kind == "DJ" && np.playing) }, "DJ", djSub)
-            ActionRow(R.drawable.ic_play_arrow, "Iniciar DJ normal") { startFromMenu(DjMode.Normal) }
-            ActionRow(R.drawable.ic_timer, "Iniciar DJ ADHD", trailing = { Text("~50 s", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Adhd) }
-            ActionRow(R.drawable.ic_graphic_eq, "Iniciar DJ Club", trailing = { Text("Club", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Club) }
+            ActionRow(R.drawable.ic_play_arrow, "Iniciar DJ") { startFromMenu(DjMode.Club) }
+            ActionRow(R.drawable.ic_timer, "Iniciar DJ rápido", trailing = { Text("~42 s", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Adhd) }
             ActionRow(R.drawable.ic_graphic_eq, "Modos y géneros") { djMenu = false; vm.openDj() }
             ActionRow(R.drawable.ic_swap_horiz, "Mover") { djMenu = false; arranging = true }
         }
@@ -893,7 +932,7 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 private fun LazyListScope.shelves(list: List<Shelf>, currentId: String?, play: (SongItem) -> Unit, onHold: (SongItem) -> Unit, onOpen: (YTItem) -> Unit) {
     itemsIndexed(list, key = { i, it -> "$i:${it.title}" }) { _, shelf ->
         SectionTitle(shelf.title)
-        val songs = shelf.items.filterIsInstance<SongItem>()
+        val songs = remember(shelf.items) { shelf.items.filterIsInstance<SongItem>() }
         // Solo canciones: en columnas de cuatro, como «Selecciones rápidas» de YouTube Music. Caben ocho a la vista y no
         // se confunden con los álbumes y las listas, que siguen con su carátula grande.
         if (songs.size == shelf.items.size && songs.size > SONGS_PER_COLUMN) SongColumns(songs, currentId, play, onHold)
@@ -909,17 +948,19 @@ private fun LazyListScope.shelves(list: List<Shelf>, currentId: String?, play: (
 @Composable
 private fun SongColumns(songs: List<SongItem>, currentId: String?, play: (SongItem) -> Unit, onHold: (SongItem) -> Unit) {
     val state = rememberLazyListState()
+    val columns = remember(songs) { songs.chunked(SONGS_PER_COLUMN) }
     LazyRow(
         state = state,
         flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start),
         contentPadding = PaddingValues(horizontal = Space.sm),
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        itemsIndexed(songs.chunked(SONGS_PER_COLUMN), key = { i, _ -> i }) { _, column ->
+        itemsIndexed(columns, key = { i, _ -> i }) { _, column ->
             // Lo justo para que asome la siguiente columna.
             Column(Modifier.fillParentMaxWidth(0.86f)) {
                 column.forEach { song ->
-                    SongRow(song.title, song.artists.joinToString { it.name }, song.thumbnail, song.id == currentId, onClick = { play(song) }, onLongClick = { onHold(song) })
+                    val artistLine = remember(song.artists) { song.artists.joinToString { it.name } }
+                    SongRow(song.title, artistLine, song.thumbnail, song.id == currentId, onClick = { play(song) }, onLongClick = { onHold(song) })
                 }
             }
         }
@@ -989,6 +1030,9 @@ private fun SmartView(list: LocalPlaylist, currentId: String?, onBack: () -> Uni
     }
 }
 
+private val MenuCardShape = RoundedCornerShape(Radius.lg)
+private val MenuCardTitleStyle = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Card(item: YTItem, current: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
@@ -998,21 +1042,23 @@ private fun Card(item: YTItem, current: Boolean, onClick: () -> Unit, onLongClic
     Column(
         Modifier
             .width(size + Space.md)
-            .clip(RoundedCornerShape(Radius.lg))
+            .clip(MenuCardShape)
             .combinedClickable(remember { MutableInteractionSource() }, ripple(color = c.text), onLongClick = onLongClick, onClick = onClick)
             .padding(Space.xs + 2.dp),
         horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         Art(item.thumbnail, size, if (round) size else Radius.md)
         Spacer(Modifier.height(Space.sm))
-        Text(item.title, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = if (current) c.accent else c.text, maxLines = if (round) 1 else 2,
+        Text(item.title, style = MenuCardTitleStyle, color = if (current) c.accent else c.text, maxLines = if (round) 1 else 2,
             overflow = TextOverflow.Ellipsis, textAlign = if (round) TextAlign.Center else TextAlign.Start)
-        val sub = when (item) {
-            is SongItem -> item.artists.joinToString { it.name }
-            is AlbumItem -> listOfNotNull("Álbum", item.year?.toString()).joinToString(" · ")
-            is PlaylistItem -> item.author?.name ?: "Lista"
-            is ArtistItem -> "Artista"
-            else -> ""
+        val sub = remember(item) {
+            when (item) {
+                is SongItem -> item.artists.joinToString { it.name }
+                is AlbumItem -> listOfNotNull("Álbum", item.year?.toString()).joinToString(" · ")
+                is PlaylistItem -> item.author?.name ?: "Lista"
+                is ArtistItem -> "Artista"
+                else -> ""
+            }
         }
         Text(sub, style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -1582,48 +1628,56 @@ private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack
         val app = LocalContext.current.applicationContext as OtoApp
         val state by app.importer.state.collectAsStateWithLifecycle()
         val session by app.account.session.collectAsStateWithLifecycle()
-        // Con scroll: con el texto grande del sistema no cabe todo.
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.xs)) {
-            SettingsGroup("Cuenta y conexión") {
-                SettingRow(
-                    R.drawable.ic_account_circle,
-                    "Cuenta de YouTube Music",
-                    session?.let { listOfNotNull(it.name.ifEmpty { null }, it.email).joinToString(" · ").ifEmpty { "Has entrado" } }
-                        ?: "Sin cuenta: recomendaciones de visitante",
-                    onClick = onAccount,
-                )
-                SettingsDivider()
-                SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onClick = onImport)
-                SettingsDivider()
-                SettingRow(R.drawable.ic_link_devices, "Dispositivos", "Conectar con Oto Desktop en la red local") { onDevices() }
-            }
-            SettingsGroup("Audio") { AudioSettings(app.prefs) }
-            SettingsGroup("Reproducción") {
-                SmartMixRow(app.prefs)
-                SettingsDivider()
-                CrossfadeRow(app.prefs)
-                SettingsDivider()
-                StemMixRow(app)
-                SettingsDivider()
-                PlaybackSettings(app.prefs)
-            }
-            SettingsGroup("Apariencia") { ScreenSettings(app.prefs) }
-            SettingsGroup("Almacenamiento") { SpaceRow(app) }
-            SettingsGroup("Oto") {
-                if (io.github.iaguito22.oto.ui.isla.supportsAndroidUpdates) {
-                    val checkUpdates by app.prefs.checkUpdates.collectAsStateWithLifecycle(initialValue = true)
-                    val scope = rememberCoroutineScope()
-                    ToggleRow(R.drawable.ic_download, "Buscar actualizaciones", "Avisa cuando hay una versión nueva de Oto.", checkUpdates) {
-                        scope.launch { app.prefs.setCheckUpdates(!checkUpdates) }
-                    }
+        // LazyColumn: evita componer y medir todos los grupos de ajustes a la vez al abrir o hacer scroll.
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = Space.xs)) {
+            item(key = "account") {
+                SettingsGroup("Cuenta y conexión") {
+                    SettingRow(
+                        R.drawable.ic_account_circle,
+                        "Cuenta de YouTube Music",
+                        session?.let { listOfNotNull(it.name.ifEmpty { null }, it.email).joinToString(" · ").ifEmpty { "Has entrado" } }
+                            ?: "Sin cuenta: recomendaciones de visitante",
+                        onClick = onAccount,
+                    )
+                    SettingsDivider()
+                    SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onClick = onImport)
+                    SettingsDivider()
+                    SettingRow(R.drawable.ic_link_devices, "Dispositivos", "Conectar con Oto Desktop en la red local") { onDevices() }
                 }
-                SettingRow(R.drawable.ic_swipe_up, "Ver los gestos otra vez", "Tutorial de inicio", onClick = onTutorial)
             }
-            // Al final de todo, no fijo debajo de los ajustes.
-            Text(
-                "Oto ${BuildConfig.VERSION_NAME} · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
-                style = OtoType.rowSub, color = c.textFaint, modifier = Modifier.padding(start = Space.md, end = Space.md, top = Space.lg, bottom = Space.lg),
-            )
+            item(key = "audio") { SettingsGroup("Audio") { AudioSettings(app.prefs) } }
+            item(key = "playback") {
+                SettingsGroup("Reproducción") {
+                    SmartMixRow(app.prefs)
+                    SettingsDivider()
+                    CrossfadeRow(app.prefs)
+                    SettingsDivider()
+                    StemMixRow(app)
+                    SettingsDivider()
+                    PlaybackSettings(app.prefs)
+                }
+            }
+            item(key = "appearance") { SettingsGroup("Apariencia") { ScreenSettings(app.prefs) } }
+            item(key = "storage") { SettingsGroup("Almacenamiento") { SpaceRow(app) } }
+            item(key = "about") {
+                SettingsGroup("Oto") {
+                    if (io.github.iaguito22.oto.ui.isla.supportsAndroidUpdates) {
+                        val checkUpdates by app.prefs.checkUpdates.collectAsStateWithLifecycle(initialValue = true)
+                        val scope = rememberCoroutineScope()
+                        ToggleRow(R.drawable.ic_download, "Buscar actualizaciones", "Avisa cuando hay una versión nueva de Oto.", checkUpdates) {
+                            scope.launch { app.prefs.setCheckUpdates(!checkUpdates) }
+                        }
+                    }
+                    SettingRow(R.drawable.ic_swipe_up, "Ver los gestos otra vez", "Tutorial de inicio", onClick = onTutorial)
+                }
+            }
+            item(key = "footer") {
+                // Al final de todo, no fijo debajo de los ajustes.
+                Text(
+                    "Oto ${BuildConfig.VERSION_NAME} · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
+                    style = OtoType.rowSub, color = c.textFaint, modifier = Modifier.padding(start = Space.md, end = Space.md, top = Space.lg, bottom = Space.lg),
+                )
+            }
         }
     }
 }
@@ -2082,8 +2136,8 @@ private fun YourMusic(
             }
         }
         val djSub = when {
-            dj && djMode == DjMode.Adhd -> "DJ ADHD"
-            dj && djMode == DjMode.Club -> "DJ Club"
+            dj && djMode == DjMode.Adhd -> "DJ rápido"
+            dj && djMode == DjMode.Club -> "Temas enteros"
             dj -> "Pinchando"
             else -> "Mezcla para ti"
         }
