@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -19,36 +20,72 @@ import coil3.toBitmap
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import io.github.iaguito22.oto.R
 import kotlinx.coroutines.runBlocking
 
-/** Android Auto necesita una URI local que pueda abrir desde su propio proceso. */
+/**
+ * Android Auto necesita una URI local que pueda abrir desde su propio proceso.
+ *
+ * La URI lleva dentro la dirección original (`?u=`), así sigue valiendo aunque Android cierre la app y el coche la pida
+ * más tarde. Cada carátula se guarda una vez en disco (JPEG pequeño) y los iconos de las pestañas se dibujan una vez.
+ */
 class CarArtworkProvider : ContentProvider() {
     override fun onCreate() = true
-    override fun getType(uri: Uri) = "image/png"
+    override fun getType(uri: Uri) = if (uri.pathSegments.firstOrNull() == IMG) "image/jpeg" else "image/png"
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("Solo lectura")
         val ctx = context ?: throw FileNotFoundException("Sin contexto")
         val tile = CarTile.entries.firstOrNull { it.key == uri.lastPathSegment }
-        val image = if (tile != null) {
-            tile.render(ctx)
-        } else {
-            val url = images[uri.lastPathSegment] ?: throw FileNotFoundException("Carátula desconocida")
+        val file = when {
+            tile != null -> tileFile(ctx, tile)
+            uri.pathSegments.firstOrNull() == IMG -> coverFile(ctx, uri) ?: tileFile(ctx, CarTile.Track)
+            // URIs de versiones anteriores (sin la dirección dentro): mejor el icono genérico que un hueco.
+            else -> tileFile(ctx, CarTile.Track)
+        }
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    private fun tileFile(ctx: Context, tile: CarTile): File {
+        val file = File(dir(ctx), "tile-${tile.key}-v$TILE_VERSION.png")
+        if (!file.isFile) writeAtomically(file) { tile.render(ctx).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return file
+    }
+
+    private fun coverFile(ctx: Context, uri: Uri): File? {
+        val url = uri.getQueryParameter(URL_PARAM)?.takeIf(::allowed) ?: return null
+        val file = File(dir(ctx), "${hash(url)}.jpg")
+        if (file.isFile) {
+            file.setLastModified(System.currentTimeMillis())
+            return file
+        }
+        val bitmap = runCatching {
             runBlocking {
-                val request = ImageRequest.Builder(ctx).data(url.resize(320)).size(320).allowHardware(false).build()
+                val request = ImageRequest.Builder(ctx).data(url.resize(SIZE)).size(SIZE).allowHardware(false).build()
                 ctx.imageLoader.execute(request).image?.toBitmap()
-            } ?: CarTile.Track.render(ctx)
-        }
-        // Un archivo temporal independiente evita que dos peticiones simultáneas se sobrescriban.
-        val file = File.createTempFile("oto-car-art-", ".png", ctx.cacheDir)
+            }
+        }.getOrNull() ?: return null
+        writeAtomically(file) { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+        trim(file.parentFile)
+        return file
+    }
+
+    /** Un archivo temporal y luego renombrado: dos peticiones a la vez no se pisan ni leen uno a medias. */
+    private fun writeAtomically(file: File, write: (java.io.OutputStream) -> Unit) {
+        val tmp = File.createTempFile("w-", ".tmp", file.parentFile)
         try {
-            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            tmp.outputStream().use(write)
+            if (!tmp.renameTo(file) && !file.isFile) throw FileNotFoundException("No se pudo guardar ${file.name}")
         } finally {
-            file.delete()
+            tmp.delete()
         }
+    }
+
+    /** Las carátulas menos usadas se borran cuando hay demasiadas (cada una ocupa unos 20 kB). */
+    private fun trim(dir: File?) {
+        val covers = dir?.listFiles { f -> f.name.endsWith(".jpg") } ?: return
+        if (covers.size <= MAX_COVERS) return
+        covers.sortedBy { it.lastModified() }.take(covers.size - MAX_COVERS * 3 / 4).forEach { it.delete() }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
@@ -57,15 +94,35 @@ class CarArtworkProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
 
     companion object {
-        private val images = ConcurrentHashMap<String, String>()
+        private const val IMG = "img"
+        private const val URL_PARAM = "u"
+        private const val SIZE = 320
+        private const val JPEG_QUALITY = 88
+        private const val MAX_COVERS = 600
+        /** Subirlo cuando cambie el dibujo de las pestañas, para no servir las guardadas. */
+        private const val TILE_VERSION = 2
 
-        internal fun tileUri(context: Context, tile: CarTile): Uri = Uri.Builder()
-            .scheme("content").authority("${context.packageName}.car-artwork").appendPath(tile.key).build()
+        private fun dir(ctx: Context) = File(ctx.cacheDir, "car-art").apply { mkdirs() }
 
+        private fun hash(url: String) = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).toHexString()
+
+        /** Solo carátulas de internet: el proveedor es público y no debe abrir archivos ni otras URIs. */
+        private fun allowed(url: String) = url.startsWith("https://") || url.startsWith("http://")
+
+        private fun base(context: Context) = Uri.Builder().scheme("content").authority("${context.packageName}.car-artwork")
+
+        internal fun tileUri(context: Context, tile: CarTile): Uri = base(context).appendPath(tile.key).build()
+
+        /** La carátula de [url] para el coche; si no es de internet, el icono de canción. */
         fun uri(context: Context, url: String): Uri {
-            val id = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).toHexString()
-            images[id] = url
-            return Uri.Builder().scheme("content").authority("${context.packageName}.car-artwork").appendPath(id).build()
+            if (!allowed(url)) return tileUri(context, CarTile.Track)
+            return base(context).appendPath(IMG).appendPath(hash(url)).appendQueryParameter(URL_PARAM, url).build()
+        }
+
+        /** La dirección original de una carátula del coche, para que lo que suene use la de siempre; null si no es suya. */
+        fun originalUrl(context: Context, uri: Uri?): String? {
+            if (uri == null || uri.authority != "${context.packageName}.car-artwork") return null
+            return uri.getQueryParameter(URL_PARAM)
         }
     }
 }
@@ -74,35 +131,65 @@ class CarArtworkProvider : ContentProvider() {
 internal enum class CarTile(val key: String, val icon: Int, val hue: Float? = null) {
     Library("library", R.drawable.ic_library_music),
     Recent("recent", R.drawable.ic_history),
-    Dj("dj", R.drawable.ic_graphic_eq, 186f),
-    Mix("mix", R.drawable.ic_headphones, 186f),
-    ShortMix("short", R.drawable.ic_timer, 32f),
-    Club("club", R.drawable.ic_speaker, 267f),
-    Genre("genre", R.drawable.ic_graphic_eq, 216f),
-    Likes("likes", R.drawable.ic_favorite, 346f),
-    Folder("folder", R.drawable.ic_folder, 202f),
-    Track("track", R.drawable.ic_library_music, 186f),
-    Playlist("list", R.drawable.ic_queue_music, 186f),
-    Play("play", R.drawable.ic_play_arrow, 186f),
-    Shuffle("shuffle", R.drawable.ic_shuffle, 232f);
+    DjTab("dj_tab", R.drawable.ic_graphic_eq),
+    DownloadsTab("downloads_tab", R.drawable.ic_download_done),
+    Mix("mix", R.drawable.ic_headphones, 192f),
+    ShortMix("short", R.drawable.ic_timer, 28f),
+    Genre("genre", R.drawable.ic_graphic_eq, 218f),
+    Likes("likes", R.drawable.ic_favorite, 344f),
+    Downloads("downloads", R.drawable.ic_download_done, 156f),
+    Folder("folder", R.drawable.ic_folder, 206f),
+    Track("track", R.drawable.ic_library_music, 196f),
+    Playlist("list", R.drawable.ic_queue_music, 250f),
+    Play("play", R.drawable.ic_play_arrow, 152f),
+    Shuffle("shuffle", R.drawable.ic_shuffle, 272f);
 
     fun render(context: Context): Bitmap {
         val bitmap = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        // Las dos pestañas usan un icono transparente para que el anfitrión pueda teñirlo.
+        // Las pestañas principales usan un icono transparente para que Android Auto lo tiña con el tema del coche.
         if (hue != null) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.shader = LinearGradient(0f, 0f, 250f, 320f,
-                Color.HSVToColor(floatArrayOf(hue, .62f, .52f)),
-                Color.HSVToColor(floatArrayOf(hue + 14f, .48f, .16f)), Shader.TileMode.CLAMP)
+            // Fondo profundo con degradado diagonal elegante y alto contraste día/noche.
+            paint.shader = LinearGradient(
+                0f, 0f, 320f, 320f,
+                intArrayOf(
+                    Color.HSVToColor(floatArrayOf(hue, .66f, .44f)),
+                    Color.HSVToColor(floatArrayOf((hue + 14f) % 360f, .58f, .24f)),
+                    Color.HSVToColor(floatArrayOf((hue + 24f) % 360f, .52f, .13f)),
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
             canvas.drawPaint(paint)
+            // Foco radial suave detrás del icono para dar profundidad visual.
+            paint.shader = RadialGradient(
+                148f, 136f, 195f,
+                intArrayOf(
+                    Color.HSVToColor(92, floatArrayOf(hue, .45f, .95f)),
+                    Color.HSVToColor(0, floatArrayOf(hue, .45f, .95f)),
+                ),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawPaint(paint)
+            // Aros concéntricos muy sutiles + viñeta inferior.
             paint.shader = null
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f
-            paint.color = Color.argb(26, 255, 255, 255)
-            for (radius in 110..170 step 20) canvas.drawCircle(160f, 160f, radius.toFloat(), paint)
+            paint.strokeWidth = 2.5f
+            paint.color = Color.argb(22, 255, 255, 255)
+            canvas.drawCircle(160f, 160f, 108f, paint)
+            canvas.drawCircle(160f, 160f, 146f, paint)
         }
-        val inset = if (hue == null) 0 else 76
+        val inset = if (hue == null) 0 else 86
+        if (hue != null) {
+            val shadow = context.getDrawable(icon)?.constantState?.newDrawable()?.mutate()
+            if (shadow != null) {
+                shadow.setTint(Color.argb(80, 0, 0, 0))
+                shadow.setBounds(inset, inset + 6, 320 - inset, 320 - inset + 6)
+                shadow.draw(canvas)
+            }
+        }
         val drawable = context.getDrawable(icon)?.mutate() ?: throw FileNotFoundException("Icono no disponible")
         drawable.setTint(Color.WHITE)
         drawable.setBounds(inset, inset, 320 - inset, 320 - inset)

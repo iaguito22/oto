@@ -11,13 +11,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.animation.core.Spring
@@ -35,11 +34,18 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -440,9 +446,17 @@ private fun MixTransitionBadgeSlot(connection: PlayerConnection, active: Boolean
     }
 }
 
+private val AndroidMixPrepPhrases = listOf(
+    "Preparando la mezcla…",
+    "Escuchando el pulso…",
+    "Buscando el mejor cruce…",
+    "Esculpiendo la transición…",
+    "Afinando el empalme…",
+)
+
 /**
- * Cómo entra la siguiente: mientras el puente se prepara, «Preparando la mezcla» con un punto que late; lista, su
- * estilo y «lista»; sin puente (en vivo), solo el estilo.
+ * Cómo entra la siguiente: mientras el puente se prepara, frases «pensando» con pulso suave y barrita
+ * indeterminada (sin coste cuando está oculto o ya lista); lista, su estilo y «lista»; sin puente (en vivo), solo el estilo.
  */
 @Composable
 private fun MixTransitionBadge(
@@ -455,51 +469,121 @@ private fun MixTransitionBadge(
     val preparing = mix?.preparing == true
     val ready = mix?.ready == true
     val styleLabel = mix?.styleLabel ?: style?.label
-    val label = when {
-        preparing -> "Preparando la mezcla"
-        ready && styleLabel != null -> "$styleLabel · lista"
-        ready -> "Mezcla lista"
-        styleLabel != null -> styleLabel
-        else -> return
-    }
+    if (!preparing && !ready && styleLabel == null) return
+
     val fg = if (ready) c.accent else c.textMuted
     val bg = if (ready) c.accent.copy(alpha = 0.16f) else c.field
-    Row(
+    val shape = RoundedCornerShape(if (preparing) 10.dp else 999.dp)
+
+    Box(
         modifier
-            .clip(CircleShape)
+            .clip(shape)
             .background(bg)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
             .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 500f)),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (preparing) {
-            if (active) {
-                val pulse = rememberInfiniteTransition(label = "mixPrep")
-                val a by pulse.animateFloat(
-                    0.25f, 1f,
-                    infiniteRepeatable(tween(700, easing = Motion.Standard), RepeatMode.Reverse),
-                    label = "mixPrepDot",
-                )
-                Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(c.accent))
-            } else {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(c.accent))
+            var step by remember { mutableIntStateOf(0) }
+            LaunchedEffect(active) {
+                if (!active) return@LaunchedEffect
+                while (true) {
+                    kotlinx.coroutines.delay(3_600L)
+                    step++
+                }
+            }
+            val phase = remember { mutableFloatStateOf(0f) }
+            LaunchedEffect(active) {
+                if (!active) {
+                    phase.floatValue = 0f
+                    return@LaunchedEffect
+                }
+                val t0 = System.nanoTime()
+                while (true) {
+                    phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
+                    kotlinx.coroutines.delay(50L)
+                }
+            }
+            val phrase = AndroidMixPrepPhrases[step % AndroidMixPrepPhrases.size]
+            val shimmerEnd = remember(c.accent) { lerp(c.accent, Color.White, 0.28f) }
+
+            Column(
+                modifier = Modifier.widthIn(min = 132.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Canvas(Modifier.size(7.dp)) {
+                        val t = if (active) phase.floatValue else 0f
+                        val pulse = if (active) (0.45f + 0.55f * (0.5f - 0.5f * kotlin.math.cos(t * 2.8f))) else 0.85f
+                        drawCircle(c.accent.copy(alpha = pulse))
+                    }
+                    AnimatedContent(
+                        targetState = phrase,
+                        transitionSpec = {
+                            (fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) + slideInVertically(tween(Motion.EFFECTS)) { it / 3 }) togetherWith
+                                (fadeOut(tween(Motion.EFFECTS_FAST)) + slideOutVertically(tween(Motion.EFFECTS_FAST)) { -it / 3 }) using
+                                SizeTransform(clip = false)
+                        },
+                        label = "mixBadgeText",
+                    ) { text ->
+                        Text(
+                            text,
+                            style = MixBadgeTextStyle,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Canvas(Modifier.fillMaxWidth().height(2.dp).clip(CircleShape)) {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) return@Canvas
+                    val radius = CornerRadius(h * 0.5f, h * 0.5f)
+                    drawRoundRect(Color.White.copy(alpha = 0.09f), cornerRadius = radius)
+                    val bandW = (w * 0.4f).coerceAtLeast(h * 3f)
+                    val centerX = if (active) {
+                        val u = (phase.floatValue * 0.52f) % 1f
+                        val eased = 0.5f - 0.5f * kotlin.math.cos(u * kotlin.math.PI.toFloat())
+                        -bandW * 0.35f + eased * (w + bandW * 0.7f)
+                    } else w * 0.5f
+                    val startX = (centerX - bandW * 0.5f).coerceAtLeast(0f)
+                    val endX = (centerX + bandW * 0.5f).coerceAtMost(w)
+                    if (endX > startX + 1f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color.Transparent, c.accent.copy(alpha = 0.85f), shimmerEnd, Color.Transparent),
+                                startX = centerX - bandW * 0.5f,
+                                endX = centerX + bandW * 0.5f,
+                            ),
+                            topLeft = Offset(startX, 0f),
+                            size = Size(endX - startX, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
             }
         } else {
-            Icon(painterResource(R.drawable.ic_transition_fade), contentDescription = null, modifier = Modifier.size(11.dp), tint = fg)
-        }
-        AnimatedContent(
-            targetState = label,
-            transitionSpec = { fadeIn(tween(Motion.EFFECTS, delayMillis = 60)) togetherWith fadeOut(tween(Motion.EFFECTS_FAST)) using SizeTransform(clip = false) },
-            label = "mixBadgeText",
-        ) { text ->
-            Text(
-                text,
-                style = MixBadgeTextStyle,
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val label = when {
+                ready && styleLabel != null -> "$styleLabel · lista"
+                ready -> "Mezcla lista"
+                else -> styleLabel!!
+            }
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_transition_fade), contentDescription = null, modifier = Modifier.size(11.dp), tint = fg)
+                Text(
+                    label,
+                    style = MixBadgeTextStyle,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

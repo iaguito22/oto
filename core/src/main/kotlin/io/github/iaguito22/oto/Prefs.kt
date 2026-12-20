@@ -43,6 +43,7 @@ private val SPOTS = stringPreferencesKey("shelf_spots")
 private val CLOUD = stringPreferencesKey("cloud")
 private val CLOUD_SELECTION = stringPreferencesKey("cloud_selection")
 private val QUALITY = stringPreferencesKey("audio_quality")
+private val CAR_QUALITY = stringPreferencesKey("car_audio_quality")
 private val DATA_SAVER = booleanPreferencesKey("data_saver")
 private val RAM_SAVER = booleanPreferencesKey("ram_saver")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates")
@@ -54,6 +55,7 @@ private val CROSSFADE = intPreferencesKey("crossfade")
 private val SMART_MIX = booleanPreferencesKey("smart_mix")
 private val SMART_MIX_MODE = stringPreferencesKey("smart_mix_mode")
 private val SMART_MIX_SECONDS = intPreferencesKey("smart_mix_seconds")
+private val STEM_INTRO_DONE = booleanPreferencesKey("stem_intro_mixing_done")
 private val STEM_MIX_MODE = stringPreferencesKey("stem_mix_mode")
 private val DJ_MOOD = stringPreferencesKey("dj_mood")
 private val DJ_MODE = stringPreferencesKey("dj_mode")
@@ -63,6 +65,9 @@ private val DROP_STYLE = stringPreferencesKey("drop_style")
 private val COVER_BEAT = booleanPreferencesKey("cover_beat")
 private val DOWNLOAD_LISTS = stringSetPreferencesKey("download_lists")
 private val DOWNLOAD_SONGS = stringPreferencesKey("download_songs")
+
+/** Datos mínimos para guardar una lista importada en lote con [Prefs.importPlaylists]. */
+data class ImportedPlaylist(val from: String, val name: String, val songs: List<Heard>, val at: Int, val folder: String? = null)
 
 /** Lo que se fija arriba en Tus listas: el id de una lista o «d:» y el nombre de una carpeta. */
 fun pinKey(list: LocalPlaylist) = list.folder?.let { "d:$it" } ?: list.id
@@ -84,6 +89,12 @@ enum class SmartMixMode(val label: String) {
 /** Uso de IA local (MDX-Net ONNX) para separar voz e instrumental en transiciones y mashups. */
 enum class StemMixMode(val label: String) {
     Off("No"), DjOnly("Solo DJ"), Always("Siempre");
+
+    val introLabel: String get() = when (this) {
+        Off -> "Sin separación"
+        DjOnly -> "Solo en el DJ"
+        Always -> "DJ y listas con mezcla inteligente"
+    }
 
     fun allows(isDj: Boolean) = this == Always || (this == DjOnly && isDj)
 }
@@ -118,8 +129,12 @@ data class LocalPlaylist(val id: String, val name: String, val songs: List<Heard
  */
 enum class QualityMode { Auto, Max }
 
-/** Cómo se ve la gota: un aro fino del color de acento, como la huella de los Nothing, o la gota líquida. */
-enum class DropStyle { Ring, Liquid }
+/**
+ * Cómo se ve la gota: un aro fino del color de acento, como la huella de los Nothing, o la gota líquida. Buttons
+ * la cambia por botones de siempre (anterior, pausa, siguiente; Menú, Letra y Cola) para quien no se lleva bien
+ * con los gestos.
+ */
+enum class DropStyle { Ring, Liquid, Buttons }
 
 /** Bucle: apagado, la lista entera o solo la canción que suena. */
 enum class LoopMode { Off, All, One }
@@ -163,6 +178,15 @@ class Prefs(
 
     suspend fun setQuality(mode: QualityMode) {
         store.edit { it[QUALITY] = mode.name }
+    }
+
+    /** Con qué calidad suena con Android Auto conectado; null: la misma que en el móvil ([quality]). */
+    val carQuality: Flow<QualityMode?> = store.data
+        .map { p -> QualityMode.entries.firstOrNull { it.name == p[CAR_QUALITY] } }
+        .distinctUntilChanged()
+
+    suspend fun setCarQuality(mode: QualityMode?) {
+        store.edit { if (mode == null) it.remove(CAR_QUALITY) else it[CAR_QUALITY] = mode.name }
     }
 
     /** Con datos móviles, la calidad baja aunque la conexión dé para más. */
@@ -226,6 +250,20 @@ class Prefs(
     val stemMixMode: Flow<StemMixMode> = store.data.map { preferences ->
         StemMixMode.entries.firstOrNull { it.name == preferences[STEM_MIX_MODE] } ?: StemMixMode.DjOnly
     }.distinctUntilChanged()
+
+    /** Solo en la primera apertura tras actualizar. Las instalaciones nuevas tienen su bienvenida. */
+    suspend fun shouldOfferStems(updating: Boolean): Boolean {
+        if (store.data.first()[STEM_INTRO_DONE] == true) return false
+        if (!updating) finishStemIntro(null)
+        return updating
+    }
+
+    suspend fun finishStemIntro(mode: StemMixMode?) {
+        store.edit {
+            if (mode != null) it[STEM_MIX_MODE] = mode.name
+            it[STEM_INTRO_DONE] = true
+        }
+    }
 
     suspend fun setStemMixMode(mode: StemMixMode) {
         store.edit { it[STEM_MIX_MODE] = mode.name }
@@ -526,13 +564,36 @@ class Prefs(
     }
 
     /**
-     * Una lista traída de Spotify. Si ya se importó antes (mismo [from]), se rehace en su sitio con lo nuevo; si no,
-     * entra en la posición [at], para que un lote quede en el mismo orden que en Spotify.
+     * Una lista traída de Spotify o YouTube Music. Si ya se importó antes (mismo [from]), se rehace en su sitio con lo
+     * nuevo; si no, entra en la posición [at], para que un lote quede en el mismo orden que en origen.
      */
-    suspend fun importPlaylist(from: String, name: String, songs: List<Heard>, at: Int, folder: String? = null) = editLists { l ->
-        val clean = songs.distinctBy { it.id }
-        if (l.any { it.from == from }) l.map { if (it.from == from) it.copy(name = name, songs = clean, folder = folder ?: it.folder) else it }
-        else l.toMutableList().apply { add(at.coerceIn(0, size), LocalPlaylist(UUID.randomUUID().toString(), name, clean, from, folder)) }
+    suspend fun importPlaylist(from: String, name: String, songs: List<Heard>, at: Int, folder: String? = null) =
+        importPlaylists(listOf(ImportedPlaylist(from, name, songs, at, folder)))
+
+    /** Varias listas importadas en una sola escritura de DataStore: evita reserializar todo el JSON 30 veces seguidas. */
+    suspend fun importPlaylists(batch: List<ImportedPlaylist>, merge: Boolean = false) {
+        if (batch.isEmpty()) return
+        editLists { initial ->
+            val current = initial.toMutableList()
+            for (item in batch) {
+                val clean = item.songs.distinctBy { it.id }
+                val idx = current.indexOfFirst { it.from == item.from }
+                if (idx >= 0) {
+                    val prev = current[idx]
+                    current[idx] = if (merge) {
+                        prev.copy(songs = (prev.songs + clean).distinctBy { it.id })
+                    } else {
+                        prev.copy(name = item.name, songs = clean, folder = item.folder ?: prev.folder)
+                    }
+                } else {
+                    current.add(
+                        item.at.coerceIn(0, current.size),
+                        LocalPlaylist(UUID.randomUUID().toString(), item.name, clean, item.from, item.folder),
+                    )
+                }
+            }
+            current
+        }
     }
 
     /** Tus listas en el orden de [ids] (las que no estén, detrás, como estaban). */

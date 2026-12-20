@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -172,7 +173,7 @@ class MobileConnection(private val app: OtoApp) {
         val secret = json.getString("secret")
         enabled = true; player.connect()
         if (isOnWifi()) {
-            link.connect(host, port, secret)
+            link.connect(host, port, secret, app.idleWork::awaitAllowed)
         } else {
             link.pauseReconnect()
         }
@@ -182,7 +183,13 @@ class MobileConnection(private val app: OtoApp) {
             val discovery = LocalDiscovery(app.scope)
             var backoffMs = 5_000L
             while (isActive) {
+                if (link.remote.value != null) {
+                    backoffMs = 5_000L
+                    link.remote.first { it == null }
+                    continue
+                }
                 delay(backoffMs)
+                app.idleWork.awaitAllowed()
                 if (link.remote.value != null) {
                     backoffMs = 5_000L
                     continue
@@ -193,7 +200,7 @@ class MobileConnection(private val app: OtoApp) {
                 }
                 val found = discovery.find(json.getString("identity"))
                 if (found != null) {
-                    link.connect(found.first, found.second, secret)
+                    link.connect(found.first, found.second, secret, app.idleWork::awaitAllowed)
                     backoffMs = 5_000L
                 } else {
                     backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
@@ -208,7 +215,7 @@ class MobileConnection(private val app: OtoApp) {
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 if (enabled && isOnWifi() && link.remote.value == null) {
-                    link.connect(host, port, secret)
+                    link.connect(host, port, secret, app.idleWork::awaitAllowed)
                 }
             }
             override fun onLost(network: android.net.Network) {

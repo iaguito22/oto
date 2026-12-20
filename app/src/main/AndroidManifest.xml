@@ -21,6 +21,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Oto">
 
+        <!-- Bibliotecas nativas opcionales de Qualcomm para acelerar stems ONNX en GPU (OpenCL) / NPU (Hexagon). -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libQnnHtp.so" android:required="false" />
+        <uses-native-library android:name="libQnnHtpV69Stub.so" android:required="false" />
+
         <activity android:name=".remote.DevicesActivity" android:exported="false" />
         <service android:name=".remote.ConnectionService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <provider
@@ -48,6 +54,14 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- Play con la app cerrada (cascos, el coche por Bluetooth, los controles del sistema): retoma lo último. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".playback.DownloadsService"
             android:exported="false"

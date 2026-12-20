@@ -19,6 +19,22 @@ import java.io.File
 import java.nio.file.Files
 
 class DjPrefsTest {
+    @Test fun cleanInstallSkipsTheUpdatePromptPermanently() = runBlocking {
+        val dir = Files.createTempDirectory("oto-stems-fresh").toFile()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        try {
+            fun store(name: String) = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name.preferences_pb") })
+            val prefs = Prefs(store("main"), store("lists"))
+            assertFalse(prefs.shouldOfferStems(updating = false))
+            assertFalse(prefs.shouldOfferStems(updating = true))
+            assertEquals(StemMixMode.DjOnly, prefs.stemMixMode.first())
+        } finally {
+            job.cancelAndJoin()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun smartMixMoodAndModePersistWithSensibleDefaults() = runBlocking {
         val dir = Files.createTempDirectory("oto-dj-prefs").toFile()
@@ -29,6 +45,11 @@ class DjPrefsTest {
         )
         try {
             var prefs = createPrefs()
+            assertTrue(prefs.shouldOfferStems(updating = true))
+            prefs.finishStemIntro(StemMixMode.Always)
+            assertFalse(prefs.shouldOfferStems(updating = true))
+            assertEquals(StemMixMode.Always, prefs.stemMixMode.first())
+            prefs.setStemMixMode(StemMixMode.DjOnly)
             // Defaults sensatos y compatibilidad con crossfade existente.
             assertEquals(DEFAULT_CROSSFADE, prefs.crossfade.first())
             assertEquals(listOf(0, 5, 10, 15, 20), SMART_MIX_CHOICES)

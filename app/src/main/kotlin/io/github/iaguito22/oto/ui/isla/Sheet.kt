@@ -81,9 +81,13 @@ class SheetState(private val scope: CoroutineScope) {
     var origin by mutableStateOf<Offset?>(null)
         private set
 
-    fun open(k: SheetKind, from: Offset? = null) {
+    /** Abierta desde un botón (ver [DropButtons]) se cierra en él, no en la gota. */
+    private var backToOrigin = false
+
+    fun open(k: SheetKind, from: Offset? = null, back: Boolean = false) {
         kind = k
         origin = from
+        backToOrigin = back && from != null
         settle?.cancel()
         drag = 0f
         scope.launch { morph.animateTo(1f, OPEN) }
@@ -107,7 +111,7 @@ class SheetState(private val scope: CoroutineScope) {
      * donde vino.
      */
     internal fun toDrop() {
-        if (morph.value > 0.85f) origin = null
+        if (!backToOrigin && morph.value > 0.85f) origin = null
     }
 
     internal fun dragBy(dy: Float) {

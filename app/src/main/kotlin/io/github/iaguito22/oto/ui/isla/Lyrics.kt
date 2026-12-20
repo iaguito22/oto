@@ -270,7 +270,7 @@ private fun SyncedLyrics(id: String, l: Lyrics.Synced, playing: Boolean, connect
                 while (true) {
                     if (covered()) snapshotFlow { covered() }.first { !it }
                     clock.ms = connection.position() + lead
-                    delay(600)
+                    delay(1_500)
                 }
             }
             var anchorPos = connection.position().toDouble()

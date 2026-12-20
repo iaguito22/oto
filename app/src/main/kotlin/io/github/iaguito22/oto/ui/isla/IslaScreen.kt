@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
 import androidx.compose.foundation.shape.CircleShape
@@ -156,10 +157,12 @@ import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoTheme
 import io.github.iaguito22.oto.ui.theme.OtoType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import io.github.iaguito22.oto.remote.RemoteNow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * La pantalla única de Oto: la carátula sobre su propio color desenfocado y, abajo, la gota. Todo lo demás
@@ -172,6 +175,7 @@ fun IslaScreen() {
     val np by connection.state.collectAsStateWithLifecycle()
     val accent = rememberAccent(np.artwork)
     OtoTheme(accent) {
+        io.github.iaguito22.oto.ui.menu.StemUpdate(app)
         CompositionLocalProvider(LocalPlaying provides np.playing) { Isla(np, connection, app) }
     }
 }
@@ -194,11 +198,19 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
     var flash by remember { mutableStateOf<CueLabel?>(null) }
     // Al subir la gota el dedo tapa lo de arriba: la etiqueta de «Menú» sale debajo.
     var cueBelow by remember { mutableStateOf(false) }
-    LaunchedEffect(flash) { if (flash != null) { delay(FLASH_MS); flash = null } }
+    LaunchedEffect(flash) { if (flash != null) { delay(if (flash == EXIT_CUE) EXIT_MS else FLASH_MS); flash = null } }
     var dropCenter by remember { mutableStateOf(Offset.Zero) }
     // Durante el tutorial la carátula se aparta: solo cuentan la gota y lo que se explica.
     val teaching = animateFloatAsState(if (tutorial.active) 1f else 0f, tween(Motion.SPATIAL_FAST, easing = Motion.Standard), label = "teaching")
-    val dropRadius = with(density) { DROP_RADIUS.toPx() }
+    // Atrás en la pantalla de la canción no sale a la primera: avisa y hace falta otro atrás antes de EXIT_MS.
+    // Va antes que los demás BackHandler para que cualquier hoja, la letra o un diálogo se cierren primero.
+    var exitArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(exitArmed) { if (exitArmed) { delay(EXIT_MS); exitArmed = false } }
+    BackHandler(!exitArmed) {
+        exitArmed = true
+        haptics.performHapticFeedback(HapticFeedbackType.Reject)
+        flash = EXIT_CUE
+    }
     var lyrics by rememberSaveable { mutableStateOf(false) }
     BackHandler(lyrics && !sheet.isOpen && !tutorial.active) { lyrics = false }
     val menu: MenuViewModel = viewModel()
@@ -263,6 +275,12 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
 
     PrefetchArtwork(connection)
     val dropStyle by app.prefs.dropStyle.collectAsStateWithLifecycle(initialValue = null)
+    // Botones en vez de gota (Ajustes → Gota). «Ver los gestos otra vez» enseña la gota mientras dura.
+    val buttons = dropStyle == DropStyle.Buttons && !tutorial.active
+    // Las hojas que no salen de un botón vuelven a la pausa, que es algo más pequeña que la gota.
+    val dropRadius = with(density) { if (buttons) (PLAY_SIZE / 2).toPx() else DROP_RADIUS.toPx() }
+    val searchHint = if (buttons) "Toca Menú para buscar" else "Sube la gota para buscar"
+    val stageRoom = remember { StageRoom() }
 
     val onGesture: (Gesture) -> Unit = { g ->
         if (tutorial.active) {
@@ -270,10 +288,10 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             else haptics.performHapticFeedback(HapticFeedbackType.Reject)
         } else when (g) {
             Gesture.Toggle -> if (np.id == null) {
-                flash = CueLabel(R.drawable.ic_search, "Sube la gota para buscar")
+                flash = CueLabel(R.drawable.ic_search, searchHint)
                 haptics.performHapticFeedback(HapticFeedbackType.Reject)
             } else {
-                flash = g.label(np.playing)
+                if (!buttons) flash = g.label(np.playing)
                 haptics.performHapticFeedback(if (np.playing) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                 connection.toggle()
             }
@@ -283,6 +301,15 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             Gesture.Queue -> sheet.open(SheetKind.Queue)
             // Sin canción no hay letra que abrir: así no se queda abierta a escondidas para la siguiente.
             Gesture.Lyrics -> if (np.id != null) { haptics.performHapticFeedback(HapticFeedbackType.Confirm); lyrics = !lyrics }
+        }
+    }
+
+    // Menú y Cola desde los botones: la hoja sale del botón tocado y vuelve a él.
+    val onButton: (Gesture, Offset?) -> Unit = { g, from ->
+        when {
+            from != null && g == Gesture.Menu -> { menu.closeAll(); sheet.open(SheetKind.Menu, from, back = true) }
+            from != null && g == Gesture.Queue -> sheet.open(SheetKind.Queue, from, back = true)
+            else -> onGesture(g)
         }
     }
 
@@ -299,7 +326,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             }
         }
         CompositionLocalProvider(LocalCovered provides { sheet.isOpen && sheet.morph.value >= 0.25f }) { Stage(
-            np, connection, drop, lyrics, openSource, openArtist, saved, like, save, burst, { flash = it },
+            np, connection, drop, lyrics, openSource, openArtist, saved, like, save, burst, { flash = it }, searchHint, stageRoom,
             Modifier.padding(top = REMOTE_BANNER_SPACE * bannerSpace.coerceAtLeast(0f) + with(density) { updateBannerHeight.toDp() }).graphicsLayer {
                 // Lo de detrás se aleja y se desenfoca mientras la hoja crece: hace de cristal sin capturar la pantalla.
                 val m = sheet.morph.value.coerceIn(0f, 1.2f)
@@ -327,7 +354,25 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 }
             }
         }
-        Drop(
+        // El sitio de la gota, el mismo con botones: la pantalla de arriba no se mueve al cambiar de uno a otro.
+        // Los botones pueden subir algo más (ver [DropButtons]): la pausa se centra en el hueco bajo la barra.
+        val dropHost = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = DROP_LIFT)
+            .fillMaxWidth()
+        if (buttons) DropButtons(
+            state = drop,
+            playing = np.playing,
+            hasSong = np.id != null,
+            lyrics = lyrics && np.id != null,
+            room = stageRoom,
+            // Se van con la hoja que crece (las tapa igual), sin quedarse nítidas encima de lo desenfocado.
+            visible = { if (sheet.isOpen) 1f - (sheet.morph.value / 0.25f).coerceIn(0f, 1f) else 1f },
+            onPress = onButton,
+            onPlayCenter = { dropCenter = it },
+            modifier = dropHost.height(DROP_HOST + BUTTONS_REACH),
+        ) else Drop(
             state = drop,
             playing = np.playing,
             style = dropStyle ?: DropStyle.Ring,
@@ -344,13 +389,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 }
             },
             onGesture = onGesture,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = DROP_LIFT)
-                .fillMaxWidth()
-                .height(DROP_HOST)
-                .onGloballyPositioned { dropCenter = it.boundsInRoot().center },
+            modifier = dropHost.height(DROP_HOST).onGloballyPositioned { dropCenter = it.boundsInRoot().center },
         )
         // Mientras se desvanece se queda donde estaba; un aviso suelto (flash) siempre va arriba.
         val below = if (cue == null && flash != null) false else cueBelow
@@ -360,7 +399,8 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = CUE_ABOVE)
+                // Con botones, un poco más arriba: la pausa llega más alto que la gota.
+                .padding(bottom = CUE_ABOVE + if (buttons) CUE_BUTTONS_RAISE else 0.dp)
                 .offset { IntOffset(0, ((CUE_ABOVE - CUE_BELOW) * cueDrop.value).roundToPx()) },
         )
         Floating(
@@ -495,6 +535,8 @@ private fun Stage(
     onSave: () -> Unit,
     burst: Int,
     onFlash: (CueLabel) -> Unit,
+    searchHint: String,
+    free: StageRoom,
     modifier: Modifier,
 ) {
     val c = Oto.colors
@@ -631,7 +673,7 @@ private fun Stage(
                         modifier = Modifier.basicMarquee(iterations = if (covered) 0 else Int.MAX_VALUE, initialDelayMillis = 2500, repeatDelayMillis = 2500, velocity = 36.dp, spacing = MarqueeSpacing(48.dp)),
                     )
                 }
-                Artists(song, onArtist)
+                Artists(song, onArtist, searchHint)
             }
         }
         StatusLine(np, mixing && !connection.mirrored)
@@ -650,6 +692,8 @@ private fun Stage(
         val cv = cover.measure(loose.copy(maxHeight = room))
         // Lo que sobra, como antes: algo menos encima de la carátula que debajo de la barra.
         val above = COVER_MARGIN.roundToPx() + (room - cv.height).coerceAtLeast(0) * 4 / 9
+        // Para los botones (ver [StageRoom]): lo que queda libre debajo de la barra.
+        free.below = (constraints.maxHeight - (h.height + above + cv.height + gap + t.height)).toFloat()
         layout(constraints.maxWidth, constraints.maxHeight) {
             fun Placeable.center(y: Int) = place((constraints.maxWidth - width) / 2, y)
             h.center(0)
@@ -786,17 +830,28 @@ private fun Peek(artwork: String?, side: Dp, drop: DropState, gate: PeekGate, to
 
 /** Los artistas, cada uno pulsable si YouTube Music da su página. */
 @Composable
-private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit) {
+private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit, searchHint: String) {
     val c = Oto.colors
     val style = remember { OtoType.body.copy(fontSize = 15.sp) }
     if (song.id == null || song.artist.isEmpty()) {
-        Text(if (song.id == null) "Sube la gota para buscar" else "", style = style, color = c.textMuted, maxLines = 1, textAlign = TextAlign.Center)
+        Text(if (song.id == null) searchHint else "", style = style, color = c.textMuted, maxLines = 1, textAlign = TextAlign.Center)
         return
     }
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-    val text = remember(song.artists, c.text) {
+    // Las listas guardadas (y el espejo del PC) solo traen los nombres juntos y el id del primero:
+    // se separan al momento y se piden a YouTube los de verdad para que cada artista abra su página.
+    val looked by produceState(LOOKED_UP[song.id], song.id, song.artists) {
+        val id = song.id
+        if (value != null || id == null || !needsLookup(song.artists)) return@produceState
+        value = withContext(Dispatchers.IO) { YouTube.queue(listOf(id)).getOrNull()?.firstOrNull() }
+            ?.artists?.filter { it.name.isNotBlank() }?.map { it.name to it.id }
+            ?.takeIf { found -> found.any { it.second != null } }
+            ?.also { LOOKED_UP[id] = it }
+    }
+    val artists = looked ?: splitJoined(song.artists)
+    val text = remember(artists, c.text) {
         buildAnnotatedString {
-            song.artists.forEachIndexed { i, (name, id) ->
+            artists.forEachIndexed { i, (name, id) ->
                 if (i > 0) append(", ")
                 if (id == null) append(name)
                 else withLink(
@@ -809,6 +864,23 @@ private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit) {
         text, style = style, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() },
     )
+}
+
+/** Un solo artista con nombres juntos («A, B») o sin id: viene de una lista guardada y falta saber quién es quién. */
+private fun needsLookup(artists: List<Pair<String, String?>>) =
+    artists.size == 1 && (artists[0].second == null || ", " in artists[0].first)
+
+/** «A, B» → A (con el id que hubiera, que es el del primero) y B, mientras YouTube no diga los de verdad. */
+private fun splitJoined(artists: List<Pair<String, String?>>): List<Pair<String, String?>> {
+    val one = artists.singleOrNull() ?: return artists
+    val names = one.first.split(", ").filter { it.isNotBlank() }
+    if (names.size < 2) return artists
+    return names.mapIndexed { i, n -> n to one.second.takeIf { i == 0 } }
+}
+
+/** Artistas ya pedidos a YouTube por canción: volver a una no repite la petición. */
+private val LOOKED_UP = object : LinkedHashMap<String, List<Pair<String, String?>>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Pair<String, String?>>>?) = size > 64
 }
 
 /** Dónde está guardada una canción: en Me gusta (corazón), solo en alguna lista tuya (marca) o en ninguna. */
@@ -1128,12 +1200,13 @@ private fun PrefetchArtwork(connection: PlayerConnection) {
     }
 }
 
-private val DROP_HOST = 168.dp
+internal val DROP_HOST = 168.dp
 // La gota no va pegada a la barra de gestos: un poco más arriba queda donde cae el pulgar.
 private val DROP_LIFT = 24.dp
 private val DROP_RADIUS = 43.dp
 /** Distancia del borde inferior de la etiqueta al de la pantalla: encima de la gota o justo debajo de ella. */
 private val CUE_ABOVE = DROP_LIFT + DROP_HOST / 2 + 72.dp
+private val CUE_BUTTONS_RAISE = 16.dp
 private val CUE_BELOW = DROP_LIFT + DROP_HOST / 2 - DROP_RADIUS - 8.dp - 36.dp
 private val SOURCE_H = 52.dp
 // El origen no va pegado a la barra de estado: hay sitio de sobra.
@@ -1152,6 +1225,8 @@ private val TITLES_GAP = 28.dp
 private val COVER_MARGIN = 8.dp
 private val COVER_MIN = 160.dp
 private const val FLASH_MS = 650L
+private const val EXIT_MS = 2000L
+private val EXIT_CUE = CueLabel(R.drawable.ic_arrow_back, "Atrás otra vez para salir")
 private const val PEEK_MUTE_MS = 500L
 private const val BACKDROP_MS = 800
 private const val HEART_HOLD_MS = 480L

@@ -1,0 +1,62 @@
+package io.github.iaguito22.oto.report
+
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+
+class BugReportTest {
+
+    @Test
+    fun scrubHidesSecretsButKeepsWhatHelps() {
+        val log = """
+            12-20 00:10:01 I PlaybackService: Abriendo dQw4w9WgXcQ
+            12-20 00:10:02 D Http: Cookie: SAPISID=abc123; __Secure-3PSID=zzz
+            12-20 00:10:02 D Http: authorization: SAPISIDHASH 1234_abcdef
+            12-20 00:10:03 W Net: GET https://rr3---sn-h5q7.googlevideo.com/videoplayback?expire=1&ip=83.45.1.2&sig=XYZ falló
+            12-20 00:10:04 I Account: sesión de pepe.garcia@gmail.com
+            12-20 00:10:05 I Link: conectado a 192.168.1.40:8765
+            12-20 00:10:06 I Report: token ghu_16C7e42F292c6912E7710c838347Ae178B4a
+            12-20 00:10:07 I Yt: visitorData CgtBQnlGV0E0TXl1VSiOqoS7BjIKCgJFUxIEGgAgOQ%3D%3DCgtBQnlGV0E0
+        """.trimIndent()
+        val clean = LogScrub.clean(log)
+        listOf("abc123", "zzz", "SAPISIDHASH 1234", "83.45.1.2", "sig=XYZ", "pepe.garcia", "192.168.1.40", "ghu_16C7", "CgtBQnlGV0E0TXl1VSiOqoS7")
+            .forEach { assertFalse("se coló «$it» en:\n$clean", it in clean) }
+        assertTrue("Abriendo dQw4w9WgXcQ" in clean)
+        assertTrue("https://rr3---sn-h5q7.googlevideo.com/videoplayback?…" in clean)
+        assertTrue("falló" in clean)
+    }
+
+    @Test
+    fun titleIsTheFirstLineAndShort() {
+        assertEquals("Reporte: No suena nada", BugReport.title("\n  No suena nada  \nal tocar play"))
+        assertEquals(9 + 72, BugReport.title("a".repeat(200)).length)
+        assertEquals("Reporte: sin descripción", BugReport.title("   "))
+    }
+
+    @Test
+    fun bodyKeepsTheLastLogLinesWhenItDoesNotFit() {
+        val logs = (1..20_000).joinToString("\n") { "línea $it" }
+        val body = BugReport.body("Se para la música", listOf("Oto 2.3.1", "Android 15"), logs)
+        assertTrue(body.length <= BugReport.MAX_BODY)
+        assertTrue(body.startsWith("Se para la música"))
+        assertTrue("Oto 2.3.1 · Android 15" in body)
+        assertTrue("línea 20000\n" in body)
+        assertFalse("línea 1\n" in body)
+    }
+
+    @Test
+    fun bodyWithoutLogsHasNoLogSection() {
+        val body = BugReport.body("Hola", listOf("Oto"), null)
+        assertFalse("Registros" in body)
+    }
+
+    @Test
+    fun devicePollAnswers() {
+        assertEquals(GitHubReporter.Poll.Done("ghu_x"), GitHubReporter.parsePoll(JSONObject().put("access_token", "ghu_x"), 5))
+        assertEquals(GitHubReporter.Poll.Pending, GitHubReporter.parsePoll(JSONObject().put("error", "authorization_pending"), 5))
+        assertEquals(GitHubReporter.Poll.SlowDown(10), GitHubReporter.parsePoll(JSONObject().put("error", "slow_down").put("interval", 10), 5))
+        assertTrue(GitHubReporter.parsePoll(JSONObject().put("error", "expired_token"), 5) is GitHubReporter.Poll.Failed)
+    }
+}

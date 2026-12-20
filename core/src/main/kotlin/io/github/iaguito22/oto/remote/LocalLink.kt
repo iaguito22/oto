@@ -111,12 +111,15 @@ class LocalLink(
         return server.localPort
     }
 
-    fun connect(host: String, port: Int, secret: String) {
+    fun connect(host: String, port: Int, secret: String, beforeAttempt: suspend () -> Unit = {}) {
         reconnect?.cancel()
         connection?.close()
         reconnect = scope.launch(Dispatchers.IO) {
             var backoffMs = 3_000L
             while (isActive) {
+                // El móvil puede aplazar un intento sin cerrar una sesión ya establecida.
+                beforeAttempt()
+                ensureActive()
                 statusMutable.value = "Conectando…"
                 val socket = Socket()
                 sockets += socket
@@ -190,7 +193,7 @@ class LocalLink(
                         val snap = withContext(Dispatchers.Main) { snapshot() }
                         val playing = snap.optBoolean("playing")
                         outbox.next(snap, System.nanoTime() / 1_000_000)?.let { active.send(JSONObject().put("type", "state").put("body", it)) }
-                        delay(if (playing) 500 else 1500)
+                        delay(if (playing) 500 else 3_000)
                     }
                 } catch(cancelled: CancellationException) { throw cancelled } catch(error:Exception) { active.close() }
             }

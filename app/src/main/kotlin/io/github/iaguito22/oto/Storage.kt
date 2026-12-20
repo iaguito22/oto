@@ -46,6 +46,10 @@ object Storage {
         val cache = app.audioCache
         cache.keys.filter { it !in keep }.forEach { runCatching { cache.removeResource(it) } }
         SingletonImageLoader.get(app).let { it.diskCache?.clear(); it.memoryCache?.clear() }
-        File(app.cacheDir, "dj").listFiles()?.forEach { it.delete() }
+        // Conserva análisis de audio e índice de tempo del DJ; limpia solo catálogo temporal y puentes WAV antiguos.
+        File(app.cacheDir, "dj").listFiles()?.forEach { f ->
+            if (f.isFile && f.name != "tempo-index.json" && f.name != "audio-analysis.json") f.delete()
+        }
+        File(app.cacheDir, "dj_bridges").listFiles()?.forEach { f -> runCatching { f.delete() } }
     }
 }

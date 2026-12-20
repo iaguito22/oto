@@ -9,6 +9,35 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalLinkTest {
+    @Test fun suspendedAttemptsWaitWithoutClosingAnEstablishedLink(): Unit = runBlocking {
+        Dispatchers.setMain(Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val a = LocalLink(scope, { JSONObject().put("name", "pc") }, { JSONObject().put("ok", true) })
+        val b = LocalLink(scope, { JSONObject().put("name", "mobile") }, { JSONObject() })
+        try {
+            val secret = LocalLink.newSecret()
+            val ready = kotlinx.coroutines.flow.MutableStateFlow(false)
+            val waiting = CompletableDeferred<Unit>()
+            b.connect("127.0.0.1", a.listen(secret), secret) {
+                waiting.complete(Unit)
+                ready.first { it }
+            }
+            withTimeout(5000) {
+                waiting.await()
+                assertNull(b.remote.value)
+                ready.value = true
+                b.remote.first { it != null }
+                ready.value = false
+                assertTrue(b.command(JSONObject().put("action", "pause")).getBoolean("ok"))
+            }
+        } finally {
+            a.close()
+            b.close()
+            scope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun authenticatedChannelCarriesStateAndCommandsBothWays(): Unit = runBlocking {
         Dispatchers.setMain(Dispatchers.Default)
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)

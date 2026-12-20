@@ -73,6 +73,8 @@ import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.DjReaction
 import io.github.iaguito22.oto.dj.DjSelectionContext
 import io.github.iaguito22.oto.dj.DjTransitionPlan
+import io.github.iaguito22.oto.dj.DjBridgeRenderer
+import io.github.iaguito22.oto.dj.StemDeadline
 import io.github.iaguito22.oto.dj.DjTransitionPlanner
 import io.github.iaguito22.oto.dj.Kind
 import io.github.iaguito22.oto.dj.Memory
@@ -87,6 +89,7 @@ import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsSource
 import io.github.iaguito22.oto.traced
+import io.github.iaguito22.oto.toSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,7 +97,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -125,16 +132,33 @@ class PlaybackService : MediaLibraryService() {
     // La calidad de cada canción que suena o va a sonar: se decide al empezar a cargarla y ya no cambia (ver [Tier]).
     private val tiers = ConcurrentHashMap<String, Tier>()
     @Volatile private var mode = QualityMode.Auto
+    // La del móvil y la de Android Auto (null: la misma); [mode] es la que vale ahora (ver [updateQuality]).
+    private var phoneQuality = QualityMode.Auto
+    private var carQuality: QualityMode? = null
+    /** Android Auto conectados ahora mismo (puede conectarse más de una vez). */
+    private val carControllers = HashSet<MediaSession.ControllerInfo>()
     private var saver = false
     // La que suena, para [WholeSongLoadControl] (que pregunta desde el hilo de reproducción).
     @Volatile private var playingIndex = 0
     private var stallJob: Job? = null
     private var prefetchJob: Job? = null
+    private var wholeCurrentJob: Job? = null
+    private var wholeCurrentId: String? = null
     private var wholeNextJob: Job? = null
     private var wholeNextId: String? = null
     /** La siguiente cuyo tramo ya lee el puente: no se vuelve a bajar entera hasta que el puente la suelte. */
     private val wholeNextParking = WholeNextParking()
+    @Volatile private var wholeCurrentWriter: CacheWriter? = null
     @Volatile private var wholeNextWriter: CacheWriter? = null
+    /** Separación adelantada de los stems de la mezcla siguiente ([lookaheadStems]). */
+    private var lookaheadJob: Job? = null
+    private var lookaheadPair: Pair<String, String>? = null
+    private var lookaheadRetryAtMs = 0L
+    @Volatile private var lookaheadWriter: CacheWriter? = null
+    /** Claves de las ventanas que separa la adelantada (las de su plan). */
+    private var lookaheadKeys: Pair<String, String?>? = null
+    /** La 2.ª de la cola cuyos stems con la siguiente ya se separan: el selector no la cambia. */
+    @Volatile private var lookaheadPinnedId: String? = null
     @Volatile private var writer: CacheWriter? = null
     /** DJ Club: candidatas del selector ([Dj.selectionShortlist]) de la última revisión, para analizarlas por adelantado. */
     @Volatile private var djShortlist: List<String> = emptyList()
@@ -166,13 +190,36 @@ class PlaybackService : MediaLibraryService() {
     private val recent = ArrayDeque<String>()
 
     private val app by lazy { application as OtoApp }
-    private val library by lazy { Library(prefs, this, djGenres = ::djGenreNames) }
+    private val library by lazy {
+        Library(prefs, this, djGenres = ::djGenreNames, downloadedSongs = ::carDownloadedSongs)
+    }
+
+    /** Canciones descargadas disponibles sin conexión para la pestaña «Descargas» de Android Auto. */
+    private suspend fun carDownloadedSongs(): List<io.github.iaguito22.oto.Heard> = withContext(Dispatchers.Default) {
+        val states = app.downloads.states.value
+        val lists = prefs.downloadLists.first()
+        val songs = prefs.downloadSongs.first()
+        val all = prefs.playlists.first()
+        val likedList = prefs.liked.first()
+        val wanted = LinkedHashMap<String, io.github.iaguito22.oto.Heard>()
+        songs.forEach { wanted[it.id] = it }
+        lists.forEach { id ->
+            (if (id == io.github.iaguito22.oto.LIKED_ID) likedList else all.firstOrNull { it.id == id }?.songs.orEmpty())
+                .forEach { wanted.putIfAbsent(it.id, it) }
+        }
+        val completed = wanted.values.filter { states[it.id] == androidx.media3.exoplayer.offline.Download.STATE_COMPLETED }
+        completed.ifEmpty { wanted.values.toList() }
+    }
 
     /** Tus géneros (de lo ya guardado, sin red) para el DJ de Android Auto. */
     private suspend fun djGenreNames(): List<String> = withContext(Dispatchers.Default) {
         val p = djProfile ?: Profile(prefs.playlists.first(), prefs.liked.first(), prefs.history.first(), app.plays.all(), System.currentTimeMillis())
         app.genres.ready().top(p).map { it.name }
     }
+    /** Lo último que sonaba, para retomarlo desde el coche con la app cerrada (ver [PlaybackResume]). */
+    private val resumeFile by lazy { File(filesDir, "playback-resume.json") }
+    private var resumeJob: Job? = null
+
     /** La última búsqueda desde Android Auto: la pide en dos pasos (cuántos hay, luego cuáles). */
     private var found: Pair<String, List<MediaItem>> = "" to emptyList()
     private val prefs by lazy { app.prefs }
@@ -328,7 +375,7 @@ class PlaybackService : MediaLibraryService() {
             stemSeparator = stemSeparator,
             stemsAllowed = { stemMixMode.allows(dj != null) },
             isSlot01Locked = { id -> dj?.isBridgeLocked(id) == true },
-            cacheKeyFor = { item -> item.localConfiguration?.customCacheKey ?: keyOf(item.mediaId) },
+            cacheKeyFor = ::bridgeCacheKey,
             gainFor = ::gainForTrack,
             bridgeCacheDir = File(cacheDir, "dj_bridges"),
             onPrepareIncomingAnalysis = { id, key ->
@@ -338,7 +385,8 @@ class PlaybackService : MediaLibraryService() {
             },
             onIncomingSliceNeeded = { id ->
                 if (wholeNextId == id && wholeNextJob?.isActive == true) {
-                    cancelWholeNext()
+                    cancelWholeCurrent()
+                cancelWholeNext()
                     MixLog.i("precarga: se para la descarga entera de $id (el puente lee su tramo)")
                 }
                 wholeNextParking.park(id)
@@ -351,6 +399,11 @@ class PlaybackService : MediaLibraryService() {
             },
             onBridgePreparationIdle = {
                 if (dj?.mode == DjMode.Club) prefetchDjShortlist()
+                lookaheadStems()
+            },
+            onBridgeRenderStarting = { spec, outId, inId ->
+                val same = lookaheadPair == outId to inId && lookaheadKeys == DjBridgeRenderer.transitionStemCacheKeys(spec, outId, inId)
+                if (!same) cancelLookahead("empieza el puente de $outId→$inId")
             },
         )
         crossfade.start()
@@ -395,7 +448,8 @@ class PlaybackService : MediaLibraryService() {
             heard.asReversed().forEach { remember(it.id, sameSong(it.title, it.artist)) }
         }
 
-        scope.launch { prefs.quality.collect { mode = it } }
+        scope.launch { prefs.quality.collect { phoneQuality = it; updateQuality() } }
+        scope.launch { prefs.carQuality.collect { carQuality = it; updateQuality() } }
         scope.launch { prefs.dataSaver.collect { saver = it } }
         // La mezcla inteligente, si está activada, con su duración; si no, el fundido normal.
         scope.launch {
@@ -428,7 +482,69 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        watchCarLibrary()
         connectivity.registerDefaultNetworkCallback(networkCallback)
+    }
+
+    /**
+     * Android Auto guarda lo que ya vio de cada carpeta: se le avisa cuando cambia (un Me gusta, una lista nueva, una
+     * descarga acabada…) para que no enseñe lo de antes hasta salir y volver a entrar.
+     */
+    private fun watchCarLibrary() {
+        scope.launch { prefs.liked.drop(1).collect { carChanged(listOf(Library.MUSIC, Library.listParent(io.github.iaguito22.oto.LIKED_ID))) } }
+        scope.launch {
+            prefs.playlists.drop(1).collect { lists ->
+                carChanged(listOf(Library.MUSIC) + lists.map { Library.listParent(it.id) } +
+                    lists.mapNotNull { it.folder }.distinct().map(Library::folderParent))
+            }
+        }
+        scope.launch { prefs.pinned.drop(1).collect { carChanged(listOf(Library.MUSIC)) } }
+        scope.launch { prefs.history.drop(1).collect { carChanged(listOf(Library.RECENT)) } }
+        scope.launch {
+            val done = app.downloads.states
+                .map { states -> states.filterValues { it == androidx.media3.exoplayer.offline.Download.STATE_COMPLETED }.keys }
+                .distinctUntilChanged()
+            combine(prefs.downloadLists, prefs.downloadSongs, done) { a, b, c -> Triple(a, b, c) }
+                .distinctUntilChanged().drop(1)
+                .collect { carChanged(listOf(Library.DOWNLOADS)) }
+        }
+    }
+
+    private fun carChanged(parents: List<String>) {
+        scope.launch {
+            val counts = withContext(Dispatchers.Default) {
+                parents.distinct().map { p -> p to runCatching { library.children(p).size }.getOrDefault(0) }
+            }
+            counts.forEach { (p, n) -> session.notifyChildrenChanged(p, n, null) }
+        }
+    }
+
+    /** En el coche, la calidad elegida para Android Auto; si no, la del móvil. Vale desde la siguiente canción. */
+    private fun updateQuality() {
+        val next = CarSessionControls.effectiveQuality(phoneQuality, carQuality, carControllers.isNotEmpty())
+        if (next != mode) Timber.tag("calidad").d("%s%s", next, if (carControllers.isNotEmpty()) " (Android Auto)" else "")
+        mode = next
+    }
+
+    /** Guarda lo que suena para [PlaybackResume]. [now]: en el momento (al cerrar el servicio), sin esperar a otro hilo. */
+    private fun saveResume(now: Boolean = false) {
+        val cur = player.currentMediaItem ?: return
+        val inDj = dj != null && cur.isDjItem
+        val (songs, index) = if (inDj) listOf(cur.toHeard()) to 0
+        else PlaybackResume.window((0 until player.mediaItemCount).map { player.getMediaItemAt(it).toHeard() }, player.currentMediaItemIndex)
+        val state = ResumeState(
+            songs = songs,
+            index = index,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            shuffle = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
+            radioSeed = if (inDj) null else radio?.seed,
+            djMode = if (inDj) djMode else null,
+            djGenre = if (inDj) djGenreName else null,
+        )
+        resumeJob?.cancel()
+        if (now) PlaybackResume.write(resumeFile, state)
+        else resumeJob = scope.launch(Dispatchers.IO) { PlaybackResume.write(resumeFile, state) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -439,13 +555,17 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        app.idleWork.playing(false)
+        runCatching { saveResume(now = true) }
         AudioLevels.onChunk = null
         finalizeLiveAudioAnalysis(null, 0L)
         connectivity.unregisterNetworkCallback(networkCallback)
         duckJob?.cancel()
         scope.cancel()
         writer?.cancel()
+        wholeCurrentWriter?.cancel()
         wholeNextWriter?.cancel()
+        lookaheadWriter?.cancel()
         crossfade.release()
         stemSeparator.close()
         session.release()
@@ -650,16 +770,25 @@ class PlaybackService : MediaLibraryService() {
                 index = timeline.getNextWindowIndex(index, repeatMode, player.shuffleModeEnabled)
             }
         }
+        val currentId = player.currentMediaItem?.mediaId
+        val wantWhole = (dj != null || smartMix) && !(saver && connectivity.isActiveNetworkMetered)
+        // La actual entera si entró sin terminar de bajar (p. ej. tras un puente que aparcó su descarga o al abrir una
+        // lista): sin esto, ExoPlayer solo baja su buffer y `análisis entero A` no llega nunca, dejando la cola en
+        // «Escuchando el pulso...» hasta caer en «Enlace al final». No gasta datos extra: la canción ya se va a oír.
+        if (wantWhole && currentId != null && analysisCache.get(currentId)?.isCurrentWhole != true) {
+            prefetchWholeCurrent(currentId)
+        } else {
+            cancelWholeCurrent()
+        }
         val nextId = ids.firstOrNull()
-        val wholeNext = nextId != null && (dj != null || smartMix) && !(saver && connectivity.isActiveNetworkMetered)
+        val wholeNext = nextId != null && wantWhole
         // La siguiente entera va aparte: que el DJ cambie la 2.ª o la 3.ª de la cola no corta su descarga (la necesita
         // el puente). Solo se rehace si cambia la siguiente.
         if (wholeNext) {
             if (wholeNextParking.shouldFetchWhole(nextId)) prefetchWholeNext(nextId)
         } else cancelWholeNext()
-        // Las cabeceras de la 2.ª y la 3.ª esperan a la siguiente entera (la que necesita el puente: con mala conexión
-        // no deben quitarle ancho de banda).
-        val wholeFirst = if (wholeNext) wholeNextJob else null
+        // Las cabeceras de la 2.ª y la 3.ª esperan a la actual y la siguiente enteras (las que necesita el puente).
+        val wholeFirst = listOfNotNull(wholeCurrentJob, if (wholeNext) wholeNextJob else null)
         if (ids == prefetched && prefetchJob?.isActive == true) return
         prefetched = ids
         prefetchJob?.cancel()
@@ -668,7 +797,7 @@ class PlaybackService : MediaLibraryService() {
         prefetchJob = scope.launch(Dispatchers.IO) {
             // Primero, que arranque la que suena.
             delay(PREFETCH_DELAY_MS)
-            wholeFirst?.join()
+            wholeFirst.forEach { it.join() }
             for (id in ids) {
                 if (!isActive) return@launch
                 // La siguiente entera la baja y analiza [prefetchWholeNext].
@@ -743,8 +872,182 @@ class PlaybackService : MediaLibraryService() {
             }
             // Su tempo (entero) cuenta para juzgar la de después.
             if (isActive && dj != null) withContext(Dispatchers.Main) { retuneDjTempo() }
+            if (isActive) withContext(Dispatchers.Main) { lookaheadStems() }
         }
     }
+
+    /**
+     * Completa en caché la pista que está sonando si entró sin terminar de bajar (p. ej. lista recién empezada o
+     * puente anterior que paró su descarga) y la analiza entera enseguida para no bloquear la mezcla.
+     */
+    private fun prefetchWholeCurrent(currentId: String) {
+        if (currentId == wholeCurrentId && wholeCurrentJob?.isActive == true) return
+        cancelWholeCurrent()
+        wholeCurrentId = currentId
+        wholeCurrentJob = scope.launch(Dispatchers.IO) {
+            delay(PREFETCH_DELAY_MS)
+            if (!app.downloads.has(currentId) && !isWhole(keyOf(currentId)) &&
+                analysisCache.get(currentId)?.isCurrentWhole != true
+            ) {
+                val fullSpec = runCatching {
+                    resolve(DataSpec.Builder().setUri(currentId).setKey(currentId).setLength(C.LENGTH_UNSET.toLong()).build())
+                }.onFailure { Timber.w(it, "precarga completa actual %s", currentId) }.getOrNull()
+                if (!isActive) return@launch
+                if (fullSpec != null && fullSpec.uri.toString() != currentId) {
+                    val w = CacheWriter(headSource.createDataSource(), fullSpec, null, null)
+                    wholeCurrentWriter = w
+                    if (!isActive) {
+                        w.cancel()
+                        return@launch
+                    }
+                    runCatching { w.cache() }.onFailure { Timber.w(it, "precarga completa actual %s", currentId) }
+                    if (wholeCurrentWriter === w) wholeCurrentWriter = null
+                }
+            }
+            if (isActive && analysisCache.get(currentId)?.isCurrentWhole != true) {
+                val updated = runCatching { audioAnalyzer.analyzeIfCached(currentId, keyOf(currentId)) }.getOrNull()
+                if (updated?.coversWholeSong == true) {
+                    withContext(Dispatchers.Main) {
+                        if (liveTrackId == currentId) AudioLevels.wantLiveChunks = false
+                        if (player.currentMediaItem?.mediaId == currentId) applyLoudness()
+                        publishDjSessionExtras()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelWholeCurrent() {
+        wholeCurrentJob?.cancel()
+        wholeCurrentWriter?.cancel()
+        wholeCurrentJob = null
+        wholeCurrentId = null
+    }
+
+    /**
+     * Stems de la mezcla siguiente por adelantado (16/12, ronda app 1). En el móvil cada trozo tarda 8–10 s y una
+     * canción que entra a mitad (B entra en su segundo 40) puede sonar menos de un minuto antes de su propia mezcla:
+     * Sweet Dreams → Firework necesitaba 121 s y tenía 34. Pero esa mezcla ya se conoce mientras suena la anterior, así
+     * que, en cuanto el puente de la que suena está hecho, se separan los stems de la siguiente → la de después con el
+     * plan que tendrá (los mismos tramos que leerá su puente y los estilos recientes con el de ahora) y quedan en la caché
+     * en disco. La de después queda fija para el selector ([lookaheadPinnedId]). Con datos móviles solo si ya está
+     * bajada; nunca con el DJ rápido. Cualquier puente de la que suena tiene prioridad y la cancela ([cancelLookahead]).
+     */
+    private fun lookaheadStems() {
+        val d = dj ?: return
+        if (!smartMix || djMode == DjMode.Adhd || !stemSeparator.isAvailable || !stemMixMode.allows(true)) return
+        val decoder = sliceDecoder
+        val cur = player.currentMediaItem ?: return
+        if (lookaheadJob?.isActive == true || wholeNextJob?.isActive == true) return
+        if (!crossfade.bridgeSettledFor(cur.mediaId)) return
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return
+        val repeatMode = player.repeatMode.takeUnless { it == Player.REPEAT_MODE_ONE } ?: Player.REPEAT_MODE_OFF
+        val aIdx = player.nextMediaItemIndex
+        if (aIdx !in 0 until player.mediaItemCount) return
+        val bIdx = timeline.getNextWindowIndex(aIdx, repeatMode, player.shuffleModeEnabled)
+        if (bIdx !in 0 until player.mediaItemCount || bIdx == player.currentMediaItemIndex || bIdx == aIdx) return
+        val a = player.getMediaItemAt(aIdx)
+        val b = player.getMediaItemAt(bIdx)
+        if (!a.isDjItem || !b.isDjItem) return
+        val pair = a.mediaId to b.mediaId
+        if (pair == lookaheadPair && System.currentTimeMillis() < lookaheadRetryAtMs) return
+        lookaheadPair = pair
+        lookaheadRetryAtMs = Long.MAX_VALUE
+        val metered = connectivity.isActiveNetworkMetered
+        val curStyle = mixPublication.latest?.takeIf { it.pair == cur.mediaId to a.mediaId }?.style
+        val recent = (recentBridgeStyles.toList() + listOfNotNull(curStyle)).takeLast(4)
+        val fade = fadeMs.takeIf { it > 0L } ?: 3_000L
+        fun retryLater(why: String) {
+            MixLog.i("stems adelantados ${a.mediaId}→${b.mediaId}: $why")
+            lookaheadRetryAtMs = System.currentTimeMillis() + LOOKAHEAD_RETRY_MS
+        }
+        lookaheadJob = scope.launch {
+            // 1. La de después, entera y analizada: es lo que tendrá su plan de verdad.
+            if (analysisCache.get(b.mediaId)?.isCurrentWhole != true) {
+                if (!app.downloads.has(b.mediaId) && !metered) {
+                    withContext(Dispatchers.IO) {
+                        val spec = runCatching {
+                            resolve(DataSpec.Builder().setUri(b.mediaId).setKey(b.mediaId).setLength(C.LENGTH_UNSET.toLong()).build())
+                        }.getOrNull()
+                        if (isActive && spec != null && spec.uri.toString() != b.mediaId) {
+                            val w = CacheWriter(headSource.createDataSource(), spec, null, null)
+                            lookaheadWriter = w
+                            if (isActive) runCatching { w.cache() }
+                            if (lookaheadWriter === w) lookaheadWriter = null
+                        }
+                    }
+                }
+                if (isActive) withContext(Dispatchers.Default) { runCatching { audioAnalyzer.analyzeIfCached(b.mediaId, keyOf(b.mediaId)) } }
+            }
+            if (!isActive) return@launch
+            val outAudio = analysisCache.get(a.mediaId)
+            val inAudio = analysisCache.get(b.mediaId)
+            if (outAudio?.isCurrentWhole != true || inAudio?.isCurrentWhole != true) {
+                retryLater("falta el análisis entero (${if (outAudio?.isCurrentWhole != true) "siguiente" else "la de después"})")
+                return@launch
+            }
+            // 2. El plan que tendrá, con stems (ahora hay tiempo).
+            val durA = timelineDurationOf(a.mediaId) ?: outAudio.durationMs.takeIf { it > 0L } ?: a.mediaMetadata.durationMs ?: 0L
+            val plan = djMixPlanFor(a, b, durA, fade, recentOverride = recent, ignoreDeadline = true)
+            val spec = plan?.bridgeSpec
+            if (spec == null || !DjBridgeRenderer.wantsStems(spec)) {
+                MixLog.i("stems adelantados ${a.mediaId}→${b.mediaId}: el plan (${spec?.style?.id ?: plan?.style}) no los pide")
+                return@launch
+            }
+            val (keyA, keyB) = DjBridgeRenderer.transitionStemCacheKeys(spec, a.mediaId, b.mediaId)
+            lookaheadKeys = keyA to keyB
+            if (stemSeparator.hasCached(keyA, 48_000) && (keyB == null || stemSeparator.hasCached(keyB, 48_000))) {
+                lookaheadPinnedId = b.mediaId
+                return@launch
+            }
+            // 3. Fija la de después y separa los mismos tramos que leerá su puente.
+            lookaheadPinnedId = b.mediaId
+            val (aRange, bRange) = Crossfade.bridgeSliceRanges(spec, durA, b.mediaMetadata.durationMs?.takeIf { it > 0L })
+            val t0 = System.nanoTime()
+            val (sliceA, sliceB) = withContext(Dispatchers.IO) {
+                decoder.decodeWindow(a.mediaId, bridgeCacheKey(a), aRange.first, aRange.last) to
+                    decoder.decodeWindow(b.mediaId, bridgeCacheKey(b), bRange.first, bRange.last)
+            }
+            if (!isActive) return@launch
+            if (sliceA == null || sliceB == null) {
+                retryLater("tramos sin bajar (A=${sliceA != null}, B=${sliceB != null})")
+                return@launch
+            }
+            val (sA, sB) = withContext(Dispatchers.Default) { DjBridgeRenderer.separateTransitionStems(
+                spec = spec,
+                sliceA = sliceA.stereoPcm,
+                sliceAOriginMs = sliceA.originMs,
+                sliceB = sliceB.stereoPcm,
+                sliceBOriginMs = sliceB.originMs,
+                sampleRate = 48_000,
+                separator = stemSeparator,
+                cacheKeyBase = "${a.mediaId}_${b.mediaId}_${spec.style.id}",
+                timeoutMs = LOOKAHEAD_STEMS_TIMEOUT_MS,
+                trackIdA = a.mediaId,
+                trackIdB = b.mediaId,
+            ) }
+            val ms = (System.nanoTime() - t0) / 1_000_000L
+            MixLog.i(
+                "stems adelantados ${a.mediaId}→${b.mediaId} (${spec.style.id}, A sale a ${spec.cueOutStartMs} ms, durA $durA): " +
+                    (if (sA != null && (keyB == null || sB != null)) "listos" else "a medias") +
+                    " en $ms ms, ${stemSeparator.msPerChunk ?: "?"} ms/trozo" +
+                    (stemSeparator.lastTimingBreakdown?.let { " · última ventana: $it" } ?: ""),
+            )
+        }
+    }
+
+    private fun cancelLookahead(why: String) {
+        if (lookaheadJob?.isActive != true) return
+        MixLog.i("stems adelantados: se paran ($why)")
+        lookaheadJob?.cancel()
+        lookaheadWriter?.cancel()
+        lookaheadJob = null
+        // Se retoma cuando el puente de la que suena acabe ([lookaheadStems] desde onBridgePreparationIdle).
+        lookaheadRetryAtMs = 0L
+    }
+
+    private fun bridgeCacheKey(item: MediaItem): String = item.localConfiguration?.customCacheKey ?: keyOf(item.mediaId)
 
     private fun cancelWholeNext() {
         wholeNextJob?.cancel()
@@ -957,30 +1260,28 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    // --- Me gusta ---
+    // --- Controles de Android Auto, notificación y pantalla de bloqueo ---
 
-    /** Un corazón en la notificación, la pantalla de bloqueo y los controles del sistema. */
+    private var lastCarControls: CarControlsState? = null
+    private var lastCarQueueTitle: String? = null
+
+    /** Actualiza los botones de «Ahora suena» en Android Auto y la notificación solo si cambia el estado. */
     private fun showLike() {
-        val item = player.currentMediaItem ?: return
-        val on = item.mediaId in liked
-        session.setMediaButtonPreferences(
-            buildList {
-                add(
-                    CommandButton.Builder(if (on) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
-                        .setDisplayName(if (on) "Quitar de Me gusta" else "Me gusta")
-                        .setSessionCommand(LIKE)
-                        .build(),
-                )
-                // Con el DJ: saltar el ambiente que suena, también desde Android Auto y la notificación.
-                if (dj != null && item.isDjItem) add(
-                    CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-                        .setCustomIconResId(io.github.iaguito22.oto.R.drawable.ic_skip_next)
-                        .setDisplayName("Otro ambiente")
-                        .setSessionCommand(DJ_SKIP_CMD)
-                        .build(),
-                )
-            },
+        val item = player.currentMediaItem
+        val d = dj
+        val inDj = d != null && item != null && item.isDjItem
+        val state = CarControlsState(
+            hasTrack = item != null,
+            liked = item != null && item.mediaId in liked,
+            inDj = inDj,
+            djMode = djMode,
+            djFullOnce = inDj && item != null && d?.isFullOnce(item.mediaId) == true,
+            shuffleEnabled = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
         )
+        if (state == lastCarControls) return
+        lastCarControls = state
+        session.setMediaButtonPreferences(CarSessionControls.build(state))
     }
 
     private fun toggleLike() {
@@ -1181,6 +1482,9 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun refillRadio(session: RadioQueue<MediaItem>) {
         var pagesRequested = 0
         while (radio === session) {
+            // Si la red falla en pausa, esperar sin sondear. Releer la cola al despertar.
+            if (!player.playWhenReady) app.idleWork.awaitAllowed()
+            if (radio !== session) return
             val order = player.queueOrder()
             val current = order.indexOf(player.currentMediaItemIndex)
             if (current < 0) return
@@ -1384,54 +1688,75 @@ class PlaybackService : MediaLibraryService() {
         val plan: DjTransitionPlan,
     )
 
-    private var lastMixPlanCache: CachedMixPlan? = null
+    /** Planes recientes, con y sin stems (el plazo de los stems decide en cada vistazo cuál vale: [StemDeadline]). */
+    private val mixPlanCache = ArrayDeque<CachedMixPlan>(4)
 
-    private fun djMixPlanFor(outgoing: MediaItem, incoming: MediaItem, outgoingDurMs: Long, requestedFadeMs: Long): DjTransitionPlan? {
+    private fun cachedMixPlan(match: (CachedMixPlan) -> Boolean): DjTransitionPlan? = mixPlanCache.firstOrNull(match)?.plan
+
+    private fun rememberMixPlan(entry: CachedMixPlan) {
+        mixPlanCache.addFirst(entry)
+        while (mixPlanCache.size > 4) mixPlanCache.removeLast()
+    }
+
+    /**
+     * Plan de la mezcla [outgoing] → [incoming]. Con [recentOverride] y [ignoreDeadline] lo pide la separación adelantada
+     * ([lookaheadStems]): con los estilos que habrá cuando suene y con stems, porque se separan ahora, con tiempo.
+     */
+    private fun djMixPlanFor(
+        outgoing: MediaItem,
+        incoming: MediaItem,
+        outgoingDurMs: Long,
+        requestedFadeMs: Long,
+        recentOverride: List<DjBridgeStyle>? = null,
+        ignoreDeadline: Boolean = false,
+    ): DjTransitionPlan? {
         if (!smartMix || outgoingDurMs <= 0L) return null
         val outAudio = analysisCache.get(outgoing.mediaId)
         val inAudio = analysisCache.get(incoming.mediaId)
         val outLyrics = app.lyrics.peekAligned(outgoing.mediaId) as? Lyrics.Synced
         val inLyrics = app.lyrics.peekAligned(incoming.mediaId) as? Lyrics.Synced
         val d = dj
-        val recentStyles = recentBridgeStyles.toList()
+        val recentStyles = recentOverride ?: recentBridgeStyles.toList()
         if (d == null || !outgoing.isDjItem || !incoming.isDjItem) {
             // Fuera del DJ, con la mezcla inteligente también decide el DJ: cuánto dura, dónde y con qué estilo. La
             // siguiente entra desde su principio (sin el silencio inicial).
             val nonDjInDur = incoming.mediaMetadata.durationMs ?: timelineDurationOf(incoming.mediaId) ?: 0L
-            val stemsOk = stemSeparator.isAvailable && stemMixMode.allows(false) && stemsInTime(outgoing, incoming, outgoingDurMs)
-            lastMixPlanCache?.takeIf {
-                !it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
-                    it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == nonDjInDur &&
-                    it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
-                    it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stemsOk &&
-                    it.smartMix == smartMix && it.recentStyles == recentStyles
-            }?.let { return it.plan }
+            val stemsOk = stemSeparator.isAvailable && stemMixMode.allows(false)
             val outVocals = sectionsOf(outgoing.mediaId).orEmpty()
             val inVocals = sectionsOf(incoming.mediaId).orEmpty()
-            return DjTransitionPlanner.plan(
-                outgoingDurationMs = outgoingDurMs,
-                configuredFadeMs = requestedFadeMs,
-                outgoingAudio = outAudio,
-                incomingAudio = inAudio,
-                outgoingVocals = outVocals,
-                incomingVocals = inVocals,
-                autoLength = true,
-                incomingFromStart = !smartMix,
-                incomingDurationMs = nonDjInDur,
-                outgoingLyrics = outLyrics,
-                incomingLyrics = inLyrics,
-                djMode = DjMode.Normal,
-                isDjSession = false,
-                recentStyles = recentStyles,
-                stemsAvailable = stemsOk,
-            ).also { plan ->
-                lastMixPlanCache = CachedMixPlan(
-                    outgoing.mediaId, incoming.mediaId, outgoingDurMs, nonDjInDur, requestedFadeMs,
-                    outAudio, inAudio, outLyrics, inLyrics, stemsOk, DjMode.Normal, false, smartMix,
-                    false, null, null, recentStyles, plan,
-                )
+            return withStemDeadline(outgoing, incoming, stemsOk, ignoreDeadline) { stems ->
+                cachedMixPlan {
+                    !it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
+                        it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == nonDjInDur &&
+                        it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
+                        it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stems &&
+                        it.smartMix == smartMix && it.recentStyles == recentStyles
+                } ?: DjTransitionPlanner.plan(
+                    outgoingDurationMs = outgoingDurMs,
+                    configuredFadeMs = requestedFadeMs,
+                    outgoingAudio = outAudio,
+                    incomingAudio = inAudio,
+                    outgoingVocals = outVocals,
+                    incomingVocals = inVocals,
+                    autoLength = true,
+                    incomingFromStart = !smartMix,
+                    incomingDurationMs = nonDjInDur,
+                    outgoingLyrics = outLyrics,
+                    incomingLyrics = inLyrics,
+                    djMode = DjMode.Normal,
+                    isDjSession = false,
+                    recentStyles = recentStyles,
+                    stemsAvailable = stems,
+                ).also { plan ->
+                    rememberMixPlan(CachedMixPlan(
+                        outgoing.mediaId, incoming.mediaId, outgoingDurMs, nonDjInDur, requestedFadeMs,
+                        outAudio, inAudio, outLyrics, inLyrics, stems, DjMode.Normal, false, smartMix,
+                        false, null, null, recentStyles, plan,
+                    ))
+                }
             }
         }
+
         val outTrack = djTracks[outgoing.mediaId] ?: outgoing.toHeard().toDjFallbackTrack(outgoingDurMs)
         val inDur = incoming.mediaMetadata.durationMs
             ?: djTracks[incoming.mediaId]?.seconds?.let { it * 1000L }
@@ -1445,49 +1770,71 @@ class PlaybackService : MediaLibraryService() {
         val inAdhd = if (djMode == DjMode.Adhd && !d.isFullOnce(incoming.mediaId) && inDur > 0L) {
             ensureAdhdSegment(incoming, inDur)
         } else null
-        val stemsOk = stemSeparator.isAvailable && stemMixMode.allows(true) && stemsInTime(outgoing, incoming, outgoingDurMs)
-        lastMixPlanCache?.takeIf {
-            it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
-                it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == inDur &&
-                it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
-                it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stemsOk &&
-                it.djMode == djMode && it.smartMix == smartMix && it.tandaChanged == tandaChanged &&
-                it.outAdhd == outAdhd && it.inAdhd == inAdhd && it.recentStyles == recentStyles
-        }?.let { return it.plan }
+        val stemsOk = stemSeparator.isAvailable && stemMixMode.allows(true)
         val outVocals = sectionsOf(outgoing.mediaId).orEmpty()
         val inVocals = sectionsOf(incoming.mediaId).orEmpty()
-        return d.transitionPlan(
-            outgoing = outTrack,
-            incoming = inTrack,
-            outgoingDurationMs = outgoingDurMs,
-            configuredFadeMs = requestedFadeMs,
-            tandaChanged = tandaChanged,
-            outgoingAdhd = outAdhd,
-            incomingAdhd = inAdhd,
-            outgoingVocals = outVocals,
-            incomingVocals = inVocals,
-            autoLength = smartMix,
-            incomingDurationMs = inDur,
-            outgoingLyrics = outLyrics,
-            incomingLyrics = inLyrics,
-            recentStyles = recentStyles,
-            stemsAvailable = stemsOk,
-        ).also { plan ->
-            lastMixPlanCache = CachedMixPlan(
-                outgoing.mediaId, incoming.mediaId, outgoingDurMs, inDur, requestedFadeMs,
-                outAudio, inAudio, outLyrics, inLyrics, stemsOk, djMode, true, smartMix,
-                tandaChanged, outAdhd, inAdhd, recentStyles, plan,
-            )
+        return withStemDeadline(outgoing, incoming, stemsOk, ignoreDeadline) { stems ->
+            cachedMixPlan {
+                it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
+                    it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == inDur &&
+                    it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
+                    it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stems &&
+                    it.djMode == djMode && it.smartMix == smartMix && it.tandaChanged == tandaChanged &&
+                    it.outAdhd == outAdhd && it.inAdhd == inAdhd && it.recentStyles == recentStyles
+            } ?: d.transitionPlan(
+                outgoing = outTrack,
+                incoming = inTrack,
+                outgoingDurationMs = outgoingDurMs,
+                configuredFadeMs = requestedFadeMs,
+                tandaChanged = tandaChanged,
+                outgoingAdhd = outAdhd,
+                incomingAdhd = inAdhd,
+                outgoingVocals = outVocals,
+                incomingVocals = inVocals,
+                autoLength = smartMix,
+                incomingDurationMs = inDur,
+                outgoingLyrics = outLyrics,
+                incomingLyrics = inLyrics,
+                recentStyles = recentStyles,
+                stemsAvailable = stems,
+            ).also { plan ->
+                rememberMixPlan(CachedMixPlan(
+                    outgoing.mediaId, incoming.mediaId, outgoingDurMs, inDur, requestedFadeMs,
+                    outAudio, inAudio, outLyrics, inLyrics, stems, djMode, true, smartMix,
+                    tandaChanged, outAdhd, inAdhd, recentStyles, plan,
+                ))
+            }
         }
     }
 
-    /** Si los stems de la mezcla llegarían: lo que queda de la que suena da para separar la mezcla más larga del modo. */
-    private fun stemsInTime(outgoing: MediaItem, incoming: MediaItem, outgoingDurMs: Long): Boolean {
+    /**
+     * Con stems, el plan se queda con ellos si llegan a su propio pre-roll ([StemDeadline]): cuenta lo ya separado (la
+     * caché en disco, también lo adelantado por [lookaheadStems]) y lo que tarda el resto con lo medido en este móvil.
+     * Antes se exigía que lo que quedaba de A diese para la peor mezcla posible (`StemTiming.canPlanStems`), y una
+     * canción que entraba tarde se quedaba sin stems aunque ya estuvieran separados.
+     */
+    private fun withStemDeadline(
+        outgoing: MediaItem,
+        incoming: MediaItem,
+        stemsOk: Boolean,
+        ignoreDeadline: Boolean,
+        plan: (Boolean) -> DjTransitionPlan,
+    ): DjTransitionPlan {
+        if (ignoreDeadline) return plan(stemsOk)
         val pos = if (player.currentMediaItem?.mediaId == outgoing.mediaId) player.currentPosition else 0L
         val pair = Triple(outgoing.mediaId, player.currentMediaItemIndex, incoming.mediaId)
-        if (crossfade.hasStemWork(pair, pos)) return true
-        val worst = if (dj != null && outgoing.isDjItem && djMode == DjMode.Club) StemTiming.WORST_CASE_CHUNKS else StemTiming.NORMAL_WORST_CASE_CHUNKS
-        return StemTiming.canPlanStems(outgoingDurMs - pos, stemSeparator.msPerChunk, StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK, worst)
+        return StemDeadline.plan(
+            stemsOk = stemsOk,
+            stemWorkInProgress = crossfade.hasStemWork(pair, pos),
+            positionMs = pos,
+            msPerChunk = stemSeparator.msPerChunk,
+            fallbackMsPerChunk = StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK,
+            reserveMs = Crossfade.ANDROID_STEM_RENDER_RESERVE_MS,
+            estimateMs = { spec, perChunk ->
+                DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk, stemSeparator, outgoing.mediaId, incoming.mediaId, 48_000)
+            },
+            plan = plan,
+        )
     }
 
     // Bloques de la letra por canción (el plan se rehace en cada vistazo del fundido: no volver a trocear la letra).
@@ -1614,6 +1961,10 @@ class PlaybackService : MediaLibraryService() {
             var nextDelayMs = 250L
             while (isActive) {
                 delay(nextDelayMs)
+                if (!player.isPlaying) {
+                    gate.reset()
+                    app.idleWork.awaitAllowed()
+                }
                 val current = player.currentMediaItem ?: break
                 if (!adhdStillOwns(key) || current.mediaId != key.first) break
                 if (!player.isPlaying || crossfade.handingOver) {
@@ -1836,8 +2187,39 @@ class PlaybackService : MediaLibraryService() {
             }
             Timber.tag("dj").d("%s (%s/%s): %s — %s", d.picks.last().kind, d.mood.label, d.mode.label, first.artist, first.title)
             then(first.toDjItem(d))
+            analyzeSeedHead(first.id)
+            if (dj !== d) return@launch
             syncUpcomingDjQueue(d)
         }
+    }
+
+    /**
+     * Si la primera del DJ aún no tiene análisis, el DJ elegiría la siguiente sin tempo ni tono (ronda app 1, 16/12:
+     * TAKEDOWN → If The Sun Burns Out Tonight, 140 frente a 100 BPM, 2/5). Se espera a que el reproductor baje su
+     * principio ([HEAD_BYTES], o entera si es más corta) y se analiza antes de elegir; como mucho
+     * [SEED_ANALYSIS_WAIT_MS]. El análisis entero llega después, como siempre.
+     */
+    private suspend fun analyzeSeedHead(firstId: String) {
+        if (analysisCache.tempoProfile(firstId) != null) return
+        val key = keyOf(firstId)
+        val started = SystemClock.elapsedRealtime()
+        val metrics = withTimeoutOrNull(SEED_ANALYSIS_WAIT_MS) {
+            while (true) {
+                val (have, total) = audioAnalyzer.cachedHead(firstId, key)
+                if (androidDjSeedHeadReady(have, total, app.downloads.has(firstId), HEAD_BYTES)) break
+                delay(250L)
+            }
+            audioAnalyzer.analyzeIfCached(firstId, key)
+        }
+        val ms = SystemClock.elapsedRealtime() - started
+        MixLog.i(
+            if (metrics != null && analysisCache.tempoProfile(firstId) != null) {
+                "DJ: la primera ($firstId) sin análisis: su principio (${metrics.analyzedMs / 1000} s) analizado en $ms ms " +
+                    "(${"%.0f".format(metrics.bpm ?: 0.0)} BPM) antes de elegir la siguiente"
+            } else {
+                "DJ: la primera ($firstId) sin análisis y su principio no se pudo analizar en $ms ms: la siguiente, sin tempo"
+            },
+        )
     }
 
     /** Arranca el DJ usando [args] como semilla («Arrancar DJ desde aquí»). */
@@ -1911,6 +2293,8 @@ class PlaybackService : MediaLibraryService() {
                 requestPlayback(true)
             }
             done.set(SessionResult(SessionResult.RESULT_SUCCESS))
+            analyzeSeedHead(first.id)
+            if (dj !== d) return@launch
             syncUpcomingDjQueue(d)
         }
         return done
@@ -2062,13 +2446,13 @@ class PlaybackService : MediaLibraryService() {
                         d.selectionContext = context
                         // La siguiente del reproductor se baja entera para su puente: no se toca.
                         d.lockBridge(queueIds.getOrNull(currentIdx + 1))
-                        androidDjClubProtected(queueIds, currentIdx).also { p ->
+                        androidDjClubProtected(queueIds, currentIdx, lookaheadPinnedId).also { p ->
                             djShortlist = d.selectionShortlist(p).map { it.id }
                         }
                     } else null
                     var swapped = false
                     for (round in 0..Dj.MAX_TEMPO_SWAPS) {
-                        val protected = clubProtected ?: androidDjTempoProtected(queueIds, currentIdx, d.nextUp().map { it.track.id })
+                        val protected = clubProtected ?: androidDjTempoProtected(queueIds, currentIdx, d.nextUp().map { it.track.id }, lookaheadPinnedId)
                         val swap = d.retuneUpcomingTempo(NEXT_UP_COUNT, protect = protected) { MixLog.i(it) } ?: break
                         MixLog.i(swap.describe())
                         swapped = true
@@ -2124,7 +2508,7 @@ class PlaybackService : MediaLibraryService() {
         shortlistTried += target
         val local = app.downloads.has(target)
         if (!local) shortlistScouts++
-        val before = listOfNotNull(wholeNextJob, prefetchJob)
+        val before = listOfNotNull(wholeCurrentJob, wholeNextJob, prefetchJob)
         shortlistJob = scope.launch(Dispatchers.IO) {
             delay(PREFETCH_DELAY_MS)
             before.forEach { it.join() }
@@ -2156,11 +2540,15 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun cancelShortlistPrefetch() {
+    private fun pauseShortlistPrefetch() {
         shortlistJob?.cancel()
         shortlistWriter?.cancel()
         shortlistJob = null
         shortlistWriter = null
+    }
+
+    private fun cancelShortlistPrefetch() {
+        pauseShortlistPrefetch()
         djShortlist = emptyList()
     }
 
@@ -2169,7 +2557,7 @@ class PlaybackService : MediaLibraryService() {
         val at = player.currentMediaItemIndex
         return androidDjTempoProtected(
             (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId },
-            at, d.nextUp().map { it.track.id },
+            at, d.nextUp().map { it.track.id }, lookaheadPinnedId,
         )
     }
 
@@ -2274,6 +2662,16 @@ class PlaybackService : MediaLibraryService() {
             mix?.styleLabel?.let { putString(SESSION_DJ_MIX_LABEL, it) }
         }
         session.setSessionExtras(extras)
+        val inDj = d != null && current != null && current.isDjItem
+        val tandaNow = if (inDj && current != null) {
+            d?.tandaOf(current.mediaId) ?: current.mediaMetadata.extras?.getString(DJ_TANDA)
+        } else null
+        val qTitle = CarSessionControls.queueTitle(inDj, djMode, tandaNow, radio != null)
+        if (qTitle != lastCarQueueTitle) {
+            lastCarQueueTitle = qTitle
+            player.playlistMetadata = androidx.media3.common.MediaMetadata.Builder().setTitle(qTitle).build()
+        }
+        showLike()
     }
 
     private fun Track.toDjItem(d: Dj): MediaItem {
@@ -2431,6 +2829,7 @@ class PlaybackService : MediaLibraryService() {
             countInHistory(id)
             showLike()
             scope.launch(Dispatchers.IO) { prefs.addHeard(mediaItem.toHeard()) }
+            saveResume()
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -2438,11 +2837,13 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) app.idleWork.resumeRequested()
             if (!playWhenReady && transportFade.requestedPlaying == true) transportFade.reset()
             if (playWhenReady && preserveTransferredQueue) {preserveTransferredQueue=false;autoplay()}
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            app.idleWork.playing(isPlaying)
             analysisWatch?.cancel()
             analysisWatch = if (isPlaying) watchAnalysisWhilePlaying() else null
             if (isPlaying) {
@@ -2450,12 +2851,16 @@ class PlaybackService : MediaLibraryService() {
                 if (playStartedAtMs == 0L) playStartedAtMs = SystemClock.elapsedRealtime()
                 player.currentMediaItem?.mediaId?.let(::countInHistory)
                 prefetch()
+                if (dj?.mode == DjMode.Club && djShortlist.isNotEmpty()) prefetchDjShortlist()
             } else {
+                saveResume()
                 flushPlayMs()
                 historyJob?.cancel()
                 prefetchJob?.cancel()
                 writer?.cancel()
+                cancelWholeCurrent()
                 cancelWholeNext()
+                pauseShortlistPrefetch()
             }
         }
 
@@ -2568,26 +2973,50 @@ class PlaybackService : MediaLibraryService() {
             LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
         }
 
-        // Todos los controladores (también la notificación) pueden pulsar el corazón; y explorar la biblioteca (Android Auto).
-        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
-            MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
-                        .add(LIKE)
-                        .add(DJ)
-                        .add(DJ_MOOD_CMD)
-                        .add(DJ_MODE_CMD)
-                        .add(DJ_REACT_CMD)
-                        .add(DJ_GENRE_CMD)
-                        .add(DJ_SKIP_CMD)
-                        .add(DJ_FULL_ONCE_CMD)
-                        .add(DJ_VETO_CMD)
-                        .add(DJ_START_FROM_CMD)
-                        .add(MANUAL_QUEUE_CMD)
-                        .add(MOVE_SHUFFLED_CMD)
+        // La app propia recibe todos los comandos internos; Android Auto y controladores externos solo reciben los
+        // controles limpios de reproducción y coche (sin «Poner en cola» ni acciones internas sin sentido al volante).
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val isLocalApp = controller.packageName == packageName
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(LIKE)
+                .add(DJ_SKIP_CMD)
+                .add(DJ_FULL_ONCE_CMD)
+                .add(CAR_SHUFFLE_CMD)
+                .add(CAR_REPEAT_CMD)
+                .add(CAR_DJ_FROM_CURRENT_CMD)
+                .apply {
+                    if (isLocalApp) {
+                        add(DJ)
+                        add(DJ_MOOD_CMD)
+                        add(DJ_MODE_CMD)
+                        add(DJ_REACT_CMD)
+                        add(DJ_GENRE_CMD)
+                        add(DJ_VETO_CMD)
+                        add(DJ_START_FROM_CMD)
+                        add(MANUAL_QUEUE_CMD)
+                        add(MOVE_SHUFFLED_CMD)
+                    }
+                }
+                .build()
+            if (CarSessionControls.isAndroidAuto(controller.packageName)) {
+                carControllers += controller
+                updateQuality()
+            }
+            val builder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+            if (!isLocalApp) {
+                builder.setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                        .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
                         .build(),
                 )
-                .build()
+            }
+            return builder.build()
+        }
+
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (carControllers.remove(controller)) updateQuality()
+        }
 
         override fun onCustomCommand(
             session: MediaSession,
@@ -2683,9 +3112,40 @@ class PlaybackService : MediaLibraryService() {
                     toggleLike()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+                CAR_SHUFFLE_CMD.customAction -> {
+                    if (dj == null) player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CAR_REPEAT_CMD.customAction -> {
+                    if (dj == null) player.repeatMode = CarSessionControls.nextRepeatMode(player.repeatMode)
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CAR_DJ_FROM_CURRENT_CMD.customAction -> {
+                    val cur = player.currentMediaItem
+                    if (cur == null || cur.mediaId.isBlank()) {
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                    } else {
+                        val meta = cur.mediaMetadata
+                        val seedArgs = Bundle().apply {
+                            putString(EXTRA_DJ_TRACK_ID, cur.mediaId)
+                            putString(EXTRA_DJ_TITLE, meta.title?.toString().orEmpty())
+                            putString(EXTRA_DJ_ARTIST, meta.artist?.toString().orEmpty())
+                            meta.artworkUri?.toString()?.let { putString(EXTRA_DJ_ARTWORK, it) }
+                            val dur = player.duration.takeIf { it > 0L } ?: meta.durationMs ?: 0L
+                            if (dur > 0L) putInt(EXTRA_DJ_SECONDS, (dur / 1000L).toInt())
+                        }
+                        startDjFrom(seedArgs)
+                    }
+                }
                 else -> super.onCustomCommand(session, controller, customCommand, args)
             }
         }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = resumeLast(isForPlayback)
 
         // Los MediaItem que llegan de un controlador pierden la URI por el camino. Los de Android Auto pueden venir
         // de una lista (id «in|lista|canción») o ser una búsqueda por voz (sin id, con lo dicho).
@@ -2694,7 +3154,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = future {
-            mediaItems.flatMapTo(ArrayList()) { item -> resolve(item).map { it.withPlaybackUri() } }
+            mediaItems.map { it.withOriginalArtwork() }.flatMapTo(ArrayList()) { item -> resolve(item).map { it.withPlaybackUri() } }
         }
 
         override fun onSetMediaItems(
@@ -2704,6 +3164,7 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            @Suppress("NAME_SHADOWING") val mediaItems = mediaItems.map { it.withOriginalArtwork() }
             app.player.resetQueueOptions(inDj = false)
             val request = mediaItems.firstOrNull()?.requestMetadata?.extras
             if (request?.getBoolean("oto_exact_transfer") == true) {
@@ -2726,16 +3187,7 @@ class PlaybackService : MediaLibraryService() {
                 djGenreName = genreName
                 djMode = mode
                 scope.launch { prefs.setDjGenre(genreName); prefs.setDjMode(mode) }
-                val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-                firstOfDj(mode) { first ->
-                    if (first == null) f.setException(IllegalStateException("El DJ no tiene de dónde sacar"))
-                    else {
-                        val startPos = nextStartPositionFor(first)
-                        if (startPos > 0L) adhdIntroAppliedFor = first.mediaId to 0
-                        f.set(MediaSession.MediaItemsWithStartPosition(listOf(first), 0, startPos))
-                    }
-                }
-                return f
+                return startDjForController(mode)
             }
             if (one != null && (Library.listAction(one.mediaId) != null || Library.inList(one.mediaId) != null || one.mediaId.isEmpty())) return future {
                 val expanded = library.expand(one)
@@ -2766,6 +3218,70 @@ class PlaybackService : MediaLibraryService() {
             if (items.size == 1) startRadio(items[0].mediaId) else { stopRadio(); scope.launch(Dispatchers.Main) { autoplay() } }
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPositionMs))
         }
+    }
+
+    /** Empieza el DJ en [mode] y da la primera canción a quien lo pidió (Android Auto, retomar). */
+    private fun startDjForController(mode: DjMode): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        firstOfDj(mode) { first ->
+            if (first == null) f.setException(IllegalStateException("El DJ no tiene de dónde sacar"))
+            else {
+                val startPos = nextStartPositionFor(first)
+                if (startPos > 0L) adhdIntroAppliedFor = first.mediaId to 0
+                f.set(MediaSession.MediaItemsWithStartPosition(listOf(first), 0, startPos))
+            }
+        }
+        return f
+    }
+
+    /**
+     * Retomar con la app cerrada (el coche al conectarse, Play en unos cascos, los controles del sistema): lo último que
+     * sonaba, por donde iba. Si era el DJ, vuelve a empezar en el mismo modo y género. Con [forPlayback] en false solo
+     * se pide qué enseñar: no se arranca nada.
+     */
+    private fun resumeLast(forPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        scope.launch {
+            runCatching {
+                val saved = withContext(Dispatchers.IO) { PlaybackResume.read(resumeFile) }
+                val mode = saved?.djMode
+                if (saved != null && mode != null && forPlayback) {
+                    djGenreName = saved.djGenre
+                    djMode = mode
+                    f.setFuture(startDjForController(mode))
+                } else {
+                    f.set(resumeItems(saved ?: throw UnsupportedOperationException("No hay nada que retomar"), forPlayback))
+                }
+            }.onFailure { f.setException(it) }
+        }
+        return f
+    }
+
+    private fun resumeItems(saved: ResumeState, forPlayback: Boolean): MediaSession.MediaItemsWithStartPosition {
+        val mode = saved.djMode
+        val items = saved.songs.map { it.toSong().toMediaItem().withPlaybackUri() }
+        if (items.isEmpty()) throw UnsupportedOperationException("No hay nada que retomar")
+        if (forPlayback) {
+            stopDj()
+            stopRadio()
+            player.shuffleModeEnabled = saved.shuffle
+            player.repeatMode = saved.repeatMode
+            val seed = saved.radioSeed
+            if (seed != null) {
+                list = false
+                startRadio(seed)
+            } else {
+                list = items.size > 1
+                scope.launch(Dispatchers.Main) { autoplay() }
+            }
+        }
+        return MediaSession.MediaItemsWithStartPosition(items, saved.index, if (mode != null) 0L else saved.positionMs)
+    }
+
+    /** Lo que viene del coche trae la carátula de [CarArtworkProvider]: al sonar, la de siempre. */
+    private fun MediaItem.withOriginalArtwork(): MediaItem {
+        val original = CarArtworkProvider.originalUrl(this@PlaybackService, mediaMetadata.artworkUri) ?: return this
+        return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setArtworkUri(android.net.Uri.parse(original)).build()).build()
     }
 
     /** Lo que de verdad suena por [item]: la canción de una lista, la primera que encuentre lo dicho por voz, o él mismo. */
@@ -2803,9 +3319,15 @@ class PlaybackService : MediaLibraryService() {
         const val SKIP_TOLERANCE_MS = 1_500L
         const val DUCK_MS = 400L
         const val FIRST_LYRICS_WAIT_MS = 2_500L
+        /** Lo que se espera, al arrancar el DJ, al principio de la primera para elegir la siguiente con su tempo. */
+        const val SEED_ANALYSIS_WAIT_MS = 15_000L
         const val AHEAD = 3
         const val NEXT_UP_COUNT = 3
         const val PREFETCH_DELAY_MS = 4_000L
+        /** Stems adelantados que no pudieron empezar (falta un análisis o un tramo): otro intento pasado este rato. */
+        const val LOOKAHEAD_RETRY_MS = 20_000L
+        /** Plazo de la separación adelantada: hay una canción entera por delante; solo evita que se quede colgada. */
+        const val LOOKAHEAD_STEMS_TIMEOUT_MS = 600_000L
         const val LYRICS_DELAY_MS = 2_000L
         const val MIN_GAIN = 0.15f
         const val TARGET_RMS_DB = -14.0

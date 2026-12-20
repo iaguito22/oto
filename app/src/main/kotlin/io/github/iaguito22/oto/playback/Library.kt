@@ -24,17 +24,19 @@ class Library(
     private val context: Context,
     /** Tus géneros para el DJ, de más a menos escuchado (ver [io.github.iaguito22.oto.dj.GenreStore.top]). */
     private val djGenres: suspend () -> List<String> = { emptyList() },
+    /** Canciones descargadas disponibles sin conexión. */
+    private val downloadedSongs: suspend () -> List<Heard> = { emptyList() },
 ) {
     fun root(): MediaItem = browsable(ROOT, "Oto")
 
     suspend fun children(parent: String): List<MediaItem> = when {
         parent == ROOT -> listOf(
             browsable(MUSIC, "Tu música", grid = true),
+            browsable(DJ_MENU, "DJ"),
+            browsable(DOWNLOADS, "Descargas"),
             browsable(RECENT, "Recientes"),
         )
         parent == MUSIC -> buildList {
-            // El DJ, como en la app: una carpeta con sus modos y tus géneros.
-            add(browsable(DJ_MENU, "DJ", "Modos y géneros"))
             val liked = prefs.liked.first()
             add(browsable(LIST + LIKED_ID, "Me gusta", count(liked.size)))
             val lists = prefs.playlists.first()
@@ -52,6 +54,11 @@ class Library(
             add(djItem(DJ, "DJ", "Temas completos y mezclas largas"))
             add(djItem(DJ_ADHD, "DJ rápido", "Unos 42 s por canción"))
             djGenres().forEach { g -> add(djItem(DJ_GENRE + g, g, "Mezcla por género")) }
+        }
+        parent == DOWNLOADS -> {
+            val songs = downloadedSongs()
+            if (songs.isEmpty()) listOf(browsable(DOWNLOADS_EMPTY, "Aún no tienes descargas", "Descarga listas en el móvil para oírlas sin cobertura"))
+            else listOf(action(DOWNLOADS_ID, false), action(DOWNLOADS_ID, true)) + songs.map { song(it, DOWNLOADS_ID) }
         }
         parent == RECENT -> prefs.history.first().map { song(it, RECENT_ID) }
         parent.startsWith(FOLDER) -> prefs.playlists.first().filter { it.folder == parent.removePrefix(FOLDER) }.map(::list)
@@ -76,11 +83,21 @@ class Library(
 
     suspend fun search(query: String): List<MediaItem> =
         YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrNull()?.items.orEmpty()
-            .filterIsInstance<SongItem>().take(SEARCH_MAX).map { it.toMediaItem() }
+            .filterIsInstance<SongItem>().take(SEARCH_MAX).map { it.toMediaItem().withCarArtwork() }
 
-    private suspend fun songsOf(id: String): Pair<String, List<Heard>>? =
-        if (id == LIKED_ID) id to prefs.liked.first()
-        else prefs.playlists.first().firstOrNull { it.id == id }?.let { it.id to it.songs }
+    /** El coche no carga carátulas de internet: pasan por [CarArtworkProvider]. Al sonar se recupera la original. */
+    private fun MediaItem.withCarArtwork(): MediaItem {
+        val art = mediaMetadata.artworkUri?.toString()
+        val cover = art?.takeIf { it.isNotBlank() }?.let { CarArtworkProvider.uri(context, it) }
+            ?: CarArtworkProvider.tileUri(context, CarTile.Track)
+        return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setArtworkUri(cover).build()).build()
+    }
+
+    private suspend fun songsOf(id: String): Pair<String, List<Heard>>? = when (id) {
+        LIKED_ID -> id to prefs.liked.first()
+        DOWNLOADS_ID -> id to downloadedSongs()
+        else -> prefs.playlists.first().firstOrNull { it.id == id }?.let { it.id to it.songs }
+    }
 
     private fun list(l: LocalPlaylist) = browsable(LIST + l.id, l.name, count(l.songs.size), l.songs.firstOrNull { it.artwork != null }?.artwork)
 
@@ -100,7 +117,6 @@ class Library(
         val tile = when (id) {
             DJ -> CarTile.Mix
             DJ_ADHD -> CarTile.ShortMix
-            DJ_CLUB -> CarTile.Club
             else -> CarTile.Genre
         }
         val metadata = MediaMetadata.Builder()
@@ -129,8 +145,10 @@ class Library(
                 .setArtworkUri(when {
                     id == ROOT -> null
                     id == MUSIC -> CarArtworkProvider.tileUri(context, CarTile.Library)
+                    id == DJ_MENU -> CarArtworkProvider.tileUri(context, CarTile.DjTab)
+                    id == DOWNLOADS -> CarArtworkProvider.tileUri(context, CarTile.DownloadsTab)
+                    id == DOWNLOADS_EMPTY -> CarArtworkProvider.tileUri(context, CarTile.Downloads)
                     id == RECENT -> CarArtworkProvider.tileUri(context, CarTile.Recent)
-                    id == DJ_MENU -> CarArtworkProvider.tileUri(context, CarTile.Dj)
                     id == LIST + LIKED_ID -> CarArtworkProvider.tileUri(context, CarTile.Likes)
                     id.startsWith(FOLDER) -> CarArtworkProvider.tileUri(context, CarTile.Folder)
                     !art.isNullOrBlank() -> CarArtworkProvider.uri(context, art)
@@ -138,7 +156,7 @@ class Library(
                 })
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
-                .setMediaType(if (id.startsWith(FOLDER) || id == MUSIC || id == RECENT || id == ROOT) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED else MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                .setMediaType(if (id.startsWith(FOLDER) || id == MUSIC || id == DJ_MENU || id == DOWNLOADS || id == RECENT || id == ROOT) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED else MediaMetadata.MEDIA_TYPE_PLAYLIST)
                 .setExtras(Bundle().apply {
                     if (grid) putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
                     putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
@@ -152,9 +170,10 @@ class Library(
     companion object {
         const val ROOT = "root"
         const val MUSIC = "music"
+        const val DOWNLOADS = "downloads"
         const val RECENT = "recent"
         const val DJ = "dj"
-        private const val DJ_MENU = "djmenu"
+        const val DJ_MENU = "djmenu"
         private const val DJ_ADHD = "dj|adhd"
         private const val DJ_CLUB = "dj|club"
         private const val DJ_GENRE = "dj|g|"
@@ -165,7 +184,15 @@ class Library(
         private const val SHUFFLE = "shuffle|"
         private const val SEP = "|"
         private const val RECENT_ID = "recent"
+        private const val DOWNLOADS_ID = "downloads"
+        private const val DOWNLOADS_EMPTY = "downloads:empty"
         private const val SEARCH_MAX = 30
+
+        /** La carpeta del coche que enseña la lista [id] (también Me gusta). */
+        fun listParent(id: String) = LIST + id
+
+        /** La carpeta del coche que enseña la carpeta de listas [name]. */
+        fun folderParent(name: String) = FOLDER + name
 
         /** Lo que pide una entrada del DJ: modo y género (null: todo). null si no es del DJ. */
         fun djRequest(mediaId: String): Pair<io.github.iaguito22.oto.dj.DjMode, String?>? = when {

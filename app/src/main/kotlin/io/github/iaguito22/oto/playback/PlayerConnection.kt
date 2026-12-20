@@ -608,7 +608,15 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     }
 
     fun downloadStemModel() {
-        app.stemModelManager.startDownload(scope)
+        scope.launch {
+            if (!app.allowStemDownload()) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Con ahorro de datos, descarga la IA en una red sin límite de datos.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+            app.stemModelManager.startDownload(scope)
+        }
     }
 
     fun cancelStemModelDownload() {

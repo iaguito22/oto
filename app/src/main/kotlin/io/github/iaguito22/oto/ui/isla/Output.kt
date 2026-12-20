@@ -87,7 +87,7 @@ fun OutputChip(modifier: Modifier = Modifier, active: Boolean = true) {
     var out by remember { mutableStateOf(DEFAULT_OUTPUT) }
     LaunchedEffect(audio, lifecycleOwner, active) {
         if (!active) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val trigger = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
             val callback = object : android.media.AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) { trigger.trySend(Unit) }
@@ -98,7 +98,7 @@ fun OutputChip(modifier: Modifier = Modifier, active: Boolean = true) {
                 while (true) {
                     val next = withContext(Dispatchers.IO) { outputOf(audio) }
                     if (next != out) out = next
-                    kotlinx.coroutines.withTimeoutOrNull(3_000) { trigger.receive() }
+                    kotlinx.coroutines.withTimeoutOrNull(15_000) { trigger.receive() }
                 }
             } finally {
                 audio?.unregisterAudioDeviceCallback(callback)

@@ -152,6 +152,7 @@ import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.Smart
 import io.github.iaguito22.oto.dj.stems.StemModelManager
 import io.github.iaguito22.oto.dj.stems.StemModelState
+import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.playback.PlayerConnection
 import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.collectionPlayback
@@ -175,7 +176,7 @@ import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private enum class View { Tabs, Recent, Search, Page, Settings, Import, Account }
+private enum class View { Tabs, Recent, Search, Page, Settings, Import, Account, Report }
 
 /** Qué se ve: la vista y, en las páginas, cuántas hay apiladas (cada una entra como un paso más hondo). */
 private data class Nav(val view: View, val depth: Int)
@@ -332,6 +333,7 @@ fun MenuSheet(
     // De dónde se importa: Spotify o YouTube Music. Lo elige la fila de Ajustes.
     var importYouTube by remember { mutableStateOf(false) }
     var accounting by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
     val savedDownloadLists by prefs.downloadLists.collectAsStateWithLifecycle(initialValue = null)
     val savedDownloadSongs by prefs.downloadSongs.collectAsStateWithLifecycle(initialValue = emptyList())
     val downloadLists = remember(savedDownloadLists, gone) { savedDownloadLists?.filterTo(HashSet()) { "dl:$it" !in gone } }
@@ -343,6 +345,7 @@ fun MenuSheet(
 
     val view = when {
         accounting -> View.Account
+        reporting -> View.Report
         // Tocar el buscador vacío enseña lo buscado hace poco, encima de lo que hubiera abierto.
         searchFocused && s.query.isBlank() -> View.Recent
         importing -> View.Import
@@ -356,6 +359,7 @@ fun MenuSheet(
     BackHandler(open && view != View.Tabs) {
         when (view) {
             View.Account -> accounting = false
+            View.Report -> reporting = false
             View.Recent -> focus.clearFocus()
             View.Import -> importing = false
             View.Settings -> settings = false
@@ -376,7 +380,7 @@ fun MenuSheet(
         held = null; naming = null; listMenu = null; saving = null; moving = null; folderMenu = null; creating = false; filling = null
         arranging = false; djMenu = false
         settle(notice); notice = null
-        settings = false; importing = false; accounting = false
+        settings = false; importing = false; accounting = false; reporting = false
         focus.clearFocus()
         vm.closeAll()
         pager.scrollToPage(0)
@@ -416,25 +420,25 @@ fun MenuSheet(
             }
             Row(Modifier.fillMaxWidth().padding(start = Space.lg, end = Space.sm, top = Space.md, bottom = Space.sm), verticalAlignment = Alignment.CenterVertically) {
                 // Fuera de las pestañas (ajustes, descargas) su indicador se apaga: ahí no estás en ninguna.
-                Tabs(pager, dim = downloadsOpen || view == View.Settings || view == View.Import || view == View.Account, onSelect = { i ->
+                Tabs(pager, dim = downloadsOpen || view == View.Settings || view == View.Import || view == View.Account || view == View.Report, onSelect = { i ->
                     // La pestaña en la que ya estás sube arriba del todo.
                     if (view == View.Tabs && pager.currentPage == i) {
                         scope.launch { (if (i == 0) musicList else exploreList).animateScrollToItem(0) }
                         return@Tabs
                     }
-                    settings = false; importing = false; accounting = false; vm.closeAll(); vm.onQuery(""); focus.clearFocus()
+                    settings = false; importing = false; accounting = false; reporting = false; vm.closeAll(); vm.onQuery(""); focus.clearFocus()
                     scope.launch { pager.animateScrollToPage(i, animationSpec = Motion.spatial()) }
                 })
                 Spacer(Modifier.weight(1f))
                 RoundIcon(R.drawable.ic_download_for_offline, selected = downloadsOpen) {
-                    settings = false; importing = false; accounting = false; focus.clearFocus()
+                    settings = false; importing = false; accounting = false; reporting = false; focus.clearFocus()
                     if (downloadsOpen) vm.closeDetail() else vm.openDownloads()
                 }
                 RoundIcon(R.drawable.ic_link_devices, description = "Dispositivos") {
                     focus.clearFocus()
                     onDevices()
                 }
-                RoundIcon(R.drawable.ic_settings, selected = settings) { settings = !settings; importing = false; accounting = false; focus.clearFocus() }
+                RoundIcon(R.drawable.ic_settings, selected = settings) { settings = !settings; importing = false; accounting = false; reporting = false; focus.clearFocus() }
             }
 
             val fadeColor = androidx.compose.ui.graphics.lerp(Oto.colors.base, Oto.colors.glass.copy(alpha = 1f), 0.22f).copy(alpha = 0.92f)
@@ -625,7 +629,8 @@ fun MenuSheet(
                         )
                         null -> Unit
                     }
-                    View.Settings -> Settings(connection = connection, onDevices = onDevices, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importYouTube = false; importing = true }, onImportYouTube = { importYouTube = true; importing = true }, onAccount = { accounting = true })
+                    View.Settings -> Settings(connection = connection, onBack = { settings = false }, onTutorial = onTutorial, onImport = { importYouTube = false; importing = true }, onImportYouTube = { importYouTube = true; importing = true }, onAccount = { accounting = true }, onReport = { reporting = true })
+                    View.Report -> ReportView(onBack = { reporting = false })
                     View.Account -> AccountView(onBack = { accounting = false }, onSignedIn = vm::loadHome)
                     View.Import -> Import(youtube = importYouTube, onBack = { importing = false }, onLists = {
                         importing = false; settings = false
@@ -647,7 +652,7 @@ fun MenuSheet(
                 }
             }
             // Entrando con Google, el teclado es para la contraseña: el buscador sobra.
-            if (view != View.Account) SearchField(
+            if (view != View.Account && view != View.Report) SearchField(
                 s.query, s.searching, onQuery = search,
                 onSearch = { rememberSearch(null); focus.clearFocus() },
                 focus = searchFocus,
@@ -1499,8 +1504,12 @@ private fun ScreenSettings(prefs: Prefs) {
     val s = style ?: return
     ChoiceRow(
         R.drawable.ic_ring, "Gota",
-        if (s == DropStyle.Ring) "Un aro fino del color de la canción. Lo más limpio." else "La gota líquida, que se estira al llevarla y late con la música.",
-        listOf("Aro", "Líquida"), DropStyle.entries.indexOf(s), 86.dp,
+        when (s) {
+            DropStyle.Ring -> "Un aro fino del color de la canción. Lo más limpio."
+            DropStyle.Liquid -> "La gota líquida, que se estira al llevarla y late con la música."
+            DropStyle.Buttons -> "Botones de siempre en vez de gestos: anterior, pausa, siguiente, Menú, Letra y Cola."
+        },
+        listOf("Aro", "Líquida", "Botones"), DropStyle.entries.indexOf(s), 80.dp,
     ) { scope.launch { prefs.setDropStyle(DropStyle.entries[it]) } }
     val b = beat ?: return
     SettingsDivider()
@@ -1609,7 +1618,7 @@ private fun SettingsDivider() {
 }
 
 @Composable
-private fun SettingsSwitch(on: Boolean) {
+internal fun SettingsSwitch(on: Boolean) {
     val c = Oto.colors
     val position by animateFloatAsState(if (on) 1f else 0f, Motion.spatialFast(), label = "switch")
     val track by animateColorAsState(if (on) c.accent else c.text.copy(alpha = 0.18f), tween(Motion.EFFECTS), label = "track")
@@ -1620,7 +1629,7 @@ private fun SettingsSwitch(on: Boolean) {
 }
 
 @Composable
-private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onImportYouTube: () -> Unit, onAccount: () -> Unit) {
+private fun Settings(connection: PlayerConnection, onBack: () -> Unit, onTutorial: () -> Unit, onImport: () -> Unit, onImportYouTube: () -> Unit, onAccount: () -> Unit, onReport: () -> Unit) {
     val c = Oto.colors
     Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1642,11 +1651,9 @@ private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack
                         onClick = onAccount,
                     )
                     SettingsDivider()
-                    SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state), onClick = onImport)
+                    SettingRow(R.drawable.ic_playlist_add, "Importar de Spotify", importSummary(state, ImportSource.Spotify), onClick = onImport)
                     SettingsDivider()
-                    SettingRow(R.drawable.ic_playlist_add, "Importar de YouTube Music", "Tus listas, tus Me gusta o una lista por su enlace", onClick = onImportYouTube)
-                    SettingsDivider()
-                    SettingRow(R.drawable.ic_link_devices, "Dispositivos", "Conectar con Oto Desktop en la red local") { onDevices() }
+                    SettingRow(R.drawable.ic_playlist_add, "Importar de YouTube Music", importSummary(state, ImportSource.YouTube), onClick = onImportYouTube)
                 }
             }
             item(key = "audio") { SettingsGroup("Audio") { AudioSettings(app.prefs) } }
@@ -1673,6 +1680,8 @@ private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack
                         }
                     }
                     SettingRow(R.drawable.ic_swipe_up, "Ver los gestos otra vez", "Tutorial de inicio", onClick = onTutorial)
+                    SettingsDivider()
+                    SettingRow(R.drawable.ic_bug_report, "Reportar un error", "Abre un issue en GitHub con tu cuenta y los registros", onClick = onReport)
                 }
             }
             item(key = "footer") {
@@ -1686,13 +1695,52 @@ private fun Settings(connection: PlayerConnection, onDevices: () -> Unit, onBack
     }
 }
 
-/** Calidad del audio (Auto o Máxima) y ahorro de datos. Lo cambiado vale desde la siguiente canción. */
+/** Como las pestañas del Menú: una píldora con [options] y un indicador que se desliza a la elegida. */
+@Composable
+private fun SegmentedChoice(
+    options: List<String>,
+    selected: Int,
+    label: String,
+    optionWidth: androidx.compose.ui.unit.Dp = 78.dp,
+    onSelect: (Int) -> Unit,
+) {
+    val c = Oto.colors
+    val at by animateFloatAsState(selected.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = label)
+    Row(
+        Modifier
+            .height(36.dp)
+            .clip(CircleShape)
+            .background(c.field)
+            .drawBehind {
+                val w = size.width / options.size
+                drawRoundRect(c.accent.copy(alpha = 0.22f), Offset(w * at + 3.dp.toPx(), 3.dp.toPx()), Size(w - 6.dp.toPx(), size.height - 6.dp.toPx()), CornerRadius(size.height))
+            },
+    ) {
+        options.forEachIndexed { i, text ->
+            Box(
+                Modifier
+                    .width(optionWidth)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .clickable(remember { MutableInteractionSource() }, null) { onSelect(i) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val fg by animateColorAsState(if (i == selected) c.text else c.textMuted, tween(Motion.EFFECTS), label = "${label}Fg")
+                Text(text, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = fg)
+            }
+        }
+    }
+}
+
+/** Calidad del audio (Auto o Máxima), la de Android Auto y ahorro de datos. Lo cambiado vale desde la siguiente canción. */
 @Composable
 private fun AudioSettings(prefs: Prefs) {
     val c = Oto.colors
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val mode by prefs.quality.collectAsStateWithLifecycle(initialValue = null)
+    // Sin valor todavía: Unit. Luego null («Igual») o la elegida para el coche.
+    val car by prefs.carQuality.collectAsStateWithLifecycle(initialValue = Unit)
     val saver by prefs.dataSaver.collectAsStateWithLifecycle(initialValue = null)
     val m = mode ?: return
     Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
@@ -1701,34 +1749,10 @@ private fun AudioSettings(prefs: Prefs) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Calidad del audio", style = OtoType.rowTitle, color = c.text, modifier = Modifier.weight(1f))
-                // Como las pestañas del Menú: el indicador se desliza a la opción elegida.
-                val at by animateFloatAsState(m.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "quality")
-                Row(
-                    Modifier
-                        .height(36.dp)
-                        .clip(CircleShape)
-                        .background(c.field)
-                        .drawBehind {
-                            val w = size.width / 2
-                            drawRoundRect(c.accent.copy(alpha = 0.22f), Offset(lerp(0f, w, at) + 3.dp.toPx(), 3.dp.toPx()), Size(w - 6.dp.toPx(), size.height - 6.dp.toPx()), CornerRadius(size.height))
-                        },
-                ) {
-                    QualityMode.entries.forEach { q ->
-                        Box(
-                            Modifier
-                                .width(78.dp)
-                                .height(36.dp)
-                                .clip(CircleShape)
-                                .clickable(remember { MutableInteractionSource() }, null) {
-                                    if (q != m) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                    scope.launch { prefs.setQuality(q) }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val fg by animateColorAsState(if (q == m) c.text else c.textMuted, tween(Motion.EFFECTS), label = "qualityFg")
-                            Text(if (q == QualityMode.Auto) "Auto" else "Máxima", style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = fg)
-                        }
-                    }
+                SegmentedChoice(listOf("Auto", "Máxima"), m.ordinal, "quality") { i ->
+                    val q = QualityMode.entries[i]
+                    if (q != m) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    scope.launch { prefs.setQuality(q) }
                 }
             }
             AnimatedContent(
@@ -1741,6 +1765,37 @@ private fun AudioSettings(prefs: Prefs) {
                     else "Máxima calidad, aunque tarde más en empezar.",
                     style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = Space.xs),
                 )
+            }
+        }
+    }
+    val carValue = car
+    if (carValue !is Unit) {
+        // Sin elegir (null), el coche usa la del móvil: se enseña esa hasta que se elija otra.
+        val carMode = (carValue as QualityMode?) ?: m
+        SettingsDivider()
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
+            SettingIcon(R.drawable.ic_speaker)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Calidad Android Auto", style = OtoType.rowTitle, color = c.text, modifier = Modifier.weight(1f))
+                    SegmentedChoice(listOf("Auto", "Máxima"), carMode.ordinal, "carQuality") { i ->
+                        val q = QualityMode.entries[i]
+                        if (q != carMode) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        scope.launch { prefs.setCarQuality(q) }
+                    }
+                }
+                AnimatedContent(
+                    targetState = carMode,
+                    transitionSpec = { fadeIn(tween(Motion.EFFECTS, delayMillis = 40)) togetherWith fadeOut(tween(Motion.EFFECTS_FAST)) },
+                    label = "carQualityBody",
+                ) { q ->
+                    Text(
+                        if (q == QualityMode.Auto) "En el coche se adapta a la cobertura al iniciar cada tema."
+                        else "En el coche, máxima calidad aunque tarde más en empezar.",
+                        style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = Space.xs),
+                    )
+                }
             }
         }
     }
@@ -1761,7 +1816,7 @@ private fun AudioSettings(prefs: Prefs) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Ahorro de datos", style = OtoType.rowTitle, color = c.text)
-            Text("48 kbps con datos móviles. Descargas solo por wifi.", style = OtoType.rowSub, color = c.textMuted)
+            Text("Con datos móviles, limita la precarga y evita descargar la IA y candidatas extra del DJ. Descargas solo por wifi.", style = OtoType.rowSub, color = c.textMuted)
         }
         Spacer(Modifier.width(10.dp))
         SettingsSwitch(on)
@@ -1821,17 +1876,59 @@ private fun StemMixRow(app: OtoApp) {
 }
 
 @Composable
-private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemModelState) {
+internal fun StemUpdate(app: OtoApp) {
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(app) {
+        open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val info = app.packageManager.getPackageInfo(app.packageName, 0)
+            app.prefs.shouldOfferStems(info.lastUpdateTime > info.firstInstallTime)
+        }
+    }
+    if (!open) return
+    fun close() {
+        open = false
+        app.scope.launch { app.prefs.finishStemIntro(null) }
+    }
+    val mode by app.player.stemMixMode.collectAsStateWithLifecycle()
+    val state by app.player.stemModelState.collectAsStateWithLifecycle()
+    val c = Oto.colors
+    androidx.compose.ui.window.Dialog(onDismissRequest = ::close,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.padding(14.dp).widthIn(max = 480.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
+            .background(androidx.compose.ui.graphics.lerp(c.base, c.glass.copy(alpha = 1f), 0.22f))
+            .verticalScroll(rememberScrollState()).padding(vertical = Space.md)) {
+            Text("NOVEDAD", style = OtoType.rowSub, color = c.accent,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                letterSpacing = androidx.compose.ui.unit.TextUnit(1.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                modifier = Modifier.padding(start = Space.md, top = 4.dp, bottom = 4.dp))
+            SmartMixRow(app.prefs)
+            Box(Modifier.fillMaxWidth().padding(horizontal = Space.md).height(1.dp).background(c.text.copy(alpha = 0.09f)))
+            StemMixDetails(app, mode, state, standalone = true)
+            Text("Listo", style = OtoType.rowTitle, color = c.accent,
+                modifier = Modifier.align(Alignment.End).padding(end = Space.md, top = Space.sm)
+                    .clip(CircleShape).background(c.accent.copy(alpha = 0.14f))
+                    .clickable { close() }.padding(horizontal = 22.dp, vertical = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemModelState, standalone: Boolean = false) {
     val c = Oto.colors
     val haptics = LocalHapticFeedback.current
+    val smart by app.prefs.smartMixMode.collectAsStateWithLifecycle(initialValue = SmartMixMode.Always)
+    val enabled = smart != SmartMixMode.Off
     val choices = StemMixMode.entries
     val at by animateFloatAsState(stemMode.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "stemMix")
     Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
-        Spacer(Modifier.width(42.dp))
+        if (standalone) {
+            SettingIcon(R.drawable.ic_graphic_eq)
+            Spacer(Modifier.width(10.dp))
+        } else Spacer(Modifier.width(42.dp))
         Column(Modifier.weight(1f)) {
-            Text("Modelo de IA local", style = OtoType.rowTitle, color = c.text)
+            Text(if (standalone) "Separación vocal (IA local)" else "Modelo de IA local", style = OtoType.rowTitle, color = c.text)
             Text(
-                when (stemMode) {
+                if (!enabled) "Activa la mezcla inteligente para usar la separación vocal." else when (stemMode) {
                     StemMixMode.Off -> "Desactivada: mezclas clásicas con ecualizador, eco y filtros."
                     StemMixMode.DjOnly -> "Aísla voz e instrumental en el móvil solo en el DJ; si no has bajado el modelo, mezcla normal."
                     StemMixMode.Always -> "Aísla voz e instrumental en el DJ y en listas con mezcla inteligente."
@@ -1840,12 +1937,12 @@ private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemMo
                 color = c.textMuted,
                 modifier = Modifier.padding(top = 2.dp, bottom = Space.sm),
             )
-            Row(Modifier.fillMaxWidth().height(36.dp).clip(CircleShape).background(c.field).drawBehind {
+            Row(Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }.fillMaxWidth().height(36.dp).clip(CircleShape).background(c.field).drawBehind {
                 val width = size.width / choices.size
                 drawRoundRect(c.accent.copy(alpha = 0.22f), Offset(width * at + 3.dp.toPx(), 3.dp.toPx()), Size(width - 6.dp.toPx(), size.height - 6.dp.toPx()), CornerRadius(size.height))
             }) {
                 choices.forEach { choice ->
-                    Box(Modifier.weight(1f).height(36.dp).clip(CircleShape).clickable(remember { MutableInteractionSource() }, null) {
+                    Box(Modifier.weight(1f).height(36.dp).clip(CircleShape).clickable(remember { MutableInteractionSource() }, null, enabled = enabled) {
                         if (choice != stemMode) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         app.player.setStemMixMode(choice)
                     }, contentAlignment = Alignment.Center) {
@@ -1888,7 +1985,7 @@ private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemMo
                 }
                 is StemModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     val mb = (s.sizeBytes / (1024L * 1024L)).coerceAtLeast(1L)
-                    Text("Modelo listo ($mb MB)", style = OtoType.rowSub, color = c.accent, modifier = Modifier.weight(1f))
+                    Text("Modelo instalado ($mb MB)", style = OtoType.rowSub, color = c.accent, modifier = Modifier.weight(1f))
                     Text(
                         "Eliminar",
                         style = OtoType.rowSub,

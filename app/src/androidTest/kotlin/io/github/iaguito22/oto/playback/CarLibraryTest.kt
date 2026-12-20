@@ -27,14 +27,14 @@ class CarLibraryTest {
     }
 
     @Test fun lasPestanasYLosModosConservanSusAcciones() = runBlocking {
-        val library = Library(app.prefs, app) { listOf("House") }
+        val library = Library(app.prefs, app, djGenres = { listOf("House") })
         val tabs = library.children(Library.ROOT)
-        assertEquals(listOf(Library.MUSIC, Library.RECENT), tabs.map { it.mediaId })
-        assertEquals(2, tabs.mapNotNull { it.mediaMetadata.artworkUri }.distinct().size)
-        val modes = library.children("djmenu")
-        assertEquals(listOf("dj", "dj|adhd", "dj|club", "dj|g|House"), modes.map { it.mediaId })
-        assertEquals(4, modes.mapNotNull { it.mediaMetadata.artworkUri }.distinct().size)
-        assertEquals(listOf("Modos DJ", "Modos DJ", "Modos DJ", "Tus géneros"), modes.map {
+        assertEquals(listOf(Library.MUSIC, Library.DJ_MENU, Library.DOWNLOADS, Library.RECENT), tabs.map { it.mediaId })
+        assertEquals(4, tabs.mapNotNull { it.mediaMetadata.artworkUri }.distinct().size)
+        val modes = library.children(Library.DJ_MENU)
+        assertEquals(listOf("dj", "dj|adhd", "dj|g|House"), modes.map { it.mediaId })
+        assertEquals(3, modes.mapNotNull { it.mediaMetadata.artworkUri }.distinct().size)
+        assertEquals(listOf("Modos DJ", "Modos DJ", "Tus géneros"), modes.map {
             it.mediaMetadata.extras?.getString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE)
         })
     }

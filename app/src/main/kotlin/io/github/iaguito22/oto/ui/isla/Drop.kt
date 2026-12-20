@@ -37,7 +37,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -165,40 +164,13 @@ fun Drop(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val isPlaying by rememberUpdatedState(playing)
     val cue by rememberUpdatedState(onCue)
     val gesture by rememberUpdatedState(onGesture)
-    val shown by rememberUpdatedState(visible)
-
-    LaunchedEffect(state, playing) { if (playing) state.poke.trySend(Unit) }
-
-    // Solo corre mientras la app se ve: con la pantalla apagada no se gasta ni un fotograma.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(state, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var last = withFrameNanos { it }
-            while (true) {
-                // Tapada por una hoja no se ve: ni se mueve ni pide fotogramas. Si los pidiera, lo de detrás (que se ve
-                // desenfocado a través de la hoja) se volvía a desenfocar en cada uno, y eso es lo más caro de la app.
-                if (shown() <= 0f) {
-                    snapshotFlow { shown() > 0f }.first { it }
-                    last = withFrameNanos { it }
-                    continue
-                }
-                if (!isPlaying && state.resting) {
-                    withTimeoutOrNull(IDLE_FRAME_MS) { state.poke.receive() }
-                }
-                withFrameNanos { now ->
-                    state.step((now - last) / 1e9f, isPlaying, AudioLevels.now())
-                    last = now
-                }
-            }
-        }
-    }
+    DropClock(state, playing, visible)
 
     state.leanPx = with(density) { 96.dp.toPx() }
     // La huella es el contorno de la misma gota: se estira, se parte y late igual, pero solo con un trazo fino.
-    val shader = remember(style) { RuntimeShader(if (style == DropStyle.Ring) RING_AGSL else DROP_AGSL) }
+    val shader = remember(style) { RuntimeShader(if (style == DropStyle.Liquid) DROP_AGSL else RING_AGSL) }
     val brush = remember(shader) { ShaderBrush(shader) }
     val px = remember(density) {
         with(density) { object {
@@ -250,7 +222,7 @@ fun Drop(
             val rectOffset = Offset(left, top)
             val rectSize = Size(right - left, bottom - top)
             val a = accent()
-            if (style == DropStyle.Ring) {
+            if (style != DropStyle.Liquid) {
                 shader.setFloatUniform("width", px.ringStroke)
                 shader.setColorUniform("color", a.toArgb())
                 drawRect(brush, rectOffset, rectSize)
@@ -327,10 +299,48 @@ fun Drop(
     Box(draw)
 }
 
+/**
+ * El reloj de la gota: mueve su física y su latido con la música. Lo usan la gota y los botones (que no se
+ * arrastran, pero laten igual y dan el latido a la carátula). Solo corre mientras la app se ve.
+ */
+@Composable
+internal fun DropClock(state: DropState, playing: Boolean, visible: () -> Float) {
+    val isPlaying by rememberUpdatedState(playing)
+    val shown by rememberUpdatedState(visible)
+
+    LaunchedEffect(state, playing) { if (playing) state.poke.trySend(Unit) }
+
+    // Solo corre mientras la app se ve: con la pantalla apagada no se gasta ni un fotograma.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(state, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = withFrameNanos { it }
+            while (true) {
+                // Tapada por una hoja no se ve: ni se mueve ni pide fotogramas. Si los pidiera, lo de detrás (que se ve
+                // desenfocado a través de la hoja) se volvía a desenfocar en cada uno, y eso es lo más caro de la app.
+                if (shown() <= 0f) {
+                    snapshotFlow { shown() > 0f }.first { it }
+                    last = withFrameNanos { it }
+                    continue
+                }
+                if (!isPlaying && state.resting) {
+                    // En pausa y quieta: 0 fotogramas hasta que la toquen o vuelva a sonar (permite bajar Hz en LTPO).
+                    state.poke.receive()
+                    last = withFrameNanos { it }
+                    continue
+                }
+                withFrameNanos { now ->
+                    state.step((now - last) / 1e9f, isPlaying, AudioLevels.now())
+                    last = now
+                }
+            }
+        }
+    }
+}
+
 private val BodyBase = Color(0xFF151515)
 private const val HOLD_HINT_MS = 150L
 private const val HOLD_MS = 480L
-private const val IDLE_FRAME_MS = 33L
 
 /**
  * Tres círculos fundidos con smooth-min (el cuerpo, el puente y el núcleo). El núcleo se ve como luz con el

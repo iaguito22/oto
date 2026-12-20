@@ -42,6 +42,8 @@ $env:OTO_PHONE_KEYSTORE = (Resolve-Path ..\tools\signing\oto-mobile-linux.keysto
 
 ## Lo que suena en el otro dispositivo (modo tipo Connect)
 
+- Tras dos minutos con la pantalla apagada y sin reproducción, `IdleWork` suspende los intentos TCP y la búsqueda por Wi-Fi de un PC desconectado. Se reanudan al encender la pantalla o pedir reproducción (incluidos los cascos). Si ya hay conexión se mantienen el control remoto y la sincronización. En reposo también esperan los reintentos de radio en pausa y el monitor de salida del DJ rápido. La preparación de mezclas sigue disponible durante la pausa.
+
 - `RemoteNow` (core, `LinkedPlayback.kt`) lee el estado remoto y `follow()` decide si seguirlo: suena allí y aquí no, o aquí no hay nada; se mantiene tras pausar allí; lo local manda en cuanto suena o al desconectar. Tests: `LinkedPlaybackTest`.
 - Solo suena un equipo (`OneAtATime`, core): al empezar a sonar en uno se manda «pause» al otro; si arranca el otro mientras suena este, este se pausa. Sin esta regla, al pausar el PC con el móvil sonando el PC pasaba a mostrar y controlar el móvil. Al (re)conectar con los dos sonando no se toca nada. Lo aplican `DeviceConnection` y `MobileConnection`. Tests: `OneAtATimeTest`.
 - Móvil: `PlayerConnection.Mirror`/`showRemote`/`hideRemote`. Siguiendo al PC se muestran su estado/cola/aleatorio/bucle/origen/posición y TODAS las órdenes de la UI se le envían; lo nuevo (play/listas) se monta aquí en pausa y se pasa entero con «transfer»; DJ con orden «dj». `localState`/`localSource`/… y `here {}` son siempre del teléfono (los usan `MobileConnection.adapter` y Dispositivos). `MobileConnection.following` alimenta el espejo. «Traer aquí» suelta el seguimiento aunque llegue en pausa.

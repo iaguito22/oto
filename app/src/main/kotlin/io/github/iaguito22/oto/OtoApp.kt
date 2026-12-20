@@ -1,6 +1,11 @@
 package io.github.iaguito22.oto
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -27,6 +32,7 @@ import io.github.iaguito22.oto.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -35,6 +41,7 @@ import java.util.Locale
 
 class OtoApp : Application(), SingletonImageLoader.Factory {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal val idleWork = IdleWork(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     val devices by lazy { io.github.iaguito22.oto.remote.MobileConnection(this) }
     val player by lazy { PlayerConnection(this, prefs, plays, scope) }
     val prefs by lazy { OtoDirs.init(filesDir, cacheDir); Prefs() }
@@ -55,8 +62,11 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
     /** El género de tus canciones (de iTunes, guardado): los géneros del DJ. Lo comparten el servicio y la interfaz. */
     val genres by lazy { io.github.iaguito22.oto.dj.GenreStore(File(filesDir, "dj-genres.json")) }
     val lyrics by lazy { LyricsStore(File(cacheDir, "lyrics")) }
+    suspend fun allowStemDownload(): Boolean =
+        !prefs.dataSaver.first() || getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false
+
     val stemModelManager by lazy {
-        StemModelManager(File(filesDir, "stems"), deferDiskProbe = true).also { mgr ->
+        StemModelManager(File(filesDir, "stems"), deferDiskProbe = true, allowDownload = ::allowStemDownload).also { mgr ->
             scope.launch(Dispatchers.IO) { mgr.refreshState() }
         }
     }
@@ -87,10 +97,19 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        val power = getSystemService(PowerManager::class.java)
+        registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                idleWork.interactive(power?.isInteractive != false)
+            }
+        }, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, RECEIVER_NOT_EXPORTED)
+        idleWork.interactive(power?.isInteractive != false)
         OtoDirs.init(filesDir, cacheDir)
         TraceHooks.begin = { android.os.Trace.beginSection(it) }
         TraceHooks.end = { android.os.Trace.endSection() }
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
+        // Lo último que pasó, para «Reportar un error» (solo en memoria; el último cierre, en un archivo).
+        io.github.iaguito22.oto.report.ReportLog.install(this)
         // Rejilla de pulsos de la IA para el análisis del DJ (modelo extraído a disco; se carga al analizar).
         io.github.iaguito22.oto.playback.AndroidOnnxBeatModel.install(cacheDir)
         // Red nueva: las carátulas que no llegaron se vuelven a pedir ya (ver [ArtworkRetry]).
