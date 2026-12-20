@@ -36,7 +36,7 @@ jobs:
           grep -q '^opt/oto/runtime/bin/java$' arch-files.txt
           sudo dpkg -i packages/*.deb
           /opt/oto/runtime/bin/java -version
-          # Perfil de ufw (desde la 2.3.2): se instala, ufw lo entiende y no se activa solo.
+          # Perfil de ufw (desde la 2.4.0): se instala, ufw lo entiende y no se activa solo.
           test -f /etc/ufw/applications.d/oto
           dpkg-deb -e packages/*.deb deb-control
           grep -qx '/etc/ufw/applications.d/oto' deb-control/conffiles
@@ -91,6 +91,21 @@ jobs:
             python3 tools/check-desktop-session.py "$XDG_DATA_HOME/oto"
             check_log oto-linux.log
           '
+          # IA de separación (desde la 2.4.0): se borra al desinstalar, no al actualizar, y nada más del perfil.
+          grep -q '^.INSTALL$' arch-files.txt
+          test -x deb-control/postrm
+          models="$HOME/.local/share/oto/stems"
+          cache="$HOME/.cache/oto/stems-cache"
+          mkdir -p "$models" "$cache"
+          touch "$models/UVR-MDX-NET-Inst_HQ_3.onnx" "$models/UVR-MDX-NET-Inst_HQ_3.onnx.part" "$cache/a.stem" "$cache/b.1.2.tmp" \
+            "$HOME/.local/share/oto/ajustes-de-prueba"
+          sudo dpkg -i packages/*.deb
+          test -f "$models/UVR-MDX-NET-Inst_HQ_3.onnx"
+          sudo dpkg -r oto
+          test ! -e "$models/UVR-MDX-NET-Inst_HQ_3.onnx"
+          test ! -e "$models/UVR-MDX-NET-Inst_HQ_3.onnx.part"
+          test -z "$(ls -A "$cache" 2>/dev/null)"
+          test -f "$HOME/.local/share/oto/ajustes-de-prueba"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

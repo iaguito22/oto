@@ -102,6 +102,9 @@ CONTROL
 
 ( cd "$DEB/data" && find . -type f -printf '%P\0' | sort -z | xargs -0 md5sum > "$ROOT/$DEB/control/md5sums" )
 printf '/etc/ufw/applications.d/oto\n' > "$DEB/control/conffiles"
+# Al desinstalar (no al actualizar), borra la IA de cada usuario, como el MSI (ver remove-ai.sh).
+{ printf '#!/bin/sh\n'; tr -d '\r' < desktopApp/packaging/linux/remove-ai.sh; printf 'case "$1" in remove|purge) oto_remove_ai ;; esac\nexit 0\n'; } > "$DEB/control/postrm"
+chmod 0755 "$DEB/control/postrm"
 chmod 0644 "$DEB/control/md5sums" "$DEB/control/control" "$DEB/control/conffiles"
 
 printf '2.0\n' > "$WORK/debian-binary"

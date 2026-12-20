@@ -133,11 +133,16 @@ Depends: libc6 (>= 2.17), libx11-6, libxext6, libxrender1, libxtst6, libxi6, lib
 Description: Tu musica, a tu manera
  Reproductor con biblioteca, letras sincronizadas y ventanas combinables.
 '''.encode()
+REMOVE_AI = (repo / 'desktopApp/packaging/linux/remove-ai.sh').read_text(encoding='utf-8').replace('\r\n', '\n')
+DEB_POSTRM = ('#!/bin/sh\n' + REMOVE_AI + 'case "$1" in remove|purge) oto_remove_ai ;; esac\nexit 0\n').encode()
+ARCH_INSTALL = (REMOVE_AI + 'post_remove() {\n    oto_remove_ai\n}\n').encode()
 control_stream = io.BytesIO()
 with tarfile.open(fileobj=control_stream, mode='w:gz') as tar:
     add_bytes(tar, 'control', control)
     # Archivo de configuración: dpkg respeta los cambios del usuario al actualizar.
     add_bytes(tar, 'conffiles', f'/{UFW_PROFILE}\n'.encode())
+    # Al desinstalar (no al actualizar), borra la IA de cada usuario, como el MSI (ver remove-ai.sh).
+    add_bytes(tar, 'postrm', DEB_POSTRM, 0o755)
 data_gz = a.output / 'data.tar.gz'
 with payload.open('rb') as src, gzip.open(data_gz,'wb',compresslevel=6) as dst:
     import shutil
@@ -186,6 +191,7 @@ arch = a.output / f'oto-{a.version}-1-x86_64.pkg.tar.zst'
 with arch.open('wb') as file, zstandard.ZstdCompressor(level=12).stream_writer(file) as compressed:
     with tarfile.open(fileobj=compressed,mode='w|') as out:
         add_bytes(out,'.PKGINFO',pkginfo)
+        add_bytes(out,'.INSTALL',ARCH_INSTALL)
         with tarfile.open(payload) as source:
             for item in source:
                 out.addfile(item,source.extractfile(item) if item.isfile() else None)
