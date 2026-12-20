@@ -8,8 +8,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Una lista de Spotify por traer. [id]: su uri, con la que se reconoce al volver a importarla. [partial]: Spotify
- * solo dejó ver una parte (sin sesión, las 100 primeras).
+ * Una lista por traer (de Spotify o de YouTube Music). [id]: su uri/clave, con la que se reconoce al volver a
+ * importarla. [partial]: Spotify solo dejó ver una parte (sin sesión, las 100 primeras).
+ * Cuando viene del catálogo de YouTube Music, [pendingYouTubeId] indica que sus canciones aún no se han descargado
+ * (se traen solo las listas que elijas, en paralelo, al pulsar Importar); [trackCount] da el número aproximado para
+ * mostrarlo al momento en la pantalla de selección.
  */
 data class SourceList(
     val id: String,
@@ -21,7 +24,20 @@ data class SourceList(
     val partial: Boolean = false,
     /** La carpeta en la que la tenías en Spotify. */
     val folder: String? = null,
-)
+    /** Número conocido/aproximado de canciones cuando [tracks] aún está pendiente o incompleto. */
+    val trackCount: Int? = null,
+    /** Id de la lista en YouTube Music pendiente de leer (total o parcialmente) al importar. */
+    val pendingYouTubeId: String? = null,
+    /** Si ya se leyó la primera página (p. ej. al abrir un enlace), el token para seguir desde la segunda. */
+    val pendingContinuation: String? = null,
+) {
+    /** Cantidad visible en la selección: si faltan páginas por leer, usa [trackCount] si existe. */
+    val displayCount: Int get() = maxOf(tracks.size, trackCount ?: 0)
+
+    /** Verdadero si todas sus canciones son de YouTube Music (ya resueltas o pendientes de descargar de YouTube). */
+    val isYouTube: Boolean
+        get() = pendingYouTubeId != null || id.startsWith("youtube:") || (tracks.isNotEmpty() && tracks.all { it.song != null })
+}
 
 /** De dónde salen las listas: el archivo de la extensión de Spicetify o el enlace de una lista pública. */
 object Spotify {

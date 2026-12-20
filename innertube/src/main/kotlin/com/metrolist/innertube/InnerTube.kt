@@ -183,7 +183,13 @@ class InnerTube(
 
             engine {
                 config {
-                    connectionPool(okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES))
+                    dispatcher(
+                        okhttp3.Dispatcher().apply {
+                            maxRequests = 128
+                            maxRequestsPerHost = 32
+                        },
+                    )
+                    connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
                     connectTimeout(30, TimeUnit.SECONDS)
                     readTimeout(60, TimeUnit.SECONDS)
                     writeTimeout(60, TimeUnit.SECONDS)
