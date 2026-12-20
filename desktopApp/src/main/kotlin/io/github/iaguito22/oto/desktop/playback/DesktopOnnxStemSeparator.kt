@@ -33,19 +33,36 @@ import java.util.concurrent.atomic.AtomicReference
 class DesktopOnnxStemSeparator(
     val modelManager: StemModelManager,
     diskCache: StemDiskCache? = null,
+    timingFile: File? = null,
 ) : StemSeparator {
-    @Volatile private var lastProvider: String = "CPU"
+    @Volatile private var lastProvider: String =
+        // Si un cierre anterior del driver dejó `disabled.flag`, la primera separación irá por CPU.
+        if (DesktopOnnxGpuProvider.likelyUsable()) "WebGPU" else "CPU"
     val activeProvider: String get() = lastProvider
 
-    private val delegate = MdxNetStemSeparator(
-        modelManager = modelManager,
-        runnerFactory = { file -> DesktopOnnxRunner(file) { provider -> lastProvider = provider } },
-        idleCloseMs = DESKTOP_IDLE_CLOSE_MS,
-        maxCacheEntries = 1,
-        diskCache = diskCache,
-        // Solo solapar STFT/ISTFT en GPU (donde STFT+ISTFT pesa ~23 %); en CPU (<4 %) ahorra ~38 MB de heap.
-        usePipelinedStft = { lastProvider == "WebGPU" },
-    )
+    private lateinit var delegate: MdxNetStemSeparator
+
+    init {
+        delegate = MdxNetStemSeparator(
+            modelManager = modelManager,
+            runnerFactory = { file ->
+                DesktopOnnxRunner(file) { provider ->
+                    val prev = lastProvider
+                    lastProvider = provider
+                    if (provider != prev) {
+                        delegate.resetMeasuredTiming()
+                    }
+                }
+            },
+            idleCloseMs = DESKTOP_IDLE_CLOSE_MS,
+            maxCacheEntries = 1,
+            diskCache = diskCache,
+            // Solo solapar STFT/ISTFT en GPU (donde STFT+ISTFT pesa ~23 %); en CPU (<4 %) ahorra ~38 MB de heap.
+            usePipelinedStft = { lastProvider == "WebGPU" },
+            timingFile = timingFile,
+            timingTag = { lastProvider },
+        )
+    }
 
     override val isAvailable: Boolean get() = delegate.isAvailable
     override val modelState: StateFlow<StemModelState> get() = delegate.modelState
@@ -67,6 +84,8 @@ class DesktopOnnxStemSeparator(
         timeoutMs: Long,
         onChunkProgress: ((done: Int, total: Int) -> Unit)?,
     ): SeparatedStems? = delegate.separateWithProgress(stereoPcm, sampleRate, cacheKey, timeoutMs, onChunkProgress)
+
+    override suspend fun warmUp() = delegate.warmUp()
 
     override fun unload() = delegate.unload()
 

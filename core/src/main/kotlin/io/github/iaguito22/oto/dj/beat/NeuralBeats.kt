@@ -7,7 +7,49 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /** Un modelo de pulsos que ocupa memoria nativa hasta cerrarlo. */
-interface ClosableBeatModel : BeatActivationModel, AutoCloseable
+interface ClosableBeatModel : BeatActivationModel, AutoCloseable {
+    /** Señaliza terminación cooperativa a la inferencia ONNX en curso (p. ej. `RunOptions.setTerminate(true)`). */
+    fun cancelActive() {}
+}
+
+/**
+ * Manejador de cancelación ligado a una única ejecución de [NeuralBeats.track]: al llamarse [cancel] solo
+ * interrumpe esa inferencia concreta si sigue activa, sin afectar a análisis posteriores.
+ *
+ * [cancel], [bind] y [unbind] se sincronizan sobre el propio manejador para que [unbind] espere a cualquier
+ * [cancel] en curso antes de liberar `NeuralBeats.lock`, impidiendo que una cancelación tardía afecte al
+ * siguiente análisis.
+ */
+class BeatCancelHandle {
+    @Volatile private var cancelled = false
+    private var action: (() -> Unit)? = null
+
+    val isCancelled: Boolean get() = cancelled
+
+    fun cancel() {
+        synchronized(this) {
+            if (cancelled) return
+            cancelled = true
+            val act = action
+            action = null
+            if (act != null) runCatching { act() }
+        }
+    }
+
+    internal fun bind(onCancel: () -> Unit): Boolean {
+        synchronized(this) {
+            if (cancelled) return false
+            action = onCancel
+            return true
+        }
+    }
+
+    internal fun unbind() {
+        synchronized(this) {
+            action = null
+        }
+    }
+}
 
 /**
  * El modelo de pulsos compartido de la app. Cada plataforma pone [factory] al arrancar (el modelo va empaquetado);
@@ -100,29 +142,42 @@ object NeuralBeats {
         spec: BeatLogMel,
         cancelled: () -> Boolean = { false },
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        cancelHandle: BeatCancelHandle? = null,
     ): NeuralBeatGrid? {
         if (spec.frameCount < NeuralBeatTracker.CHUNK / 3) return null
+        if (cancelled() || cancelHandle?.isCancelled == true) return null
         val make = factory ?: return null
         synchronized(lock) {
-            if (failed) return null
+            if (failed || cancelled() || cancelHandle?.isCancelled == true) return null
             closer?.cancel(false)
             closer = null
             val m = model ?: runCatching { make() }.onFailure {
                 failed = true
                 log?.invoke("modelo de pulsos no disponible: ${it.message}")
             }.getOrNull()?.also { model = it } ?: return null
+            if (cancelHandle != null && !cancelHandle.bind { m.cancelActive() }) {
+                val ttl = idleCloseMs.coerceAtLeast(1_000L)
+                closer = scheduler.schedule({ closeIdle() }, ttl, TimeUnit.MILLISECONDS)
+                return null
+            }
             val t0 = System.nanoTime()
+            val isCancelled = { cancelled() || cancelHandle?.isCancelled == true }
             return try {
-                NeuralBeatTracker.track(spec, m, cancelled, onProgress).also {
-                    log?.invoke(
-                        "rejilla IA: ${spec.frameCount / 50} s en ${(System.nanoTime() - t0) / 1_000_000} ms, " +
-                            (it?.let { g -> "%.2f BPM, %d pulsos, %d «1», cubre %.2f".format(g.bpm, g.beatsMs.size, g.downbeatsMs.size, g.coverage) } ?: "sin pulso"),
-                    )
+                NeuralBeatTracker.track(spec, m, isCancelled, onProgress).also {
+                    if (!isCancelled()) {
+                        log?.invoke(
+                            "rejilla IA: ${spec.frameCount / 50} s en ${(System.nanoTime() - t0) / 1_000_000} ms, " +
+                                (it?.let { g -> "%.2f BPM, %d pulsos, %d «1», cubre %.2f".format(g.bpm, g.beatsMs.size, g.downbeatsMs.size, g.coverage) } ?: "sin pulso"),
+                        )
+                    }
                 }
             } catch (t: Throwable) {
-                log?.invoke("rejilla IA falló: ${t.message}")
+                if (!isCancelled()) {
+                    log?.invoke("rejilla IA falló: ${t.message}")
+                }
                 null
             } finally {
+                cancelHandle?.unbind()
                 val ttl = idleCloseMs.coerceAtLeast(1_000L)
                 closer = scheduler.schedule({ closeIdle() }, ttl, TimeUnit.MILLISECONDS)
             }

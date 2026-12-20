@@ -15,7 +15,7 @@ import io.github.iaguito22.oto.dj.stems.StemTiming
  * conserva su plan con stems si ya están separados.
  */
 object StemDeadline {
-    fun plan(
+    inline fun plan(
         stemsOk: Boolean,
         /** Ya se separan o ya están separados para esta pareja: el plan se mantiene (como `hasStemWork`). */
         stemWorkInProgress: Boolean,

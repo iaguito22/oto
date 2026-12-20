@@ -78,6 +78,12 @@ interface StemSeparator {
     /** Indica si una clave ya está en caché (memoria o disco) para evitar penalizar plazos cuando cuesta ~0 ms. */
     fun hasCached(cacheKey: String, sampleRate: Int): Boolean = false
 
+    /**
+     * Abre la sesión nativa en segundo plano antes del primer puente (si no hay una separación en curso)
+     * para evitar el arranque en frío cuando llegue el momento de separar.
+     */
+    suspend fun warmUp() {}
+
     /** Libera la sesión nativa y la caché sin inutilizar el separador para descargas posteriores en la misma sesión. */
     fun unload() {}
 

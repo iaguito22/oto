@@ -142,6 +142,8 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var playingIndex = 0
     private var stallJob: Job? = null
     private var prefetchJob: Job? = null
+    private var stemWarmUpJob: Job? = null
+    private val trackAnalysisJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var wholeCurrentJob: Job? = null
     private var wholeCurrentId: String? = null
     private var wholeNextJob: Job? = null
@@ -274,6 +276,7 @@ class PlaybackService : MediaLibraryService() {
                 cacheDir = File(cacheDir, "stems-cache"),
                 maxBytes = io.github.iaguito22.oto.dj.stems.StemDiskCache.DEFAULT_ANDROID_MAX_BYTES,
             ),
+            timingFile = File(cacheDir, "stems-cache/timing.txt"),
         )
     }
     private val wholeTracks get() = app.player.localWholeTracks.value
@@ -342,7 +345,7 @@ class PlaybackService : MediaLibraryService() {
             incomingProcessor = incomingBass,
             outgoingProcessor = outgoingBass,
             outgoingEchoProcessor = outgoingEcho,
-            djMixPlan = ::djMixPlanFor,
+            djMixPlan = { a, b, dur, fade -> djMixPlanFor(a, b, dur, fade, poll = true) },
             sectionsFor = { sectionsOf(it).orEmpty() },
             sessionGate = captureGate,
             audioSessionId = { player.audioSessionId },
@@ -354,14 +357,16 @@ class PlaybackService : MediaLibraryService() {
                     val pair = if (cur != null && next != null) cur.mediaId to next.mediaId else null
                     if (pair != null && pair != committedMixPair) {
                         val dur = player.duration.takeIf { it > 0L } ?: cur?.mediaMetadata?.durationMs ?: 0L
-                        val style = mixPublication.latest?.takeIf { it.pair == pair }?.style ?: if (cur != null && next != null && dur > 0L) {
-                            val reqFade = if (fadeMs > 0L) fadeMs else effectiveAdhdFadeMs()
-                            djMixPlanFor(cur, next, dur, reqFade)?.bridgeSpec?.style
-                        } else null
-                        if (style != null) {
-                            committedMixPair = pair
-                            recentBridgeStyles.addLast(style)
-                            while (recentBridgeStyles.size > 4) recentBridgeStyles.removeFirst()
+                        scope.launch {
+                            val style = mixPublication.latest?.takeIf { it.pair == pair }?.style ?: if (cur != null && next != null && dur > 0L) {
+                                val reqFade = if (fadeMs > 0L) fadeMs else effectiveAdhdFadeMs()
+                                djMixPlanFor(cur, next, dur, reqFade)?.bridgeSpec?.style
+                            } else null
+                            if (style != null) {
+                                committedMixPair = pair
+                                recentBridgeStyles.addLast(style)
+                                while (recentBridgeStyles.size > 4) recentBridgeStyles.removeFirst()
+                            }
                         }
                     }
                 }
@@ -379,9 +384,7 @@ class PlaybackService : MediaLibraryService() {
             gainFor = ::gainForTrack,
             bridgeCacheDir = File(cacheDir, "dj_bridges"),
             onPrepareIncomingAnalysis = { id, key ->
-                scope.launch(Dispatchers.Default) {
-                    runCatching { audioAnalyzer.analyzeIfCached(id, key) }
-                }
+                launchTrackAnalysis(id, key)
             },
             onIncomingSliceNeeded = { id ->
                 if (wholeNextId == id && wholeNextJob?.isActive == true) {
@@ -402,6 +405,7 @@ class PlaybackService : MediaLibraryService() {
                 lookaheadStems()
             },
             onBridgeRenderStarting = { spec, outId, inId ->
+                pauseShortlistPrefetch()
                 val same = lookaheadPair == outId to inId && lookaheadKeys == DjBridgeRenderer.transitionStemCacheKeys(spec, outId, inId)
                 if (!same) cancelLookahead("empieza el puente de $outId→$inId")
             },
@@ -844,7 +848,8 @@ class PlaybackService : MediaLibraryService() {
         cancelWholeNext()
         wholeNextId = nextId
         wholeNextJob = scope.launch(Dispatchers.IO) {
-            delay(PREFETCH_DELAY_MS)
+            delay(WHOLE_TRACK_DEBOUNCE_MS)
+            var downloaded = false
             if (!app.downloads.has(nextId) && analysisCache.get(nextId)?.isCurrentWhole != true) {
                 val fullSpec = runCatching {
                     resolve(DataSpec.Builder().setUri(nextId).setKey(nextId).setLength(C.LENGTH_UNSET.toLong()).build())
@@ -859,7 +864,7 @@ class PlaybackService : MediaLibraryService() {
                         w.cancel()
                         return@launch
                     }
-                    runCatching { w.cache() }.onFailure { Timber.w(it, "precarga completa %s", nextId) }
+                    runCatching { w.cache(); downloaded = true }.onFailure { Timber.w(it, "precarga completa %s", nextId) }
                     // Solo el suyo: no borra el escritor de un trabajo nuevo.
                     if (wholeNextWriter === w) wholeNextWriter = null
                 }
@@ -867,8 +872,16 @@ class PlaybackService : MediaLibraryService() {
             if (isActive && analysisCache.get(nextId)?.isCurrentWhole != true) {
                 val updated = runCatching { audioAnalyzer.analyzeIfCached(nextId, keyOf(nextId)) }.getOrNull()
                 if (updated?.coversWholeSong == true) {
-                    withContext(Dispatchers.Main) { publishDjSessionExtras() }
+                    withContext(Dispatchers.Main) {
+                        publishDjSessionExtras()
+                        crossfade.notifyTrackDataReady()
+                        maybeWarmUpStems()
+                    }
+                } else if (downloaded) {
+                    withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
                 }
+            } else if (isActive && downloaded) {
+                withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
             }
             // Su tempo (entero) cuenta para juzgar la de después.
             if (isActive && dj != null) withContext(Dispatchers.Main) { retuneDjTempo() }
@@ -885,7 +898,8 @@ class PlaybackService : MediaLibraryService() {
         cancelWholeCurrent()
         wholeCurrentId = currentId
         wholeCurrentJob = scope.launch(Dispatchers.IO) {
-            delay(PREFETCH_DELAY_MS)
+            delay(WHOLE_TRACK_DEBOUNCE_MS)
+            var downloaded = false
             if (!app.downloads.has(currentId) && !isWhole(keyOf(currentId)) &&
                 analysisCache.get(currentId)?.isCurrentWhole != true
             ) {
@@ -900,7 +914,7 @@ class PlaybackService : MediaLibraryService() {
                         w.cancel()
                         return@launch
                     }
-                    runCatching { w.cache() }.onFailure { Timber.w(it, "precarga completa actual %s", currentId) }
+                    runCatching { w.cache(); downloaded = true }.onFailure { Timber.w(it, "precarga completa actual %s", currentId) }
                     if (wholeCurrentWriter === w) wholeCurrentWriter = null
                 }
             }
@@ -911,9 +925,79 @@ class PlaybackService : MediaLibraryService() {
                         if (liveTrackId == currentId) AudioLevels.wantLiveChunks = false
                         if (player.currentMediaItem?.mediaId == currentId) applyLoudness()
                         publishDjSessionExtras()
+                        crossfade.notifyTrackDataReady()
+                        maybeWarmUpStems()
                     }
+                } else if (downloaded) {
+                    withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
                 }
+            } else if (isActive && downloaded) {
+                withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
             }
+        }
+    }
+
+    /**
+     * Lanza el análisis local de [id] guardando su Job para poder cancelarlo al instante si el usuario salta de pista
+     * (evita que canciones saltadas ocupen `NeuralBeats.lock` y el pool de análisis).
+     */
+    private fun launchTrackAnalysis(
+        id: String,
+        key: String,
+        onDone: ((io.github.iaguito22.oto.dj.AudioMetrics?) -> Unit)? = null,
+    ) {
+        val running = trackAnalysisJobs[id]
+        if (running?.isActive == true) {
+            // No repetir el análisis, pero sí lo que pedía esta llamada (volumen, aviso al fundido) cuando acabe el
+            // que ya corre. Si se cancela (saltó de canción), tampoco hace falta.
+            if (onDone != null) scope.launch {
+                running.join()
+                if (!running.isCancelled) analysisCache.get(id)?.let(onDone)
+            }
+            return
+        }
+        val job = scope.launch(Dispatchers.Default) {
+            val analyzed = runCatching { audioAnalyzer.analyzeIfCached(id, key) }.getOrNull()
+            if (isActive && analyzed != null && onDone != null) {
+                withContext(Dispatchers.Main) { onDone(analyzed) }
+            }
+        }
+        trackAnalysisJobs[id] = job
+        job.invokeOnCompletion { trackAnalysisJobs.remove(id, job) }
+    }
+
+    private fun cancelIrrelevantTrackAnalyses(keepIds: Set<String>) {
+        for ((id, job) in trackAnalysisJobs) {
+            if (id !in keepIds) {
+                job.cancel()
+                trackAnalysisJobs.remove(id, job)
+            }
+        }
+    }
+
+    /**
+     * Abre en segundo plano la sesión ONNX de stems cuando A o B ya tienen su análisis entero, para que la separación
+     * del puente no espere al arranque en frío. Solo si la mezcla planeada de la que suena a la siguiente usa stems y
+     * no están ya en caché: si no, cargar el modelo sería gastar CPU y RAM para nada.
+     */
+    private suspend fun maybeWarmUpStems() {
+        if (!smartMix || !stemSeparator.isAvailable || !stemMixMode.allows(dj != null)) return
+        if (stemWarmUpJob?.isActive == true) return
+        val cur = player.currentMediaItem ?: return
+        val nextIdx = player.nextMediaItemIndex
+        if (nextIdx !in 0 until player.mediaItemCount || nextIdx == player.currentMediaItemIndex) return
+        val next = player.getMediaItemAt(nextIdx)
+        val dur = player.duration.takeIf { it > 0L } ?: return
+        // El mismo fundido que pide el fundido, para reutilizar su plan en caché.
+        val fade = (transitionPlanFor(cur, dur)?.fadeDurationMs ?: fadeMs).let { if (dj != null && it <= 0L) 3_000L else it }
+        if (fade <= 0L) return
+        val spec = djMixPlanFor(cur, next, dur, fade)?.bridgeSpec ?: return
+        if (!DjBridgeRenderer.wantsStems(spec)) return
+        val (keyA, keyB) = DjBridgeRenderer.transitionStemCacheKeys(spec, cur.mediaId, next.mediaId)
+        if (stemSeparator.hasCached(keyA, 48_000) && (keyB == null || stemSeparator.hasCached(keyB, 48_000))) return
+        stemWarmUpJob = scope.launch(Dispatchers.IO) {
+            if (!isActive) return@launch
+            stemSeparator.warmUp()
         }
     }
 
@@ -938,7 +1022,7 @@ class PlaybackService : MediaLibraryService() {
         if (!smartMix || djMode == DjMode.Adhd || !stemSeparator.isAvailable || !stemMixMode.allows(true)) return
         val decoder = sliceDecoder
         val cur = player.currentMediaItem ?: return
-        if (lookaheadJob?.isActive == true || wholeNextJob?.isActive == true) return
+        if (wholeNextJob?.isActive == true) return
         if (!crossfade.bridgeSettledFor(cur.mediaId)) return
         val timeline = player.currentTimeline
         if (timeline.isEmpty) return
@@ -951,6 +1035,10 @@ class PlaybackService : MediaLibraryService() {
         val b = player.getMediaItemAt(bIdx)
         if (!a.isDjItem || !b.isDjItem) return
         val pair = a.mediaId to b.mediaId
+        if (lookaheadJob?.isActive == true) {
+            if (lookaheadPair == pair || lookaheadPinnedId == lookaheadPair?.second) return
+            cancelLookahead("cambió la siguiente pareja a ${a.mediaId}→${b.mediaId}")
+        }
         if (pair == lookaheadPair && System.currentTimeMillis() < lookaheadRetryAtMs) return
         lookaheadPair = pair
         lookaheadRetryAtMs = Long.MAX_VALUE
@@ -978,7 +1066,14 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                 }
-                if (isActive) withContext(Dispatchers.Default) { runCatching { audioAnalyzer.analyzeIfCached(b.mediaId, keyOf(b.mediaId)) } }
+                if (isActive && (!metered || app.downloads.has(b.mediaId) || isWhole(keyOf(b.mediaId)))) {
+                    val analyzed = withContext(Dispatchers.Default) {
+                        runCatching { audioAnalyzer.analyzeIfCached(b.mediaId, keyOf(b.mediaId)) }.getOrNull()
+                    }
+                    if (isActive && analyzed?.coversWholeSong == true) {
+                        withContext(Dispatchers.Main) { publishDjSessionExtras() }
+                    }
+                }
             }
             if (!isActive) return@launch
             val outAudio = analysisCache.get(a.mediaId)
@@ -1667,16 +1762,22 @@ class PlaybackService : MediaLibraryService() {
         return AdhdPlayback.transitionPlan(ensureAdhdSegment(item, durMs))
     }
 
-    private class CachedMixPlan(
+    // Evita recorrer letras y análisis enteros en cada tick. Una nueva instancia invalida el plan.
+    private class Identity(val value: Any?) {
+        override fun equals(other: Any?) = other is Identity && value === other.value
+        override fun hashCode() = System.identityHashCode(value)
+    }
+
+    private data class MixKey(
         val outgoingId: String,
         val incomingId: String,
         val outgoingDurMs: Long,
         val incomingDurMs: Long,
         val requestedFadeMs: Long,
-        val outAudio: AudioMetrics?,
-        val inAudio: AudioMetrics?,
-        val outLyrics: Lyrics.Synced?,
-        val inLyrics: Lyrics.Synced?,
+        val outAudio: Identity,
+        val inAudio: Identity,
+        val outLyrics: Identity,
+        val inLyrics: Identity,
         val stemsAvailable: Boolean,
         val djMode: DjMode,
         val isDjSession: Boolean,
@@ -1685,30 +1786,22 @@ class PlaybackService : MediaLibraryService() {
         val outAdhd: AdhdSegment?,
         val inAdhd: AdhdSegment?,
         val recentStyles: List<DjBridgeStyle>,
-        val plan: DjTransitionPlan,
     )
 
-    /** Planes recientes, con y sin stems (el plazo de los stems decide en cada vistazo cuál vale: [StemDeadline]). */
-    private val mixPlanCache = ArrayDeque<CachedMixPlan>(4)
-
-    private fun cachedMixPlan(match: (CachedMixPlan) -> Boolean): DjTransitionPlan? = mixPlanCache.firstOrNull(match)?.plan
-
-    private fun rememberMixPlan(entry: CachedMixPlan) {
-        mixPlanCache.addFirst(entry)
-        while (mixPlanCache.size > 4) mixPlanCache.removeLast()
-    }
+    private val mixPlanCache = MixPlanCache<MixKey>(scope)
 
     /**
      * Plan de la mezcla [outgoing] → [incoming]. Con [recentOverride] y [ignoreDeadline] lo pide la separación adelantada
      * ([lookaheadStems]): con los estilos que habrá cuando suene y con stems, porque se separan ahora, con tiempo.
      */
-    private fun djMixPlanFor(
+    private suspend fun djMixPlanFor(
         outgoing: MediaItem,
         incoming: MediaItem,
         outgoingDurMs: Long,
         requestedFadeMs: Long,
         recentOverride: List<DjBridgeStyle>? = null,
         ignoreDeadline: Boolean = false,
+        poll: Boolean = false,
     ): DjTransitionPlan? {
         if (!smartMix || outgoingDurMs <= 0L) return null
         val outAudio = analysisCache.get(outgoing.mediaId)
@@ -1716,7 +1809,9 @@ class PlaybackService : MediaLibraryService() {
         val outLyrics = app.lyrics.peekAligned(outgoing.mediaId) as? Lyrics.Synced
         val inLyrics = app.lyrics.peekAligned(incoming.mediaId) as? Lyrics.Synced
         val d = dj
-        val recentStyles = recentOverride ?: recentBridgeStyles.toList()
+        val recentStyles = recentOverride?.toList() ?: recentBridgeStyles.toList()
+        val mode = djMode
+        val smart = smartMix
         if (d == null || !outgoing.isDjItem || !incoming.isDjItem) {
             // Fuera del DJ, con la mezcla inteligente también decide el DJ: cuánto dura, dónde y con qué estilo. La
             // siguiente entra desde su principio (sin el silencio inicial).
@@ -1725,35 +1820,31 @@ class PlaybackService : MediaLibraryService() {
             val outVocals = sectionsOf(outgoing.mediaId).orEmpty()
             val inVocals = sectionsOf(incoming.mediaId).orEmpty()
             return withStemDeadline(outgoing, incoming, stemsOk, ignoreDeadline) { stems ->
-                cachedMixPlan {
-                    !it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
-                        it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == nonDjInDur &&
-                        it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
-                        it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stems &&
-                        it.smartMix == smartMix && it.recentStyles == recentStyles
-                } ?: DjTransitionPlanner.plan(
-                    outgoingDurationMs = outgoingDurMs,
-                    configuredFadeMs = requestedFadeMs,
-                    outgoingAudio = outAudio,
-                    incomingAudio = inAudio,
-                    outgoingVocals = outVocals,
-                    incomingVocals = inVocals,
-                    autoLength = true,
-                    incomingFromStart = !smartMix,
-                    incomingDurationMs = nonDjInDur,
-                    outgoingLyrics = outLyrics,
-                    incomingLyrics = inLyrics,
-                    djMode = DjMode.Normal,
-                    isDjSession = false,
-                    recentStyles = recentStyles,
-                    stemsAvailable = stems,
-                ).also { plan ->
-                    rememberMixPlan(CachedMixPlan(
-                        outgoing.mediaId, incoming.mediaId, outgoingDurMs, nonDjInDur, requestedFadeMs,
-                        outAudio, inAudio, outLyrics, inLyrics, stems, DjMode.Normal, false, smartMix,
-                        false, null, null, recentStyles, plan,
-                    ))
+                val key = MixKey(
+                    outgoing.mediaId, incoming.mediaId, outgoingDurMs, nonDjInDur, requestedFadeMs,
+                    Identity(outAudio), Identity(inAudio), Identity(outLyrics), Identity(inLyrics), stems,
+                    DjMode.Normal, false, smart, false, null, null, recentStyles,
+                )
+                val result = mixPlanCache.request(key) {
+                    DjTransitionPlanner.plan(
+                        outgoingDurationMs = outgoingDurMs,
+                        configuredFadeMs = requestedFadeMs,
+                        outgoingAudio = outAudio,
+                        incomingAudio = inAudio,
+                        outgoingVocals = outVocals,
+                        incomingVocals = inVocals,
+                        autoLength = true,
+                        incomingFromStart = !smart,
+                        incomingDurationMs = nonDjInDur,
+                        outgoingLyrics = outLyrics,
+                        incomingLyrics = inLyrics,
+                        djMode = DjMode.Normal,
+                        isDjSession = false,
+                        recentStyles = recentStyles,
+                        stemsAvailable = stems,
+                    )
                 }
+                result.planIfReady(poll) ?: return null
             }
         }
 
@@ -1774,36 +1865,31 @@ class PlaybackService : MediaLibraryService() {
         val outVocals = sectionsOf(outgoing.mediaId).orEmpty()
         val inVocals = sectionsOf(incoming.mediaId).orEmpty()
         return withStemDeadline(outgoing, incoming, stemsOk, ignoreDeadline) { stems ->
-            cachedMixPlan {
-                it.isDjSession && it.outgoingId == outgoing.mediaId && it.incomingId == incoming.mediaId &&
-                    it.outgoingDurMs == outgoingDurMs && it.incomingDurMs == inDur &&
-                    it.requestedFadeMs == requestedFadeMs && it.outAudio === outAudio && it.inAudio === inAudio &&
-                    it.outLyrics === outLyrics && it.inLyrics === inLyrics && it.stemsAvailable == stems &&
-                    it.djMode == djMode && it.smartMix == smartMix && it.tandaChanged == tandaChanged &&
-                    it.outAdhd == outAdhd && it.inAdhd == inAdhd && it.recentStyles == recentStyles
-            } ?: d.transitionPlan(
-                outgoing = outTrack,
-                incoming = inTrack,
-                outgoingDurationMs = outgoingDurMs,
-                configuredFadeMs = requestedFadeMs,
-                tandaChanged = tandaChanged,
-                outgoingAdhd = outAdhd,
-                incomingAdhd = inAdhd,
-                outgoingVocals = outVocals,
-                incomingVocals = inVocals,
-                autoLength = smartMix,
-                incomingDurationMs = inDur,
-                outgoingLyrics = outLyrics,
-                incomingLyrics = inLyrics,
-                recentStyles = recentStyles,
-                stemsAvailable = stems,
-            ).also { plan ->
-                rememberMixPlan(CachedMixPlan(
-                    outgoing.mediaId, incoming.mediaId, outgoingDurMs, inDur, requestedFadeMs,
-                    outAudio, inAudio, outLyrics, inLyrics, stems, djMode, true, smartMix,
-                    tandaChanged, outAdhd, inAdhd, recentStyles, plan,
-                ))
+            val key = MixKey(
+                outgoing.mediaId, incoming.mediaId, outgoingDurMs, inDur, requestedFadeMs,
+                Identity(outAudio), Identity(inAudio), Identity(outLyrics), Identity(inLyrics), stems,
+                mode, true, smart, tandaChanged, outAdhd, inAdhd, recentStyles,
+            )
+            val result = mixPlanCache.requestPrepared(key) {
+                d.prepareTransitionPlan(
+                    outgoing = outTrack,
+                    incoming = inTrack,
+                    outgoingDurationMs = outgoingDurMs,
+                    configuredFadeMs = requestedFadeMs,
+                    tandaChanged = tandaChanged,
+                    outgoingAdhd = outAdhd,
+                    incomingAdhd = inAdhd,
+                    outgoingVocals = outVocals,
+                    incomingVocals = inVocals,
+                    autoLength = smart,
+                    incomingDurationMs = inDur,
+                    outgoingLyrics = outLyrics,
+                    incomingLyrics = inLyrics,
+                    recentStyles = recentStyles,
+                    stemsAvailable = stems,
+                )
             }
+            result.planIfReady(poll) ?: return null
         }
     }
 
@@ -1813,7 +1899,7 @@ class PlaybackService : MediaLibraryService() {
      * Antes se exigía que lo que quedaba de A diese para la peor mezcla posible (`StemTiming.canPlanStems`), y una
      * canción que entraba tarde se quedaba sin stems aunque ya estuvieran separados.
      */
-    private fun withStemDeadline(
+    private inline fun withStemDeadline(
         outgoing: MediaItem,
         incoming: MediaItem,
         stemsOk: Boolean,
@@ -1938,13 +2024,11 @@ class PlaybackService : MediaLibraryService() {
                 val id = player.getMediaItemAt(i).mediaId
                 if (analysisCache.get(id)?.isCurrentWhole == true) continue
                 val key = keyOf(id)
-                scope.launch(Dispatchers.Default) {
-                    val updated = runCatching { audioAnalyzer.analyzeIfCached(id, key) }.getOrNull()
+                launchTrackAnalysis(id, key) { updated ->
                     if (updated?.coversWholeSong == true) {
-                        withContext(Dispatchers.Main) {
-                            if (liveTrackId == id) AudioLevels.wantLiveChunks = false
-                            publishDjSessionExtras()
-                        }
+                        if (liveTrackId == id) AudioLevels.wantLiveChunks = false
+                        publishDjSessionExtras()
+                        crossfade.notifyTrackDataReady()
                     }
                 }
             }
@@ -2478,6 +2562,7 @@ class PlaybackService : MediaLibraryService() {
         applyUpcomingQueueDiff(d, picks)
         publishDjSessionExtras()
         if (club) prefetchDjShortlist()
+        lookaheadStems()
     }
 
     /**
@@ -2822,6 +2907,13 @@ class PlaybackService : MediaLibraryService() {
                 adhdMonitorJob?.cancel()
             }
             publishDjSessionExtras()
+            val nextIdNow = player.nextMediaItemIndex
+                .takeIf { it in 0 until player.mediaItemCount && it != player.currentMediaItemIndex }
+                ?.let { player.getMediaItemAt(it).mediaId }
+            cancelIrrelevantTrackAnalyses(setOfNotNull(id, nextIdNow))
+            if (lookaheadJob?.isActive == true && lookaheadPair != (id to nextIdNow)) {
+                cancelLookahead("cambió a $id")
+            }
             maintainQueue()
             autoplay()
             prefetch()
@@ -2895,14 +2987,12 @@ class PlaybackService : MediaLibraryService() {
                 durations[id] = player.duration
                 finalizeLiveAudioAnalysis(id, player.duration)
                 if ((smartMix || dj != null || fadeMs > 0L) && analysisCache.get(id)?.isCurrentWhole != true) {
-                    scope.launch(Dispatchers.Default) {
-                        val analyzed = audioAnalyzer.analyzeIfCached(id, keyOf(id))
+                    launchTrackAnalysis(id, keyOf(id)) { analyzed ->
                         if (analyzed != null) {
-                            withContext(Dispatchers.Main) {
-                                if (analyzed.coversWholeSong && liveTrackId == id) AudioLevels.wantLiveChunks = false
-                                if (player.currentMediaItem?.mediaId == id) applyLoudness()
-                                publishDjSessionExtras()
-                            }
+                            if (analyzed.coversWholeSong && liveTrackId == id) AudioLevels.wantLiveChunks = false
+                            if (player.currentMediaItem?.mediaId == id) applyLoudness()
+                            publishDjSessionExtras()
+                            if (analyzed.coversWholeSong) crossfade.notifyTrackDataReady()
                         }
                     }
                 }
@@ -3324,6 +3414,8 @@ class PlaybackService : MediaLibraryService() {
         const val AHEAD = 3
         const val NEXT_UP_COUNT = 3
         const val PREFETCH_DELAY_MS = 4_000L
+        /** Debounce breve para descargar y analizar A y B al arrancar o tras skips seguidos. */
+        const val WHOLE_TRACK_DEBOUNCE_MS = 900L
         /** Stems adelantados que no pudieron empezar (falta un análisis o un tramo): otro intento pasado este rato. */
         const val LOOKAHEAD_RETRY_MS = 20_000L
         /** Plazo de la separación adelantada: hay una canción entera por delante; solo evita que se quede colgada. */

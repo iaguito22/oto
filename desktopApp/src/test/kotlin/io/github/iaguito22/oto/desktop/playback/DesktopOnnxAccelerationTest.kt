@@ -95,4 +95,27 @@ class DesktopOnnxAccelerationTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun gpuDisabledByPreviousCrashIsNotTheInitialProvider() {
+        val spec = DesktopOnnxGpuProvider.detectPlatform() ?: return
+        if (!System.getenv(DesktopOnnxGpuProvider.ENV_LIB_OVERRIDE).isNullOrBlank()) return
+        val cache = java.nio.file.Files.createTempDirectory("oto-gpu-usable-test").toFile()
+        try {
+            val dir = java.io.File(cache, "onnx-ep/webgpu-${DesktopOnnxGpuProvider.EP_VERSION}/${spec.rid}").apply { mkdirs() }
+            assertEquals(false, DesktopOnnxGpuProvider.likelyUsable(cache))
+            java.io.File(dir, "ready.ok").writeText("ok")
+            (spec.requiredRelativePaths + spec.mainLibName).forEach { rel ->
+                java.io.File(dir, rel).apply { parentFile.mkdirs() }.writeText("x")
+            }
+            assertNotNull(DesktopOnnxGpuProvider.installedLibrary(cache))
+            assertEquals(true, DesktopOnnxGpuProvider.likelyUsable(cache))
+            // Un cierre anterior del driver: la librería sigue en disco, pero la primera separación irá por CPU.
+            java.io.File(dir, "disabled.flag").writeText("previous_probe_crash_pid_1")
+            assertNotNull(DesktopOnnxGpuProvider.installedLibrary(cache))
+            assertEquals(false, DesktopOnnxGpuProvider.likelyUsable(cache))
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
 }

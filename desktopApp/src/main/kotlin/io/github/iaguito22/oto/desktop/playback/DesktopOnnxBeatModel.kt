@@ -30,6 +30,8 @@ internal class DesktopOnnxBeatModel private constructor(
 ) : ClosableBeatModel, ParallelBeatModel {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession
+    private val runOptsLock = Any()
+    private val activeRunOpts = HashSet<OrtSession.RunOptions>()
     private val shape = longArrayOf(1L, NeuralBeatTracker.CHUNK.toLong(), NeuralBeatTracker.BANDS.toLong())
 
     override val maxConcurrency: Int = computeWorkers(Runtime.getRuntime().availableProcessors())
@@ -71,9 +73,26 @@ internal class DesktopOnnxBeatModel private constructor(
         input.clear()
         input.put(spect)
         input.flip()
-        OnnxTensor.createTensor(env, input, shape).use { tensor ->
-            session.run(mapOf("spect" to tensor)).use { result ->
-                return BeatLogits(read(result, "beat"), read(result, "downbeat"))
+        val runOpts = OrtSession.RunOptions()
+        synchronized(runOptsLock) { activeRunOpts.add(runOpts) }
+        try {
+            OnnxTensor.createTensor(env, input, shape).use { tensor ->
+                session.run(mapOf("spect" to tensor), runOpts).use { result ->
+                    return BeatLogits(read(result, "beat"), read(result, "downbeat"))
+                }
+            }
+        } finally {
+            synchronized(runOptsLock) {
+                activeRunOpts.remove(runOpts)
+                runCatching { runOpts.close() }
+            }
+        }
+    }
+
+    override fun cancelActive() {
+        synchronized(runOptsLock) {
+            for (opts in activeRunOpts) {
+                runCatching { opts.setTerminate(true) }
             }
         }
     }
@@ -84,6 +103,7 @@ internal class DesktopOnnxBeatModel private constructor(
     }
 
     override fun close() {
+        cancelActive()
         runCatching { session.close() }
     }
 

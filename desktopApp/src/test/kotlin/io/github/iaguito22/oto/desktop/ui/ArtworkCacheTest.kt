@@ -23,4 +23,16 @@ class ArtworkCacheTest {
         assertEquals("https://example.test/cover=w128-h128-l90-rj",artworkUrl("https://example.test/cover=w544-h544-l90-rj",128))
         assertEquals("https://example.test/cover.jpg",artworkUrl("https://example.test/cover.jpg",128))
     }
+    @Test fun videoThumbnailsAskForTheSharpVersionAndFallBack() {
+        val small="https://i.ytimg.com/vi/r0WTNZAthHM/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3lQb2F9"
+        assertEquals(listOf("https://i.ytimg.com/vi/r0WTNZAthHM/maxresdefault.jpg",small),artworkCandidates(small,544))
+        assertEquals(listOf("https://i.ytimg.com/vi/r0WTNZAthHM/mqdefault.jpg",small),artworkCandidates(small,128))
+        assertEquals(listOf("https://lh3.googleusercontent.com/x=w128-h128"),artworkCandidates("https://lh3.googleusercontent.com/x=w544-h544",128))
+    }
+    @Test fun wideArtworkKeepsTheHeightOfASquareCover() {
+        assertEquals(967 to 544,artworkScaledSize(1280,720,544))
+        assertEquals(544 to 544,artworkScaledSize(1200,1200,544))
+        assertNull(artworkScaledSize(544,544,544))
+        assertNull(artworkScaledSize(400,225,544))
+    }
 }

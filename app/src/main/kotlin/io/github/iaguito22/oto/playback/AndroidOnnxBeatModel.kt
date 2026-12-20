@@ -24,6 +24,8 @@ internal class AndroidOnnxBeatModel private constructor(
 ) : ClosableBeatModel {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession
+    private val runOptsLock = Any()
+    private var activeRunOpts: OrtSession.RunOptions? = null
     private val input = ByteBuffer.allocateDirect(NeuralBeatTracker.CHUNK * NeuralBeatTracker.BANDS * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val shape = longArrayOf(1L, NeuralBeatTracker.CHUNK.toLong(), NeuralBeatTracker.BANDS.toLong())
@@ -70,10 +72,25 @@ internal class AndroidOnnxBeatModel private constructor(
         input.clear()
         input.put(spect)
         input.flip()
-        OnnxTensor.createTensor(env, input, shape).use { tensor ->
-            session.run(mapOf("spect" to tensor)).use { result ->
-                return BeatLogits(read(result, "beat"), read(result, "downbeat"))
+        val runOpts = OrtSession.RunOptions()
+        synchronized(runOptsLock) { activeRunOpts = runOpts }
+        try {
+            OnnxTensor.createTensor(env, input, shape).use { tensor ->
+                session.run(mapOf("spect" to tensor), runOpts).use { result ->
+                    return BeatLogits(read(result, "beat"), read(result, "downbeat"))
+                }
             }
+        } finally {
+            synchronized(runOptsLock) {
+                if (activeRunOpts === runOpts) activeRunOpts = null
+                runCatching { runOpts.close() }
+            }
+        }
+    }
+
+    override fun cancelActive() {
+        synchronized(runOptsLock) {
+            runCatching { activeRunOpts?.setTerminate(true) }
         }
     }
 
@@ -83,6 +100,7 @@ internal class AndroidOnnxBeatModel private constructor(
     }
 
     override fun close() {
+        cancelActive()
         runCatching { session.close() }
     }
 

@@ -5,6 +5,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BridgeHandoffTest {
+    @Test fun keepDecoderRunningWhenMutedPulsesFit() {
+        // La mandanga → Billie Jean, descontada la reserva de puerta y relevo.
+        val room = 29407L - 22264L - 471L - 80L - BridgeHandoff.CHECK_RESERVE_MS
+        assertFalse(Crossfade.needsIncomingReseek(198L, room, 471L))
+        assertFalse(Crossfade.needsIncomingReseek(-198L, room, 471L))
+        assertTrue(Crossfade.needsIncomingReseek(198L, 2000L, 471L))
+        assertTrue(Crossfade.needsIncomingReseek(198L, room, 1450L))
+        assertTrue(Crossfade.needsIncomingReseek(600L, room, 471L))
+        assertFalse(Crossfade.needsIncomingReseek(35L, 400L, 471L))
+    }
+
+    @Test fun reseekReplacesInitialAlignmentWithFreshPcm() = runBlocking {
+        val sync = BridgeHandoff.IncomingSync(0L)
+        val random = kotlin.random.Random(42)
+        val ref = FloatArray(12_000) { random.nextFloat() - 0.5f }
+        // El reloj sigue en 30909, pero las muestras tras recolocar B van 60 ms por delante.
+        val live = ref.copyOfRange(720, ref.size)
+        sync.afterSeek {
+            val result = io.github.iaguito22.oto.dj.DjDsp.correlateShiftMs(live, 30609L, ref, 30609L, 30909L)
+            Math.round(requireNotNull(result).first)
+        }
+        assertEquals(30849L, 30909L - sync.shiftMs)
+    }
+
+    @Test fun finalPcmCheckOnlyRequestsRealignmentForNewDrift() {
+        val sync = BridgeHandoff.IncomingSync(0L)
+        assertFalse(sync.confirm(null))
+        assertEquals(0L, sync.shiftMs)
+        assertFalse(sync.confirm(1L))
+        assertTrue(sync.confirm(60L))
+        assertEquals(60L, sync.shiftMs)
+        assertFalse(sync.confirm(null))
+        assertEquals(60L, sync.shiftMs)
+    }
+
+    @Test fun failedProbeAfterSeekCannotCertifyOldPcm() = runBlocking {
+        val sync = BridgeHandoff.IncomingSync(73L)
+        sync.afterSeek { null }
+        assertNull(sync.verifiedMs)
+    }
+
+    @Test fun closeDestinationDoesNotNeedAnotherSeekAfterBridgeIsSilent() {
+        assertTrue(BridgeHandoff.canResumeWithoutSeek(false, -8L))
+        assertFalse(BridgeHandoff.canResumeWithoutSeek(false, 40L))
+        assertTrue(BridgeHandoff.canResumeWithoutSeek(true, 100L))
+        assertFalse(BridgeHandoff.canResumeWithoutSeek(true, -151L))
+    }
+
     private class Rig {
         var time = 0L
         var bridgePosition = 10_000L

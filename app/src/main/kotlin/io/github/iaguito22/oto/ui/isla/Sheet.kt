@@ -25,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +34,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -198,12 +198,11 @@ fun SheetHost(
         val closeAt = with(density) { 110.dp.toPx() }
         val flingAt = with(density) { 1200.dp.toPx() }
 
-        // Fuera de la hoja: oscurece lo de detrás y un toque cierra.
+        // Fuera de la hoja un toque cierra. El oscurecido de lo de detrás lo pinta la pantalla de la isla, dentro de la
+        // capa del fondo (ver IslaScreen): así, con la hoja quieta, no es una capa más a pantalla completa.
         if (kind != null) Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = state.morph.value.coerceIn(0f, 1f) }
-                .drawBehind { drawRect(Color.Black.copy(alpha = 0.32f)) }
                 .pointerInput(Unit) { detectTapGestures { state.close() } },
         )
 
@@ -314,7 +313,12 @@ fun SheetHost(
                             val p = measurable.measure(Constraints.fixed(kTarget.width.roundToInt(), kTarget.height.roundToInt()))
                             layout(p.width, p.height) { p.place(0, if (state.kind == k) 0 else h.roundToInt() * 3) }
                         }
-                        .graphicsLayer { alpha = if (state.kind == k) ((state.morph.value - 0.55f) / 0.45f).coerceIn(0f, 1f) else 0f },
+                        .graphicsLayer {
+                            alpha = if (state.kind == k) ((state.morph.value - 0.55f) / 0.45f).coerceIn(0f, 1f) else 0f
+                            // Al aparecer, la opacidad se aplica a cada cosa que se pinta en vez de pintar la hoja entera
+                            // aparte y fundirla: era una pasada más a tamaño de hoja en cada fotograma de la apertura.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                     content(k)
                 }

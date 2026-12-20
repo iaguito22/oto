@@ -1815,7 +1815,7 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
     val seconds = if (preview == null) position / 1000 else (fraction * duration).toLong() / 1000
     val mark = remember(mix, duration) {
         val start = mix?.startMs
-        if (duration <= 0 || start == null) null
+        if (duration <= 0 || start == null || !mix.ready) null
         else MixMark(start.toFloat() / duration, (mix.switchMs ?: start).toFloat() / duration, mix.ready)
     }
     val raised by animateFloatAsState(if (hovered || focused || preview != null) 1f else 0f, tween(150), label = "barraTiempo")

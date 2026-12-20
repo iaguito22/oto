@@ -54,6 +54,16 @@ fun String.resize(width: Int): String {
     return this
 }
 
+private val VIDEO_THUMB = Regex("^https?://i\\d?\\.ytimg\\.com/vi(?:_webp)?/([\\w-]{11})/")
+
+/**
+ * Las canciones que son vídeos traen una miniatura de YouTube de 400×225 (16:9). Da la versión nítida: 1280×720 si
+ * [big] (no siempre existe: hay que volver a la original si falla) o 320×180, sin bandas negras. `null` si no es de vídeo.
+ */
+fun videoArtwork(url: String, big: Boolean): String? = VIDEO_THUMB.find(url)?.let {
+    "https://i.ytimg.com/vi/${it.groupValues[1]}/${if (big) "maxresdefault" else "mqdefault"}.jpg"
+}
+
 /** Con qué calidad llega una canción: lo que YouTube dio al pedir el stream. */
 data class Quality(val codec: String, val bitrate: Int?, val sampleRate: Int?) {
     override fun toString() = listOfNotNull(

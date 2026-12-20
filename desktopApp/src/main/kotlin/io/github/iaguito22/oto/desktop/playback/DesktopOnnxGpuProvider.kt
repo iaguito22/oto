@@ -135,6 +135,16 @@ internal object DesktopOnnxGpuProvider {
         return mainLib
     }
 
+    /**
+     * Lo que probablemente usará la primera separación antes de probar la GPU: WebGPU instalado y sin `disabled.flag`
+     * de un cierre anterior del driver. [installedLibrary] no mira esa marca (la comprueba la sonda al abrir sesión).
+     */
+    fun likelyUsable(cacheDir: File = OtoDirs.cacheDir): Boolean {
+        val lib = installedLibrary(cacheDir) ?: return false
+        if (!System.getenv(ENV_LIB_OVERRIDE).isNullOrBlank()) return true
+        return !File(lib.parentFile, DISABLED_FLAG).isFile
+    }
+
     /** Marca fallo de GPU en este proceso para caer limpiamente a CPU sin reintentos costosos. */
     fun disableForProcess(reason: String, cacheDir: File = OtoDirs.cacheDir) {
         if (processDisabled.compareAndSet(false, true)) {

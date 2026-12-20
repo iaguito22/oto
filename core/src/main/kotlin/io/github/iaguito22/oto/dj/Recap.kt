@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.dj
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
@@ -22,7 +23,9 @@ data class Recap(
     val hour: Int?,
     /** Canciones nuevas que te puso el DJ y oíste enteras. */
     val djFinds: Int,
+    val peakDay: Day? = null,
 ) {
+    data class Day(val date: LocalDate, val minutes: Long, val plays: Int)
     data class Song(val id: String, val title: String, val artist: String, val artistId: String?, val minutes: Long, val times: Int)
     data class Artist(val name: String, val id: String?, val minutes: Long, val times: Int)
     data class Month(val month: YearMonth, val minutes: Long)
@@ -44,7 +47,11 @@ data class Recap(
                 .map { (m, g) -> Month(m, minutes(g)) }.sortedBy { it.month }
             val hour = heard.groupBy { Instant.ofEpochMilli(it.at).atZone(zone).hour }
                 .maxByOrNull { (_, g) -> g.sumOf(ms) }?.key
+            val days = heard.groupBy { Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate() }
+            val peakDay = days.takeIf { it.size > 1 }?.maxByOrNull { it.value.sumOf(ms) }
+                ?.let { (date, group) -> Day(date, minutes(group), group.size) }
             return Recap(
+                peakDay = peakDay,
                 since = plays.minOfOrNull { it.at } ?: 0L,
                 minutes = minutes(heard), plays = heard.size,
                 songs = songs.size, artists = artists.size,

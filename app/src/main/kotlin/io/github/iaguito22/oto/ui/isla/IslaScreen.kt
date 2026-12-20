@@ -30,6 +30,7 @@ import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.DjReaction
 import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.playback.StreamInfo
+import io.github.iaguito22.oto.playback.videoArtwork
 import io.github.iaguito22.oto.ui.menu.DOWNLOADS_ID
 import io.github.iaguito22.oto.ui.menu.LocalPlaying
 import io.github.iaguito22.oto.ui.menu.FOLDER_PREFIX
@@ -315,7 +316,32 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
 
     // La tarjeta del ordenador desplaza un poco la pantalla en vez de taparle el origen.
     val bannerSpace by animateFloatAsState(if (pc != null) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f), label = "remoteBanner")
+    // Cuánto ha avanzado la hoja para lo de detrás. Desde casi abierta ya es 1: el muelle se pasa un poco de 1 y vuelve,
+    // y si el fondo lo siguiera habría que repintarlo (y la capa de abajo) en cada fotograma de ese rebote.
+    // derivedStateOf solo avisa cuando cambia el valor, así que en el rebote no se repinta nada de detrás.
+    val behind by remember(sheet) {
+        derivedStateOf {
+            val m = if (sheet.isOpen) sheet.morph.value.coerceIn(0f, 1f) else 0f
+            if (m >= 0.999f) 1f else m
+        }
+    }
+    val behindStill by remember(sheet) { derivedStateOf { behind == 1f && sheet.drag == 0f } }
     Box(Modifier.fillMaxSize().background(c.base)) {
+        // Lo de detrás de la hoja (carátula de fondo, velo, pantalla desenfocada y el oscurecido) en una sola capa
+        // mientras no cambia: este móvil repinta la pantalla entera en cada fotograma. Así se copia una imagen en vez
+        // de pintar cuatro capas a pantalla completa, y queda GPU para lo que se mueve en la hoja (también en su rebote).
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    compositingStrategy = if (behindStill) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                }
+                .drawWithContent {
+                    drawContent()
+                    // El oscurecido de la hoja (antes en [Sheet]): aquí entra en la capa.
+                    if (behind > 0f) drawRect(Color.Black.copy(alpha = 0.32f * behind))
+                },
+        ) {
         Backdrop(np.artwork ?: pc?.artwork)
         val fullBlurPx = with(density) { 28.dp.toPx() }
         val settledBlur = remember(fullBlurPx) { BlurEffect(fullBlurPx, fullBlurPx, TileMode.Decal) }
@@ -325,11 +351,13 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 BlurEffect(r, r, TileMode.Decal)
             }
         }
-        CompositionLocalProvider(LocalCovered provides { sheet.isOpen && sheet.morph.value >= 0.25f }) { Stage(
+        // Tapada en cuanto se desenfoca (el mismo umbral que el desenfoque de abajo): si algo se movía detrás mientras la
+        // hoja se abría o se cerraba, había que desenfocar la pantalla entera otra vez en cada fotograma.
+        CompositionLocalProvider(LocalCovered provides { sheet.isOpen && sheet.morph.value > 0.01f }) { Stage(
             np, connection, drop, lyrics, openSource, openArtist, saved, like, save, burst, { flash = it }, searchHint, stageRoom,
             Modifier.padding(top = REMOTE_BANNER_SPACE * bannerSpace.coerceAtLeast(0f) + with(density) { updateBannerHeight.toDp() }).graphicsLayer {
                 // Lo de detrás se aleja y se desenfoca mientras la hoja crece: hace de cristal sin capturar la pantalla.
-                val m = sheet.morph.value.coerceIn(0f, 1.2f)
+                val m = behind
                 alpha = 1f - 0.92f * teaching.value
                 val s = 1f - 0.05f * m
                 scaleX = s; scaleY = s
@@ -340,6 +368,7 @@ private fun Isla(np: NowPlaying, connection: PlayerConnection, app: OtoApp) {
                 }
             },
         ) }
+        }
         RemoteBanner(
             pc?.copy(playing = np.playing, buffering = np.buffering), onOpen = openDevices,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).graphicsLayer {
@@ -666,7 +695,7 @@ private fun Stage(
         ) { song ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // Un título largo se desplaza y se desvanece por los bordes; tapado por una hoja se pausa para no re-difuminar Stage a 120 fps.
-                Box(Modifier.fillMaxWidth().fadeEdges(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().fadeEdges { !covered }, contentAlignment = Alignment.Center) {
                     Text(
                         song.title.ifEmpty { if (song.id == null) "Nada sonando" else "" },
                         style = OtoType.title, color = c.text, maxLines = 1, textAlign = TextAlign.Center,
@@ -842,7 +871,7 @@ private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit, sea
     // se separan al momento y se piden a YouTube los de verdad para que cada artista abra su página.
     val looked by produceState(LOOKED_UP[song.id], song.id, song.artists) {
         val id = song.id
-        if (value != null || id == null || !needsLookup(song.artists)) return@produceState
+        if (value != null || !needsLookup(song.artists)) return@produceState
         value = withContext(Dispatchers.IO) { YouTube.queue(listOf(id)).getOrNull()?.firstOrNull() }
             ?.artists?.filter { it.name.isNotBlank() }?.map { it.name to it.id }
             ?.takeIf { found -> found.any { it.second != null } }
@@ -893,6 +922,8 @@ private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSav
     val c = Oto.colors
     val sat = lerp(1f, 0.7f, paused)
     val bright = lerp(1f, 0.85f, paused)
+    // Las canciones que son vídeos: la miniatura nítida (1280×720) recortada a cuadrado, no la de 400×225 estirada.
+    val sharp = remember(artwork) { artwork?.let { videoArtwork(it, big = true) } }
     Box(
         Modifier
             .size(side)
@@ -907,7 +938,8 @@ private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSav
             Text("音", style = OtoType.display.copy(fontSize = 96.sp, fontWeight = FontWeight.Normal), color = c.textFaint)
         } else {
             RetryingImage(
-                model = artwork,
+                model = sharp ?: artwork,
+                fallback = artwork.takeIf { sharp != null },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = if (paused > 0.001f) ColorFilter.colorMatrix(dim(sat, bright)) else null,
@@ -1009,9 +1041,10 @@ private fun StatusLine(np: NowPlaying, mixing: Boolean) {
     val c = Oto.colors
     val text = when {
         np.error != null -> "No se pudo reproducir"
+        // El puente sigue sonando mientras el reproductor principal carga la siguiente pista.
+        mixing && np.id != null -> "Mezclando"
         np.buffering -> "Cargando"
         np.id != null && !np.playing -> "En pausa"
-        mixing && np.id != null -> "Mezclando"
         else -> null
     }
     Box(Modifier.height(30.dp), contentAlignment = Alignment.Center) {
@@ -1035,12 +1068,11 @@ private fun Progress(np: NowPlaying, connection: PlayerConnection, modifier: Mod
     val prefs = (LocalContext.current.applicationContext as OtoApp).prefs
     val remaining by prefs.showRemaining.collectAsStateWithLifecycle(initialValue = false)
     val nextMix by connection.djMix.collectAsStateWithLifecycle()
-    // Sale en cuanto se sabe dónde va a ser el cambio (aunque la mezcla aún se prepare) y entra sin saltos.
-    val shownMix = nextMix?.takeIf { !connection.mirrored && np.durationMs > 0L && it.startMs in 1L until np.durationMs }
+    // Sale solo cuando la mezcla ya está lista, y entra sin saltos.
+    val shownMix = nextMix?.takeIf { it.ready && !connection.mirrored && np.durationMs > 0L && it.startMs in 1L until np.durationMs }
     var lastMix by remember { mutableStateOf(shownMix) }
     if (shownMix != null) lastMix = shownMix
     val mixAlpha = animateFloatAsState(if (shownMix != null) 1f else 0f, tween(Motion.EFFECTS), label = "mixMark")
-    val mixZone = animateFloatAsState(if (shownMix?.ready == true) 1f else 0.6f, tween(Motion.EFFECTS), label = "mixZone")
     val pos = remember { mutableLongStateOf(0L) }
     var drag by remember { mutableStateOf<Float?>(null) }
     val dur = np.durationMs
@@ -1094,7 +1126,7 @@ private fun Progress(np: NowPlaying, connection: PlayerConnection, modifier: Mod
                         val sx = size.width * (mix.switchMs.toFloat() / dur).coerceIn(0f, 1f)
                         if (sx > mx) {
                             drawRect(
-                                Color.White.copy(alpha = 0.13f * mixZone.value * ma),
+                                Color.White.copy(alpha = 0.13f * ma),
                                 Offset(mx, y),
                                 Size(sx - mx, h),
                             )
@@ -1164,7 +1196,11 @@ private fun Modifier.pointerInputSeek(dur: Long, onTap: (Float) -> Unit, onDrag:
             }
         }
 
-private fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+/**
+ * Los bordes del título se desvanecen. Solo mientras [on]: tapado por una hoja no se mueve, y su capa aparte se volvía
+ * a pintar en cada fotograma (y con ella el desenfoque de toda la pantalla de detrás).
+ */
+private fun Modifier.fadeEdges(on: () -> Boolean) = graphicsLayer { compositingStrategy = if (on()) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
     .drawWithCache {
         val f = 18.dp.toPx()
         val left = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), endX = f)
@@ -1173,8 +1209,10 @@ private fun Modifier.fadeEdges() = graphicsLayer { compositingStrategy = Composi
         val rightOffset = Offset(size.width - f, 0f)
         onDrawWithContent {
             drawContent()
-            drawRect(left, size = edgeSize, blendMode = BlendMode.DstOut)
-            drawRect(right, rightOffset, edgeSize, blendMode = BlendMode.DstOut)
+            if (on()) {
+                drawRect(left, size = edgeSize, blendMode = BlendMode.DstOut)
+                drawRect(right, rightOffset, edgeSize, blendMode = BlendMode.DstOut)
+            }
         }
     }
 
@@ -1194,7 +1232,7 @@ private fun PrefetchArtwork(connection: PlayerConnection) {
     val next = queue.take(2).mapNotNull { it.artwork }
     LaunchedEffect(next) {
         next.forEach { url ->
-            context.imageLoader.enqueue(ImageRequest.Builder(context).data(url).size(800).build())
+            context.imageLoader.enqueue(ImageRequest.Builder(context).data(videoArtwork(url, big = true) ?: url).size(800).build())
             context.imageLoader.enqueue(ImageRequest.Builder(context).data(smallArtwork(url)).size(256).allowHardware(false).build())
         }
     }

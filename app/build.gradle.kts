@@ -10,6 +10,7 @@ plugins {
 val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.reader()?.use(::load) }
 
 android {
+    sourceSets["main"].kotlin.srcDir(rootProject.file("core/composeUi"))
     namespace = "io.github.iaguito22.oto"
     compileSdk = 37
 

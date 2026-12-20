@@ -51,6 +51,56 @@ Iago: «va lag al scrollear y al abrir DJ Club» (con DJ Club puesto y scrollean
 - No medido: fluidez percibida a ojo (gfxinfo no ve un bloqueo de varios fotogramas seguidos, solo `Choreographer`), batería, y la transición con separación vocal.
 - Qué hacer en cada instalación: `docs/agents/android-movil.md` y la skill `probar-movil`.
 
+## Móvil: fluidez de la interfaz (20/12)
+
+Nothing A065, Android 16, `phone` compilada con `speed`. La pantalla iba a **90 Hz** (`dumpsys SurfaceFlinger`: `peak-refresh-rate 90`; 11,1 ms por fotograma). Las primeras medidas de la sesión se tomaron con ~113 fps pedidos, así que entonces iba a 120 Hz: los «antes» y los «después» no son un A/B exacto.
+
+**Lo que manda en este móvil:** no repinta solo lo que cambia. Con `debug.hwui.show_dirty_regions` cada fotograma marca la pantalla entera, así que cada capa a pantalla completa (fondo, velo, pantalla desenfocada, oscurecido, hoja) se paga en cada fotograma. Reglas que salen de ahí (Android):
+
+- **Nada se mueve dentro de `Stage` con una hoja abierta.** Detrás de la hoja, `Stage` lleva un `RenderEffect` de desenfoque. HWUI guarda el resultado mientras la capa no cambia, pero cualquier cosa que se mueva dentro (marquesina o bordes difuminados del título, progreso, letra) obliga a desenfocar la pantalla entera otra vez en cada fotograma. Por eso `LocalCovered` se activa en cuanto la hoja empieza a abrirse (`morph > 0,01`) y `fadeEdges` solo usa capa mientras se ve.
+- **Lo de detrás de la hoja, en una capa mientras no cambia** (`IslaScreen`: `behind`/`behindStill`). Incluye el fondo, la pantalla desenfocada y el oscurecido, que pinta la isla y no `Sheet`. Así se copia una imagen en vez de pintar cuatro capas. También durante el rebote de la hoja: el fondo deja de seguirla al llegar a 1, y `derivedStateOf` evita repintarlo.
+- **Animaciones de reposo a ~30 fps con tics compartidos** (`withSlowFrameNanos` en `Rows.kt`): barras de «sonando» y vinilo del DJ. Antes pedían todos los fotogramas.
+- **Opacidad que cambia en algo grande:** `CompositingStrategy.ModulateAlpha` (contenido de la hoja al abrir). Con `Auto` es una capa del tamaño de la hoja en cada fotograma.
+- **Pestañas del menú:** la página vista se queda montada (`KeepPageComposed`, `LocalPinnableContainer` en `MenuSheet.kt`). Sin eso, cada cambio entre «Tu música» y «Explorar» volvía a componer la página entera (35–40 ms). Fuera de la vista, sus animaciones de reposo se paran (`LocalPlaying` por página).
+- **Lo que una vista necesita para pintarse, leído antes de abrirla.** Si llega tarde, la vista se compone a mitad de la animación de entrada. Ejemplo: el orden de «Todas tus listas» (DataStore), que ahora se lee en `MenuSheet`.
+
+| Caso | Antes | Después |
+|---|---|---|
+| «Tu música» en reposo, sonando | ~113 fps, hilo principal 21 %, RenderThread 63 %, GPU 11,2 ms/fotograma | 30 fps, 9 % / 20 %, GPU 6,4 ms |
+| Scroll de «Tu música» / Ajustes (GPU, mediana) | 11,1 / 7,0 ms | 6,5 / 4,7 ms |
+| Abrir el menú (atrace) | fotogramas de 17–18 ms, esperas de `dequeueBuffer` de 10–12 ms | ninguno > 14 ms, esperas ≤ 5 ms |
+| Cerrar el menú | velo y desenfoque rehechos en cada fotograma | sin fotogramas > 22 ms |
+| Cambiar de pestaña (desde la 2.ª vez) | peor 49–59 ms (33–41 ms recomponiendo) | peor 29–30 ms |
+| «Explorar» quieto con «Tu música» montada detrás | — | 0 fotogramas |
+
+**Segunda pasada del 20/12 (Nothing, 90 Hz, `phone` con `speed`).**
+
+- **Cambio de canción.** Antes, el cálculo de `DjTransitionPlanner` y el cotejo de la letra ocupaban el hilo principal 35–60 ms una o dos veces por cambio. Ahora `PlaybackService` lee ExoPlayer en Main. `Dj.prepareTransitionPlan` captura el estado del DJ y `MixPlanCache` comparte hasta cuatro cálculos en curso o terminados en `Dispatchers.Default`. Si falta el resultado, `Crossfade.step` vuelve a consultar en 16 ms con posición, pareja y plazo de stems actualizados. En escritorio `Dj.transitionPlan` sigue ejecutando el cálculo de forma síncrona.
+- **Explorar.** Si ya llegaron las estanterías, el menú espera 750 ms sin desplazamiento antes de montar la segunda página. La primera composición sigue costando tiempo en reposo. En «Todas tus listas» solo se montan los controles de arrastre al ordenar. Las imágenes cuadradas del mosaico aprovechan el fondo y el recorte del contenedor. El orden invertido de las listas locales se lee al montar el menú.
+- **Guarda de La Favorita → Feel This Moment (Club).** `OTO_LISTEN_PLAN_ONLY` confirma ClubMashup, A 118524, B 54, duración 25872 ms. Faltan los originales en la caché de audio para comparar el WAV. Sin oír.
+
+Peor fotograma en ms (`gfxinfo framestats`, de IntendedVsync a FrameCompleted). Misma ruta sin música, tres pasadas por versión. La primera incluye la apertura inicial y la tercera tiene dos pasadas de calentamiento. Son máximos de una pasada, sensibles a la carga y al estado de la caché.
+
+| Vista | Primera antes | Primera después | Tercera antes | Tercera después |
+|---|---:|---:|---:|---:|
+| Explorar | 64,8 | 36,0 | 27,0 | 32,1 |
+| Todas tus listas | 56,3 | 85,4 | 45,0 | 38,6 |
+| Todo | 34,2 | 36,7 | 32,4 | 27,1 |
+| DJ | 25,1 | 27,1 | 24,1 | 31,2 |
+
+La composición inicial de Explorar deja de coincidir con el toque. Al abrir el menú y esperar la precarga hubo un fotograma de 40,5 ms (30 ms en dibujo). En Todas tus listas el primer dibujo pasó de 40 a 53 ms y la GPU de 7 a 23 ms. No se acredita una mejora general.
+
+Con la lista de Alan Walker y dos saltos de calentamiento, `simpleperf` en otros dos saltos (16 s, 10 541 muestras leídas del hilo principal) no mostró el planificador en las ráfagas ≥16 ms. Máxima ráfaga 31,8 ms. En otro salto, `atrace` registró un fotograma de 28 ms en Main (25 ms de espera en `postAndWait`, RenderThread 36,4 ms con 31,7 ms en `flush commands`) y otro de 24 ms con 11,6 ms de recomposición. En otro salto, `gfxinfo` marcó p90 12 ms, p99 36 ms y máximo 47,4 ms. Siguen quedando tirones gráficos. No se midió una transición automática ni la memoria reservada.
+
+**Cómo medir:**
+
+- `dumpsys gfxinfo <pkg> reset` y luego `framestats` alrededor de cada acción. Desglose por fases: de `IntendedVsync` a `HandleInputStart`, `AnimationStart`, `PerformTraversalsStart`, `DrawStart`, `SyncQueued`, `IssueDrawCommandsStart` y `FrameCompleted`. «Animación» incluye la recomposición; «dibujo» incluye la medida y la composición de los elementos de listas perezosas.
+- `atrace -a <pkg> gfx view sched`: en el `RenderThread`, `drawLayer [graphicsLayer] WxH` es una capa que se vuelve a pintar y `alpha caused saveLayer` una capa por opacidad.
+- `simpleperf record --app <pkg> -t <pid> -g` y `report-sample --show-callchain` (con hora) para quedarse solo con las ráfagas largas del hilo principal. Con `-e cpu-clock --trace-offcpu`, las esperas.
+- Nombres: `app/build/outputs/mapping/phone/mapping.txt`.
+- Tras instalar, calentar dos o tres veces la acción antes de medirla. La primera vez hay esperas de disco (estado D) de hasta 24 ms.
+- Los hilos `oto-analyze-*` (~150 % de CPU tras poner una cola nueva) meten ruido.
+
 ## Reloj de la letra (06/11)
 
 Monitor del portátil a 120 Hz. `OTO_MOTION_TRACE=1` escribe `lyrics-frames.jsonl` (intervalos entre callbacks del reloj por tandas de 5 s). Arnés: `run-lyrics-probe.ps1 <nombre-nuevo> -DelayMs <n>` (en `q-x20/work`): perfil aislado con `lyrics-probe.marker`, copia la letra y el audio en caché de `qbxHTDUl7XI` (Apple Music, palabra a palabra), abre la letra, suena 40 s y sale. `OTO_LYRICS_FRAME_DELAY_MS` solo existe para este A/B. Suena por los altavoces.

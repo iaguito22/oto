@@ -11,6 +11,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import android.graphics.Rect
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import coil3.imageLoader
@@ -39,7 +42,12 @@ class CarArtworkProvider : ContentProvider() {
         val tile = CarTile.entries.firstOrNull { it.key == uri.lastPathSegment }
         val file = when {
             tile != null -> tileFile(ctx, tile)
-            uri.pathSegments.firstOrNull() == IMG -> coverFile(ctx, uri) ?: tileFile(ctx, CarTile.Track)
+            uri.pathSegments.firstOrNull() == IMG -> uri.getQueryParameters(URL_PARAM).let { urls ->
+                coverFile(ctx, urls)
+                    // Un mosaico al que le faltó alguna carátula: la primera que se pueda, o el icono de lista.
+                    ?: if (urls.size == 4) urls.firstNotNullOfOrNull { coverFile(ctx, listOf(it)) } ?: tileFile(ctx, CarTile.Playlist)
+                    else null
+            } ?: tileFile(ctx, CarTile.Track)
             // URIs de versiones anteriores (sin la dirección dentro): mejor el icono genérico que un hueco.
             else -> tileFile(ctx, CarTile.Track)
         }
@@ -52,17 +60,39 @@ class CarArtworkProvider : ContentProvider() {
         return file
     }
 
-    private fun coverFile(ctx: Context, uri: Uri): File? {
-        val url = uri.getQueryParameter(URL_PARAM)?.takeIf(::allowed) ?: return null
-        val file = File(dir(ctx), "${hash(url)}.jpg")
+    private fun coverFile(ctx: Context, urls: List<String>): File? {
+        if ((urls.size != 1 && urls.size != 4) || !urls.all(::allowed)) return null
+        val file = File(dir(ctx), "${coverKey(urls)}.jpg")
         if (file.isFile) {
             file.setLastModified(System.currentTimeMillis())
             return file
         }
         val bitmap = runCatching {
             runBlocking {
-                val request = ImageRequest.Builder(ctx).data(url.resize(SIZE)).size(SIZE).allowHardware(false).build()
-                ctx.imageLoader.execute(request).image?.toBitmap()
+                val side = if (urls.size == 4) SIZE / 2 else SIZE
+                val images = urls.map { url ->
+                    async {
+                        val request = ImageRequest.Builder(ctx).data(url.resize(side)).size(side).allowHardware(false).build()
+                        ctx.imageLoader.execute(request).image?.toBitmap()
+                    }
+                }.awaitAll()
+                if (images.size == 1) return@runBlocking images.first()
+                // No guardar un mosaico incompleto si ha fallado la red.
+                if (images.any { it == null }) return@runBlocking null
+                Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888).also { result ->
+                    val canvas = Canvas(result)
+                    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                    images.forEachIndexed { index, image ->
+                        val src = requireNotNull(image)
+                        val edge = minOf(src.width, src.height)
+                        val x = (src.width - edge) / 2
+                        val y = (src.height - edge) / 2
+                        val left = index % 2 * side
+                        val top = index / 2 * side
+                        canvas.drawBitmap(src, Rect(x, y, x + edge, y + edge),
+                            Rect(left, top, left + side, top + side), paint)
+                    }
+                }
             }
         }.getOrNull() ?: return null
         writeAtomically(file) { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
@@ -72,7 +102,7 @@ class CarArtworkProvider : ContentProvider() {
 
     /** Un archivo temporal y luego renombrado: dos peticiones a la vez no se pisan ni leen uno a medias. */
     private fun writeAtomically(file: File, write: (java.io.OutputStream) -> Unit) {
-        val tmp = File.createTempFile("w-", ".tmp", file.parentFile)
+        val tmp = File.createTempFile("art-", ".tmp", file.parentFile)
         try {
             tmp.outputStream().use(write)
             if (!tmp.renameTo(file) && !file.isFile) throw FileNotFoundException("No se pudo guardar ${file.name}")
@@ -110,6 +140,17 @@ class CarArtworkProvider : ContentProvider() {
         private fun allowed(url: String) = url.startsWith("https://") || url.startsWith("http://")
 
         private fun base(context: Context) = Uri.Builder().scheme("content").authority("${context.packageName}.car-artwork")
+
+        private fun coverKey(urls: List<String>) =
+            if (urls.size == 1) hash(urls.first()) else "mosaic-" + hash(urls.joinToString("") { hash(it) })
+
+        internal fun playlistUri(context: Context, urls: List<String>): Uri {
+            if (urls.size != 4 || !urls.all(::allowed)) return urls.firstOrNull(::allowed)?.let { uri(context, it) }
+                ?: tileUri(context, CarTile.Playlist)
+            val builder = base(context).appendPath(IMG).appendPath(coverKey(urls))
+            urls.forEach { builder.appendQueryParameter(URL_PARAM, it) }
+            return builder.build()
+        }
 
         internal fun tileUri(context: Context, tile: CarTile): Uri = base(context).appendPath(tile.key).build()
 

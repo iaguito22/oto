@@ -2,11 +2,16 @@ package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.lyrics.Lyrics
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.withLock
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -87,7 +92,8 @@ data class DjTempoSwap(
  * reacción en vivo (saltos rápidos < 20 s vs escuchas completas, me gusta o guardados) y el modo [DjMode.Adhd] con
  * segmentos cortos.
  *
- * No es seguro entre hilos: se usa siempre desde el mismo (el principal en el servicio).
+ * Se puede usar desde varios hilos: cada llamada pública toma [gate] (el servicio de Android elige en un hilo propio
+ * mientras el principal avisa de cada cambio de canción). Solo lo suelta mientras espera a la red ([awaitJobs]).
  */
 class Dj(
     private val profile: Profile,
@@ -207,14 +213,56 @@ class Dj(
     /** Enfriamiento temporal de una rama/dirección tras un salto rápido (< 20 s). */
     private class CooldownBranch(val who: String, val vias: Set<String>, val vibe: VibeScore, var remaining: Int)
 
-    var mood: DjMood = mood
+    /**
+     * Candado de todo el estado. Saltar canciones deprisa en el móvil cruzaba la elección (hilo del DJ) con lo oído y lo
+     * consumido de la cola (hilo principal): ConcurrentModificationException y cola a medias (20/12/2026).
+     */
+    private val gate = ReentrantLock(true)
+
+    /**
+     * Toma [gate]. Si tuvo que esperar mucho, lo apunta (con el hilo): el principal no debería esperar nunca más de un
+     * sorteo, porque el trabajo largo cede en cuanto alguien espera ([contended]).
+     */
+    private inline fun <T> guarded(block: () -> T): T {
+        if (!gate.tryLock()) {
+            val t0 = System.nanoTime()
+            gate.lock()
+            val waited = (System.nanoTime() - t0) / 1_000_000
+            if (waited >= SLOW_GATE_MS) logSink("candado: ${Thread.currentThread().name} esperó $waited ms al DJ")
+        }
+        try {
+            return block()
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    /** Alguien (el hilo principal al cambiar de canción) espera el candado: el sorteo de candidatas lo deja para luego. */
+    private fun contended(): Boolean = gate.hasQueuedThreads()
+
+    /**
+     * Suelta [gate] del todo mientras [block] espera (lo único que suspende con el candado tomado) y lo vuelve a tomar en
+     * el hilo donde sigue. Envuelve la espera entera: dentro, nada toca el estado sin tomarlo de nuevo.
+     */
+    private suspend inline fun <T> outsideGate(block: () -> T): T {
+        val holds = gate.holdCount
+        repeat(holds) { gate.unlock() }
+        try {
+            return block()
+        } finally {
+            repeat(holds) { gate.lock() }
+        }
+    }
+
+    @Volatile var mood: DjMood = mood
         private set
 
-    var mode: DjMode = mode
+    @Volatile var mode: DjMode = mode
         private set
 
     private val now = profile.now
-    val picks = ArrayList<Pick>()
+    /** Se lee desde el hilo principal mientras el del DJ confirma: copia al escribir. */
+    val picks: MutableList<Pick> = CopyOnWriteArrayList()
     private val keys = HashSet<String>()
     private val pool = LinkedHashMap<String, Candidate>()
     private val explored = HashSet<String>()
@@ -251,11 +299,12 @@ class Dj(
     private var pendingRemate: Remate? = null
 
     /** Para las pruebas: hay un Remate armado. */
-    internal val remateArmed get() = pendingRemate != null
+    internal val remateArmed get() = guarded { pendingRemate != null }
 
     /** Para las pruebas: elecciones que le quedan al refuerzo de esa canción y su fuerza (null si no hay). */
-    internal fun boostOf(trackKey: String): Pair<Int, Double>? =
+    internal fun boostOf(trackKey: String): Pair<Int, Double>? = guarded {
         boosts.firstOrNull { it.track.key == trackKey }?.let { it.remaining to it.strength }
+    }
 
     /**
      * Canciones apartadas de la cola por tempo: no salen en las próximas [TEMPO_SKIP_PICKS] elecciones (no es un
@@ -286,7 +335,7 @@ class Dj(
      */
     class TempoCheckpoint internal constructor(internal val restore: () -> Boolean)
 
-    fun tempoCheckpoint(): TempoCheckpoint {
+    fun tempoCheckpoint(): TempoCheckpoint = guarded {
         val saved = upcoming.toList()
         val skipped = HashMap(tempoSkipped)
         val slots = tempoSlots.map { s ->
@@ -325,7 +374,7 @@ class Dj(
     }
 
     /** Deja la cola y la revisión como en [cp] (no deshace elecciones confirmadas: si hubo alguna, no hace nada). */
-    fun rollbackTempo(cp: TempoCheckpoint): Boolean = cp.restore()
+    fun rollbackTempo(cp: TempoCheckpoint): Boolean = guarded { cp.restore() }
 
     /** La tanda: su centro y los artistas que la forman, con lo cerca que están (0–1). */
     private lateinit var anchor: Profile.Artist
@@ -461,7 +510,7 @@ class Dj(
     }
 
     /** Cambia el mood en vivo para que la siguiente canción ya se adapte sin reiniciar la sesión. */
-    fun setMood(newMood: DjMood) {
+    fun setMood(newMood: DjMood): Unit = guarded {
         if (mood == newMood) return
         mood = newMood
         log("mood: ${newMood.label}")
@@ -479,7 +528,7 @@ class Dj(
     private var skippedRegion: Set<String> = emptySet()
 
     /** Se ciñe a un género (null: todo) en vivo; la próxima ya es de él. */
-    fun setGenre(newGenre: DjGenre?) {
+    fun setGenre(newGenre: DjGenre?): Unit = guarded {
         if (genre?.name == newGenre?.name) return
         genre = newGenre
         moodAnchor = moodAnchor?.copy(genre = newGenre?.name)
@@ -502,35 +551,39 @@ class Dj(
      * Género activo de la tanda actual si se conoce (p. ej. «Urbano latino»); null si no se sabe o antes de empezar.
      */
     val tanda: String?
-        get() {
-            // Recién elegido un género, la tanda ya es de él (sin esperar a la próxima canción).
-            genre?.let { return it.name }
-            val lastPick = picks.lastOrNull()
-            if (lastPick != null) return lastPick.tanda
-            val snap = committedSnapshot
-            if (snap != null) return formatTanda(snap.anchor)
-            if (!::anchor.isInitialized) return null
-            return formatTanda(anchor)
-        }
+        get() = guarded { tandaNow() }
+
+    private fun tandaNow(): String? {
+        // Recién elegido un género, la tanda ya es de él (sin esperar a la próxima canción).
+        genre?.let { return it.name }
+        val lastPick = picks.lastOrNull()
+        if (lastPick != null) return lastPick.tanda
+        val snap = committedSnapshot
+        if (snap != null) return formatTanda(snap.anchor)
+        if (!::anchor.isInitialized) return null
+        return formatTanda(anchor)
+    }
 
     /** El género/tanda exacto asignado a [trackId] (útil cuando hay temas pre-encolados); null si no se conoce. */
-    fun tandaOf(trackId: String): String? =
+    fun tandaOf(trackId: String): String? = guarded {
         trackTandas[trackId]
             ?: upcoming.firstOrNull { it.candidate.track.id == trackId }?.tanda
             ?: picks.lastOrNull { it.track.id == trackId }?.tanda
-            ?: if (picks.none { it.track.id == trackId } && upcoming.none { it.candidate.track.id == trackId }) tanda else null
+            ?: if (picks.none { it.track.id == trackId } && upcoming.none { it.candidate.track.id == trackId }) tandaNow() else null
+    }
 
     /** Razón breve de por qué el DJ eligió [trackId] (p. ej. «Puente de X → Y», «Clásico tuyo», etc.). */
-    fun reasonOf(trackId: String): String? =
+    fun reasonOf(trackId: String): String? = guarded {
         trackReasons[trackId]
             ?: upcoming.firstOrNull { it.candidate.track.id == trackId }?.reason
             ?: picks.lastOrNull { it.track.id == trackId }?.reason
+    }
 
     /**
      * Salta el ambiente actual: enfría la tanda entera (su centro, los que la forman y su vibra) y la próxima canción
      * ya es de otra tanda, lejos de esta. Limpia los temas pre-preparados de [upcoming].
      */
-    fun skipTanda() {
+    fun skipTanda(): Unit = guarded {
         invalidateUpcoming()
         if (!::anchor.isInitialized) return
         val vibe = anchor.vibe
@@ -628,7 +681,7 @@ class Dj(
     }
 
     /** Cambia entre modo Normal y DJ rápido (ADHD) en vivo. */
-    fun setMode(newMode: DjMode) {
+    fun setMode(newMode: DjMode): Unit = guarded {
         if (mode == newMode) return
         mode = newMode
         log("modo: ${newMode.label}")
@@ -647,7 +700,7 @@ class Dj(
         fixedStartMs: Long? = null,
         /** La salida no puede empezar antes de esto (la que suena solo se alarga hacia delante). */
         minFadeStartMs: Long = 0L,
-    ): AdhdSegment? {
+    ): AdhdSegment? = guarded {
         if (mode != DjMode.Adhd || track.id in fullTrackIds) return null
         return track.adhdSegment(durationMs, crossfadeMs, mood, sections, audio, fixedStartMs, minFadeStartMs)?.also { seg ->
             picks.lastOrNull { it.track.id == track.id }?.let { it.adhdSegment = seg }
@@ -655,7 +708,7 @@ class Dj(
     }
 
     /** Anula el recorte ADHD solo para [trackId] (p. ej. «Oír esta entera») sin apagar el modo rápido. */
-    fun playFullOnce(trackId: String): Boolean {
+    fun playFullOnce(trackId: String): Boolean = guarded {
         fullTrackIds += trackId
         picks.lastOrNull { it.track.id == trackId }?.adhdSegment = null
         for (i in upcoming.indices) {
@@ -667,7 +720,7 @@ class Dj(
         return true
     }
 
-    fun isFullOnce(trackId: String): Boolean = trackId in fullTrackIds
+    fun isFullOnce(trackId: String): Boolean = guarded { trackId in fullTrackIds }
 
     /** Plan de transición compartido para Android y Desktop entre [outgoing] e [incoming]. */
     fun transitionPlan(
@@ -690,43 +743,84 @@ class Dj(
         recentStyles: List<DjBridgeStyle> = emptyList(),
         stemsAvailable: Boolean = false,
         longClubFromMs: Long = Long.MAX_VALUE,
-    ): DjTransitionPlan {
-        val outTanda = tandaOf(outgoing.id)
-        val inTanda = tandaOf(incoming.id)
-        val shifted = tandaChanged || (outTanda != null && inTanda != null && outTanda != inTanda)
+    ): DjTransitionPlan = prepareTransitionPlan(
+        outgoing, incoming, outgoingDurationMs, configuredFadeMs, tandaChanged, outgoingAdhd, incomingAdhd,
+        outgoingVocalEndMs, incomingVocalStartMs, outgoingVocals, incomingVocals, autoLength, incomingDurationMs,
+        outgoingLyrics, incomingLyrics, recentStyles, stemsAvailable, longClubFromMs,
+    ).invoke()
+
+    /** Captura el estado del DJ ahora. El cálculo posterior no consulta ni al DJ ni a sus cachés. */
+    fun prepareTransitionPlan(
+        outgoing: Track,
+        incoming: Track,
+        outgoingDurationMs: Long,
+        configuredFadeMs: Long,
+        tandaChanged: Boolean = false,
+        outgoingAdhd: AdhdSegment? = null,
+        incomingAdhd: AdhdSegment? = null,
+        outgoingVocalEndMs: Long? = null,
+        incomingVocalStartMs: Long? = null,
+        outgoingVocals: List<SongSection> = emptyList(),
+        incomingVocals: List<SongSection> = emptyList(),
+        /** El DJ decide cuánto dura la mezcla (mezcla inteligente activada). */
+        autoLength: Boolean = false,
+        incomingDurationMs: Long = 0L,
+        outgoingLyrics: Lyrics.Synced? = null,
+        incomingLyrics: Lyrics.Synced? = null,
+        recentStyles: List<DjBridgeStyle> = emptyList(),
+        stemsAvailable: Boolean = false,
+        longClubFromMs: Long = Long.MAX_VALUE,
+    ): () -> DjTransitionPlan {
+        class Inputs(val shifted: Boolean, val outVibe: VibeScore, val inVibe: VibeScore, val outGenre: String?, val inGenre: String?, val mode: DjMode)
+        val inputs = guarded {
+            val outTanda = tandaOf(outgoing.id)
+            val inTanda = tandaOf(incoming.id)
+            Inputs(
+                shifted = tandaChanged || (outTanda != null && inTanda != null && outTanda != inTanda),
+                outVibe = effectiveVibe(outgoing),
+                inVibe = effectiveVibe(incoming),
+                outGenre = genreOf(outgoing),
+                inGenre = genreOf(incoming),
+                mode = mode,
+            )
+        }
         val effectiveInDur = incomingDurationMs.takeIf { it > 0L } ?: (incoming.seconds?.let { it * 1000L } ?: 0L)
         val outLyric = outgoingLyrics ?: (lyricsPeek?.invoke(outgoing.id) as? Lyrics.Synced)
         val inLyric = incomingLyrics ?: (lyricsPeek?.invoke(incoming.id) as? Lyrics.Synced)
-        return DjTransitionPlanner.plan(
-            outgoingDurationMs = outgoingDurationMs,
-            configuredFadeMs = configuredFadeMs,
-            outgoingAudio = analysisCache?.get(outgoing.id),
-            incomingAudio = analysisCache?.get(incoming.id),
-            outgoingVibe = effectiveVibe(outgoing),
-            incomingVibe = effectiveVibe(incoming),
-            outgoingGenre = genreOf(outgoing),
-            incomingGenre = genreOf(incoming),
-            tandaChanged = shifted,
-            outgoingAdhd = outgoingAdhd,
-            incomingAdhd = incomingAdhd,
-            outgoingVocalEndMs = outgoingVocalEndMs,
-            incomingVocalStartMs = incomingVocalStartMs,
-            outgoingVocals = outgoingVocals,
-            incomingVocals = incomingVocals,
-            autoLength = autoLength,
-            incomingDurationMs = effectiveInDur,
-            outgoingLyrics = outLyric,
-            incomingLyrics = inLyric,
-            djMode = mode,
-            isDjSession = true,
-            recentStyles = recentStyles,
-            stemsAvailable = stemsAvailable,
-            longClubFromMs = longClubFromMs,
-        )
+        val outAudio = analysisCache?.get(outgoing.id)
+        val inAudio = analysisCache?.get(incoming.id)
+        return {
+            DjTransitionPlanner.plan(
+                outgoingDurationMs = outgoingDurationMs,
+                configuredFadeMs = configuredFadeMs,
+                outgoingAudio = outAudio,
+                incomingAudio = inAudio,
+                outgoingVibe = inputs.outVibe,
+                incomingVibe = inputs.inVibe,
+                outgoingGenre = inputs.outGenre,
+                incomingGenre = inputs.inGenre,
+                tandaChanged = inputs.shifted,
+                outgoingAdhd = outgoingAdhd,
+                incomingAdhd = incomingAdhd,
+                outgoingVocalEndMs = outgoingVocalEndMs,
+                incomingVocalStartMs = incomingVocalStartMs,
+                outgoingVocals = outgoingVocals,
+                incomingVocals = incomingVocals,
+                autoLength = autoLength,
+                incomingDurationMs = effectiveInDur,
+                outgoingLyrics = outLyric,
+                incomingLyrics = inLyric,
+                djMode = inputs.mode,
+                isDjSession = true,
+                recentStyles = recentStyles,
+                stemsAvailable = stemsAvailable,
+                longClubFromMs = longClubFromMs,
+            )
+        }
     }
 
     /** La primera: una tuya, al momento, sin esperar a la red. null si no tienes nada guardado. */
-    fun start(): Track? {
+    fun start(): Track? = guarded {
         memory.decay()
         upcoming.clear()
         repeat(10) { i ->
@@ -747,7 +841,7 @@ class Dj(
      * Arranca el DJ usando [seed] (y su artista/ambiente) como ancla inicial de la primera tanda.
      * Con [playSeedFirst] = true, devuelve [seed] como primer tema; si es false, devuelve ya el siguiente tema afín.
      */
-    fun startFrom(seed: Track, playSeedFirst: Boolean = true): Track? {
+    fun startFrom(seed: Track, playSeedFirst: Boolean = true): Track? = guarded {
         memory.decay()
         upcoming.clear()
         val seedArtist = profile.find(seed.artistId, seed.artist) ?: Profile.Artist(seed.who).apply {
@@ -803,7 +897,7 @@ class Dj(
      * La siguiente. Si ya había temas preparados en [upcoming], toma el primero y confirma su estado sin alterar
      * cooldowns previos; si no, planifica uno nuevo.
      */
-    suspend fun next(): Track? {
+    suspend fun next(): Track? = guarded {
         if (upcoming.isNotEmpty()) {
             val staged = upcoming.removeFirst()
             restoreSnapshot(staged.snapshotAfter)
@@ -818,7 +912,7 @@ class Dj(
      * Confirma de forma síncrona (sin red) los temas ya preparados en [upcoming] hasta [trackId] incluido,
      * dejando intactos los elementos posteriores en [upcoming] (cola estable al pasar a la de arriba).
      */
-    fun consumeUpcomingThrough(trackId: String): Track? {
+    fun consumeUpcomingThrough(trackId: String): Track? = guarded {
         val idx = upcoming.indexOfFirst { it.candidate.track.id == trackId }
         if (idx < 0) return null
         var committed: Track? = null
@@ -836,7 +930,7 @@ class Dj(
     }
 
     /** Devuelve los próximos temas preparados sin comprometerlos todavía en [picks] ni en [memory]. */
-    fun nextUp(): List<DjPickInfo> = upcoming.map { it.toInfo() }
+    fun nextUp(): List<DjPickInfo> = guarded { upcoming.map { it.toInfo() } }
 
     // ---- Selector del Club: cuatro candidatas afines por hueco (ver [DjClubSelector]) ----
 
@@ -869,7 +963,7 @@ class Dj(
     @Volatile private var bridgeLocked: String? = null
 
     /** Contexto del planificador para comparar transiciones (lo pone el reproductor antes de revisar la cola). */
-    var selectionContext = DjSelectionContext()
+    @Volatile var selectionContext = DjSelectionContext()
 
     /**
      * La siguiente cuyo puente ya se prepara (null: ninguna). Ni el selector ni la revisión por tempo la cambian, y un
@@ -890,13 +984,16 @@ class Dj(
      * planificador. Si todas están medidas y ninguna se puede mezclar, se sortea una más, hasta
      * [DjClubSelector.SHORTLIST_MAX]. Fuera del Club, vacía: allí sigue la revisión por tempo de siempre.
      */
-    suspend fun selectionShortlist(protect: Set<String> = emptySet()): List<Track> {
+    suspend fun selectionShortlist(protect: Set<String> = emptySet()): List<Track> = guarded {
         if (mode != DjMode.Club || !::anchor.isInitialized || analysisCache == null) return emptyList()
         drain()
         shortlists.removeAll { s -> upcoming.none { it === s.prev } }
         val out = ArrayList<Track>()
         val first = selectorFirstFree(protect)
         for (i in first until minOf(upcoming.size, first + DjClubSelector.SHORTLIST_SLOTS)) {
+            // Saltando deprisa se cancela esta revisión: soltar el candado cuanto antes (el principal lo espera).
+            currentCoroutineContext().ensureActive()
+            if (contended()) break
             val slot = shortlistAt(i)
             rejudgePassed(i, slot)
             val missing = DjClubSelector.SHORTLIST - slot.choices.size
@@ -916,7 +1013,7 @@ class Dj(
     }
 
     /** Para las pruebas: la lista corta del hueco donde está [trackId] (ids, en orden de sorteo). */
-    internal fun shortlistFor(trackId: String): List<String> {
+    internal fun shortlistFor(trackId: String): List<String> = guarded {
         val i = upcoming.indexOfFirst { it.candidate.track.id == trackId }
         if (i < 1) return emptyList()
         return shortlists.firstOrNull { it.prev === upcoming[i - 1] }?.choices?.map { it.candidate.track.id }.orEmpty()
@@ -1022,6 +1119,8 @@ class Dj(
         try {
             var added = 0
             while (added < count && slot.draws < DjClubSelector.MAX_DRAWS) {
+                currentCoroutineContext().ensureActive()
+                if (contended()) break
                 slot.draws++
                 upcoming.clear()
                 saved.take(index).forEach { upcoming.addLast(it) }
@@ -1055,7 +1154,7 @@ class Dj(
                 slot.choices += pick
                 added++
             }
-            if (added < count && genre != null && slot.fillChecks < DjClubSelector.MAX_DRAWS) {
+            if (added < count && genre != null && slot.fillChecks < DjClubSelector.MAX_DRAWS && !contended()) {
                 added += affineFill(index, slot, staged, saved, savedSkipped, genre, current, count - added)
             }
         } finally {
@@ -1214,7 +1313,7 @@ class Dj(
     }
 
     /** Prepara hasta [count] próximos temas (NextUp) para previsualizar en cola o vetar/reemplazar antes de sonar. */
-    suspend fun prepareNextUp(count: Int = 3): List<DjPickInfo> {
+    suspend fun prepareNextUp(count: Int = 3): List<DjPickInfo> = guarded {
         val target = count.coerceIn(1, 6)
         if (!::anchor.isInitialized) return emptyList()
         if (upcoming.size >= target) return upcoming.take(target).map { it.toInfo() }
@@ -1258,7 +1357,7 @@ class Dj(
      * Veta un tema preparado en NextUp (o pre-encolado sin reproducir) y lo reemplaza al instante sin romper [picks]
      * ni los cooldowns de sesión.
      */
-    suspend fun vetoNextUp(trackId: String, refillCount: Int = 3): List<DjPickInfo> {
+    suspend fun vetoNextUp(trackId: String, refillCount: Int = 3): List<DjPickInfo> = guarded {
         drain()
         vetoed += trackId
         val stagedIdx = upcoming.indexOfFirst { it.candidate.track.id == trackId }
@@ -1309,7 +1408,7 @@ class Dj(
         /** Ids que no se pueden tocar (la que suena, la siguiente del reproductor, lo que se está preparando). */
         protect: Set<String> = emptySet(),
         note: (String) -> Unit = {},
-    ): DjTempoSwap? {
+    ): DjTempoSwap? = guarded {
         if (!::anchor.isInitialized || analysisCache == null) return null
         tempoSlots.removeAll { slot -> upcoming.none { it === slot.prev } }
         shortlists.removeAll { s -> upcoming.none { it === s.prev } }
@@ -1317,6 +1416,8 @@ class Dj(
         // de detrás.
         val firstFree = selectorFirstFree(protect)
         for (i in firstFree until upcoming.size) {
+            // Cambio de canción esperando: la revisión sigue en la próxima pasada.
+            if (contended()) return null
             val prev = upcoming[i - 1]
             val cur = upcoming[i]
             // DJ Club con lista corta ([selectionShortlist]): decide el selector, no la revisión por tempo.
@@ -1540,7 +1641,8 @@ class Dj(
         } else null
         var c = remateCandidate ?: if (block >= blockLen || skips >= 2 || moodMismatch || jumpAway) transition() else inBlock()
         if (c == null && waitForNetwork && jobs.any { it.isActive }) {
-            withTimeoutOrNull(WAIT_MS) { settle() }
+            outsideGate { withTimeoutOrNull(WAIT_MS) { awaitJobs() } }
+            drain()
             c = if (jumpAway) transition() else inBlock()
         }
         if (c != null) return c
@@ -1563,7 +1665,7 @@ class Dj(
     }
 
     /** Cuánto te quedaste con [id]: actualiza memoria y dispara enfriamiento o refuerzo en vivo. */
-    fun heard(id: String, ms: Long, dur: Long) {
+    fun heard(id: String, ms: Long, dur: Long): Unit = guarded {
         drain()
         val p = picks.lastOrNull { it.track.id == id && it.reward == null } ?: return
         val bypassAdhd = id in fullTrackIds
@@ -1594,7 +1696,7 @@ class Dj(
     }
 
     /** Reacción explícita en vivo (salto rápido, escucha completa, me gusta o guardado en lista). */
-    fun react(id: String, reaction: DjReaction) {
+    fun react(id: String, reaction: DjReaction): Unit = guarded {
         drain()
         val p = picks.lastOrNull { it.track.id == id } ?: return
         when (reaction) {
@@ -1619,10 +1721,17 @@ class Dj(
 
     /** Espera a lo que se esté pidiendo. Sin tope: solo para pruebas; [planNextCandidate] la llama con [WAIT_MS]. */
     internal suspend fun settle() {
+        outsideGate { awaitJobs() }
+    }
+
+    /** Sin [gate] tomado: lo toma solo para aplicar lo llegado, nunca mientras espera. */
+    private suspend fun awaitJobs() {
         // Aplicar lo que llegó puede pedir más (conocer a los citados): se espera hasta que no quede nada.
         while (true) {
-            drain()
-            val active = jobs.filter { it.isActive }
+            val active = guarded {
+                drain()
+                jobs.filter { it.isActive }
+            }
             if (active.isEmpty()) break
             active.joinAll()
         }
@@ -2386,7 +2495,7 @@ class Dj(
      * poco menos que una que encaja seguro. En DJ rápido se mezcla cada minuto y pico: pesa más.
      */
     /** Para las pruebas: lo que pesa el tempo de [track] detrás de la última de la cola (o la que suena). */
-    internal fun tempoFitOf(track: Track): Double = tempoFit(track)
+    internal fun tempoFitOf(track: Track): Double = guarded { tempoFit(track) }
 
     private fun tempoFit(track: Track): Double {
         val prev = effectiveLastPick() ?: return 1.0
@@ -3484,6 +3593,9 @@ class Dj(
         /** La primera es siempre tuya (sin esperar a la red). */
         private const val WARM_UP = 1
         private const val WAIT_MS = 5_000L
+
+        /** Esperas al candado a partir de aquí van al registro (ver [guarded]). */
+        private const val SLOW_GATE_MS = 50L
         private const val REGION = 12
         private const val NEAR = 0.08
         private const val FAR = 0.06

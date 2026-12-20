@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.iaguito22.oto.playlistArt
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.R
@@ -326,7 +328,7 @@ fun LikedArt(size: Dp, modifier: Modifier = Modifier) {
 @Composable
 fun Mosaic(songs: List<Heard>, size: Dp, corner: Dp = if (size < 64.dp) Radius.sm else Radius.md) {
     val c = Oto.colors
-    val arts = remember(songs) { songs.asSequence().mapNotNull { it.artwork }.distinct().take(4).toList() }
+    val arts = remember(songs) { playlistArt(songs) }
     val shape = remember(corner) { RoundedCornerShape(corner) }
     Box(Modifier.size(size).clip(shape).background(c.field), contentAlignment = Alignment.Center) {
         when {
@@ -382,13 +384,17 @@ fun <T : Any> Floating(value: T?, onDismiss: () -> Unit, cardModifier: Modifier 
     val dragState = rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) }
     // Se queda donde la soltaste mientras se va; vuelve a cero cuando ya no se ve.
     LaunchedEffect(shown) { if (shown) drag = 0f else { delay(Motion.SPATIAL_FAST.toLong()); drag = 0f } }
+    // El velo entra y sale fundiéndose; la opacidad va en el color y no en una capa, que se pintaría aparte a pantalla
+    // completa en cada fotograma del fundido.
+    val veil = animateFloatAsState(if (shown) 1f else 0f, tween(Motion.EFFECTS), label = "veil")
+    val veiled by remember { derivedStateOf { veil.value > 0f } }
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(shown, enter = fadeIn(tween(Motion.EFFECTS)), exit = fadeOut(tween(Motion.EFFECTS))) {
+        if (veiled) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = 1f - (drag / height).coerceIn(0f, 1f) * 0.7f }
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .graphicsLayer()
+                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.45f * veil.value * (1f - (drag / height).coerceIn(0f, 1f) * 0.7f))) }
                     .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss),
             )
         }

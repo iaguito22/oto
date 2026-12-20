@@ -42,7 +42,6 @@ import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
 import io.github.iaguito22.oto.ui.theme.Radius
 import io.github.iaguito22.oto.ui.theme.Space
-import kotlinx.coroutines.delay
 
 /** El DJ en Tu música, junto a Me gusta: un disco que gira mientras pincha. */
 @Composable
@@ -83,9 +82,9 @@ fun DjArt(size: Dp, spinning: Boolean) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var last = withFrameNanos { it }
             while (true) {
-                // Giro lento del vinilo: ~30 fps se ve igual de suave y evita pintar a 90-120 Hz en reposo.
-                delay(33L)
-                withFrameNanos { now ->
+                // Giro lento del vinilo: ~30 fps se ve igual de suave y evita pintar a 90-120 Hz en reposo. En los
+                // mismos tics que las barras de la que suena, para que no pidan cada uno su fotograma.
+                withSlowFrameNanos { now ->
                     angle.floatValue = (angle.floatValue + (now - last) / 1e9f * 360f / SECONDS_PER_TURN) % 360f
                     last = now
                 }

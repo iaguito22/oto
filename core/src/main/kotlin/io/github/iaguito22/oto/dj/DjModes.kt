@@ -955,7 +955,21 @@ internal object VibeAnalyzer {
         "chill" to "chill", "gym" to "workout", "workout" to "workout", "fiesta" to "party",
     )
 
+    /**
+     * El DJ lo pide para cada candidata cada vez que reacciona (un salto recorre todo el pool) y [Matcher.norm]
+     * es caro: sin recordarlo, saltar una canción tenía el hilo principal del móvil ~90 ms aquí (medido el 20/12).
+     */
+    private val memo = object : LinkedHashMap<String, VibeScore>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VibeScore>) = size > 4096
+    }
+
     fun fromText(text: String, durationSeconds: Int? = null): VibeScore {
+        val key = "$durationSeconds\u0000$text"
+        synchronized(memo) { memo[key] }?.let { return it }
+        return compute(text, durationSeconds).also { synchronized(memo) { memo[key] = it } }
+    }
+
+    private fun compute(text: String, durationSeconds: Int?): VibeScore {
         if (text.isBlank() && durationSeconds == null) return VibeScore()
         val tokens = Matcher.norm(text).split(' ').filter { it.isNotEmpty() }
         var energy = 0.5

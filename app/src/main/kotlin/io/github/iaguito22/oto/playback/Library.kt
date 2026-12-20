@@ -7,6 +7,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaConstants
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
+import io.github.iaguito22.oto.playlistArt
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LIKED_ID
 import io.github.iaguito22.oto.LocalPlaylist
@@ -99,7 +100,7 @@ class Library(
         else -> prefs.playlists.first().firstOrNull { it.id == id }?.let { it.id to it.songs }
     }
 
-    private fun list(l: LocalPlaylist) = browsable(LIST + l.id, l.name, count(l.songs.size), l.songs.firstOrNull { it.artwork != null }?.artwork)
+    private fun list(l: LocalPlaylist) = browsable(LIST + l.id, l.name, count(l.songs.size), playlistArt(l.songs))
 
     private fun song(h: Heard, listId: String): MediaItem {
         val base = h.toSong().toMediaItem()
@@ -136,7 +137,7 @@ class Library(
             .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build())
         .build()
 
-    private fun browsable(id: String, title: String, subtitle: String? = null, art: String? = null, grid: Boolean = false) = MediaItem.Builder()
+    private fun browsable(id: String, title: String, subtitle: String? = null, art: List<String> = emptyList(), grid: Boolean = false) = MediaItem.Builder()
         .setMediaId(id)
         .setMediaMetadata(
             MediaMetadata.Builder()
@@ -151,7 +152,7 @@ class Library(
                     id == RECENT -> CarArtworkProvider.tileUri(context, CarTile.Recent)
                     id == LIST + LIKED_ID -> CarArtworkProvider.tileUri(context, CarTile.Likes)
                     id.startsWith(FOLDER) -> CarArtworkProvider.tileUri(context, CarTile.Folder)
-                    !art.isNullOrBlank() -> CarArtworkProvider.uri(context, art)
+                    art.isNotEmpty() -> CarArtworkProvider.playlistUri(context, art)
                     else -> CarArtworkProvider.tileUri(context, CarTile.Playlist)
                 })
                 .setIsBrowsable(true)

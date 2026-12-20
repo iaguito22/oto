@@ -42,6 +42,8 @@ class MdxNetStemSeparator(
     private val threadSetup: (() -> Unit)? = null,
     private val diskCache: StemDiskCache? = null,
     private val usePipelinedStft: () -> Boolean = { false },
+    private val timingFile: File? = null,
+    private val timingTag: () -> String = { "default" },
 ) : StemSeparator {
     private val mutex = Mutex()
     private val cache = object : LinkedHashMap<String, SeparatedStems>(4, 0.75f, true) {
@@ -73,10 +75,20 @@ class MdxNetStemSeparator(
     private var idleJob: Job? = null
 
     init {
+        if (timingFile != null) {
+            idleScope.launch { loadPersistedTiming() }
+        }
         modelManager.setOnDeleteListener {
             unload(deletingModel = true)
             diskCache?.clear()
+            runCatching { timingFile?.delete() }
+            measuredMsPerChunk = null
         }
+    }
+
+    /** Descarta la velocidad medida en memoria (p. ej. si el motor real cayó de GPU/QNN a CPU). */
+    fun resetMeasuredTiming() {
+        measuredMsPerChunk = null
     }
 
     override val isAvailable: Boolean get() = !closed && modelManager.isInstalled
@@ -86,6 +98,53 @@ class MdxNetStemSeparator(
     override val modelState: StateFlow<StemModelState> get() = modelManager.state
 
     private fun modelVersion(modelFile: File): String = "${modelFile.name}:${modelFile.length()}"
+
+    private fun loadPersistedTiming() {
+        if (measuredMsPerChunk != null) return
+        val file = timingFile ?: return
+        val modelFile = modelManager.modelPathIfReady() ?: return
+        val expectedPrefix = "${modelVersion(modelFile)}|${timingTag()}|"
+        val loaded = runCatching {
+            if (!file.isFile) return@runCatching null
+            val line = file.readText().trim()
+            if (!line.startsWith(expectedPrefix)) return@runCatching null
+            line.removePrefix(expectedPrefix).toLongOrNull()?.takeIf { it in MIN_PERSISTED_MS_PER_CHUNK..MAX_PERSISTED_MS_PER_CHUNK }
+        }.getOrNull()
+        if (loaded != null && measuredMsPerChunk == null) measuredMsPerChunk = loaded
+    }
+
+    private fun persistTiming(modelFile: File, ms: Long) {
+        val file = timingFile ?: return
+        val content = "${modelVersion(modelFile)}|${timingTag()}|$ms"
+        idleScope.launch {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(content)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(content)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    override suspend fun warmUp() {
+        if (closed || runner != null || mutex.isLocked) return
+        val modelFile = modelManager.modelPathIfReady() ?: return
+        runCatching {
+            withContext(inferenceDispatcher) {
+                if (!mutex.tryLock()) return@withContext
+                try {
+                    if (closed || runner != null) return@withContext
+                    ensureRunner(modelFile)
+                    touchIdleClose()
+                } finally {
+                    mutex.unlock()
+                }
+            }
+        }
+    }
 
     override fun hasCached(cacheKey: String, sampleRate: Int): Boolean {
         if (closed || cacheKey.isBlank() || sampleRate <= 0) return false
@@ -180,7 +239,7 @@ class MdxNetStemSeparator(
                                 reusableScratch = null
                                 touchIdleClose()
                             } ?: return@withLock null
-                            recordTiming(stereoPcm.size / 2, sampleRate, (System.nanoTime() - startedNs) / 1_000_000L)
+                            recordTiming(modelFile, stereoPcm.size / 2, sampleRate, (System.nanoTime() - startedNs) / 1_000_000L)
                             if (!cacheKey.isNullOrBlank()) {
                                 synchronized(cache) { cache[cacheKey] = result }
                                 diskCache?.put(cacheKey, modelVer, result)
@@ -265,12 +324,16 @@ class MdxNetStemSeparator(
     }
 
     /** Media móvil del coste por trozo; ventanas de menos de un trozo no cuentan (el relleno las encarece). */
-    private fun recordTiming(frames: Int, sampleRate: Int, elapsedMs: Long) {
+    private fun recordTiming(modelFile: File, frames: Int, sampleRate: Int, elapsedMs: Long) {
         val windowMs = frames * 1_000L / sampleRate.coerceAtLeast(1)
         if (windowMs < 4_000L) return
         val perChunk = elapsedMs / StemTiming.chunksFor(windowMs).coerceAtLeast(1)
         val prev = measuredMsPerChunk
-        measuredMsPerChunk = if (prev == null) perChunk else (prev * 0.6 + perChunk * 0.4).toLong()
+        val updated = if (prev == null) perChunk else (prev * 0.6 + perChunk * 0.4).toLong()
+        measuredMsPerChunk = updated
+        if (updated in MIN_PERSISTED_MS_PER_CHUNK..MAX_PERSISTED_MS_PER_CHUNK) {
+            persistTiming(modelFile, updated)
+        }
     }
 
     private fun ensureRunner(modelFile: File): OnnxTensorRunner {
@@ -313,6 +376,8 @@ class MdxNetStemSeparator(
         private const val CHUNK_EDGE_TRIM = 8 * DEFAULT_HOP
         private const val DEFAULT_MAX_CACHE_ENTRIES = 1
         private const val DEFAULT_IDLE_CLOSE_MS = 35_000L
+        private const val MIN_PERSISTED_MS_PER_CHUNK = 100L
+        private const val MAX_PERSISTED_MS_PER_CHUNK = 60_000L
 
         private val windowCache = ConcurrentHashMap<Int, DoubleArray>()
 

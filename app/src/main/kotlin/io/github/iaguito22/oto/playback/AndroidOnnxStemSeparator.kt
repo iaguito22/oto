@@ -41,15 +41,48 @@ class AndroidOnnxStemSeparator(
     val modelManager: StemModelManager,
     private val nativeLibDir: String? = null,
     diskCache: StemDiskCache? = null,
+    timingFile: File? = null,
 ) : StemSeparator {
-    private val delegate = MdxNetStemSeparator(
-        modelManager = modelManager,
-        runnerFactory = { file -> AndroidOnnxRunner(file, nativeLibDir) },
-        idleCloseMs = ANDROID_IDLE_CLOSE_MS,
-        maxCacheEntries = 1,
-        threadSetup = { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4) },
-        diskCache = diskCache,
-    )
+    @Volatile private var activeBackendName: String? = null
+
+    private fun expectedBackendName(): String {
+        val modelFile = modelManager.modelPathIfReady() ?: return "UNKNOWN"
+        fun unsupported(tag: String): Boolean {
+            val f = File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.$tag.unsupported")
+            val stamp = "${Build.FINGERPRINT.orEmpty()}|${modelFile.length()}|${modelFile.lastModified()}"
+            return runCatching { f.isFile && f.readText().trim() == stamp }.getOrDefault(false)
+        }
+        return when {
+            !qnnFailed && !unsupported("qnn_htp") -> Backend.QNN_HTP.name
+            !qnnGpuFailed && !unsupported("qnn_gpu") -> Backend.QNN_GPU.name
+            !xnnpackFailed -> Backend.XNNPACK.name
+            !nnapiFailed -> Backend.NNAPI_FP16.name
+            else -> Backend.CPU.name
+        }
+    }
+
+    private lateinit var delegate: MdxNetStemSeparator
+
+    init {
+        delegate = MdxNetStemSeparator(
+            modelManager = modelManager,
+            runnerFactory = { file ->
+                AndroidOnnxRunner(file, nativeLibDir) { chosen ->
+                    val prev = activeBackendName ?: expectedBackendName()
+                    activeBackendName = chosen.name
+                    if (chosen.name != prev) {
+                        delegate.resetMeasuredTiming()
+                    }
+                }
+            },
+            idleCloseMs = ANDROID_IDLE_CLOSE_MS,
+            maxCacheEntries = 1,
+            threadSetup = { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4) },
+            diskCache = diskCache,
+            timingFile = timingFile,
+            timingTag = { "${Build.FINGERPRINT.orEmpty()}|${activeBackendName ?: expectedBackendName()}" },
+        )
+    }
 
     override val isAvailable: Boolean get() = delegate.isAvailable
     override val modelState: StateFlow<StemModelState> get() = delegate.modelState
@@ -63,6 +96,8 @@ class AndroidOnnxStemSeparator(
         cacheKey: String?,
         timeoutMs: Long,
     ): SeparatedStems? = delegate.separate(stereoPcm, sampleRate, cacheKey, timeoutMs)
+
+    override suspend fun warmUp() = delegate.warmUp()
 
     override fun unload() = delegate.unload()
 
@@ -79,6 +114,7 @@ class AndroidOnnxStemSeparator(
     private class AndroidOnnxRunner(
         private val modelFile: File,
         private val nativeLibDir: String?,
+        private val onBackendChanged: (Backend) -> Unit,
     ) : OnnxTensorRunner {
         private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
         // Máximo 3 hilos: aprovecha los núcleos grandes en ARM big.LITTLE sin disparar el núcleo Prime de alto consumo.
@@ -95,6 +131,7 @@ class AndroidOnnxStemSeparator(
             val (created, chosen) = createBestSession(allowQnn = !qnnFailed)
             session = created
             backend = chosen
+            onBackendChanged(chosen)
             val entry = session.inputInfo.entries.first()
             inputName = entry.key
             val info = entry.value.info as? TensorInfo
@@ -348,6 +385,7 @@ class AndroidOnnxStemSeparator(
             val (nextSession, nextBackend) = createBestSession(allowQnn = false)
             session = nextSession
             backend = nextBackend
+            onBackendChanged(nextBackend)
         }
 
         private fun outputLooksValid(input: FloatArray, output: FloatArray): Boolean {

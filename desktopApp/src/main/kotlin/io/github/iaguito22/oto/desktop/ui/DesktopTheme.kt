@@ -103,14 +103,14 @@ object ArtworkLoader {
     internal fun cached(url:String?,size:Int):ImageBitmap? {
         if(url.isNullOrBlank())return null
         val target=artworkSize(size)
-        return cache.get("$target:${artworkUrl(url,target)}")?.first
+        return cache.get("$target:${artworkCandidates(url,target).first()}")?.first
     }
 
     suspend fun load(url: String?, size: Int = 544): Pair<ImageBitmap?, ArtworkPalette> {
         if (url.isNullOrBlank()) return null to ArtworkPalette()
         val targetSize = artworkSize(size)
-        val hiUrl = artworkUrl(url, targetSize)
-        val key = "$targetSize:$hiUrl"
+        val candidates = artworkCandidates(url, targetSize)
+        val key = "$targetSize:${candidates.first()}"
         cache.get(key)?.let { return it }
         val own = CompletableDeferred<Pair<ImageBitmap?, ArtworkPalette>>()
         val existing = inFlight.putIfAbsent(key, own)
@@ -118,18 +118,15 @@ object ArtworkLoader {
         val result = try {
             cache.get(key) ?: withContext(Dispatchers.IO) {
                 try {
-                    val req = Request.Builder().url(hiUrl).get().build()
-                    val bytes = httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@withContext null to ArtworkPalette()
-                        resp.body?.bytes() ?: return@withContext null to ArtworkPalette()
-                    }
+                    val bytes = candidates.firstNotNullOfOrNull { candidate ->
+                        val req = Request.Builder().url(candidate).get().build()
+                        httpClient.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.bytes() else null }
+                    } ?: return@withContext null to ArtworkPalette()
                     Image.makeFromEncoded(bytes).use { skiaImg ->
                         val pal = if (targetSize == 544) extractPaletteFromSkia(skiaImg) else ArtworkPalette()
-                        val maxDim = maxOf(skiaImg.width, skiaImg.height)
-                        val bmp = if (maxDim > targetSize * 5 / 4) {
-                            val scale = targetSize.toFloat() / maxDim
-                            val dstW = (skiaImg.width * scale).toInt().coerceAtLeast(1)
-                            val dstH = (skiaImg.height * scale).toInt().coerceAtLeast(1)
+                        val scaled = artworkScaledSize(skiaImg.width, skiaImg.height, targetSize)
+                        val bmp = if (scaled != null) {
+                            val (dstW, dstH) = scaled
                             org.jetbrains.skia.Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
                                 surface.canvas.drawImageRect(
                                     skiaImg,

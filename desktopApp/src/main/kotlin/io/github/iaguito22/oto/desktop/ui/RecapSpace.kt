@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.recap.RecapCover
+import io.github.iaguito22.oto.recap.RecapStories
+import io.github.iaguito22.oto.recap.recapHours
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -8,7 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,25 +31,9 @@ import java.util.Locale
 
 private val es = Locale.forLanguageTag("es")
 
-internal fun recapHours(minutes: Long) = when {
-    minutes < 60 -> "$minutes min"
-    minutes % 60 == 0L -> "${minutes / 60} h"
-    else -> "${minutes / 60} h ${minutes % 60} min"
-}
-
-/** La tarjeta de Explorar que abre el resumen. */
-@androidx.compose.runtime.Composable
-internal fun RecapCard(recap: Recap, palette: ArtworkPalette, onOpen: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.primary.copy(alpha = .14f)).clickable(onClick = onOpen).padding(20.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("TU RESUMEN", style = OtoType.label, color = palette.primary)
-            Text("${recapHours(recap.minutes)} escuchadas", style = OtoType.section)
-            recap.topArtists.firstOrNull()?.let { Text("Lo que más: ${it.name}", style = OtoType.rowSub, color = Color.White.copy(alpha = .55f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        }
-        Icon(MobileIcons.arrowBack, null, Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = Color.White.copy(alpha = .5f))
-    }
-}
+@Composable
+internal fun RecapCard(recap: Recap, palette: ArtworkPalette, onOpen: () -> Unit) =
+    RecapCover(recap, palette.primary, onOpen)
 
 /**
  * «Tu resumen»: lo escuchado en este ordenador (ver [Recap]). [artwork] busca la carátula de una canción entre lo
@@ -71,22 +57,14 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
             item(key = "empty") { Text("Escucha unas cuantas canciones y aquí verás lo que más suena.", style = OtoType.body, color = Color.White.copy(alpha = .6f)) }
             return@LazyColumn
         }
-        item(key = "numbers") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                @androidx.compose.runtime.Composable fun Stat(value: String, label: String, modifier: Modifier) =
-                    Column(modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .05f)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(value, style = OtoType.section, maxLines = 1)
-                        Text(label, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f), maxLines = 1)
-                    }
-                Stat(recapHours(recap.minutes), "escuchadas", Modifier.weight(1f))
-                Stat("${recap.songs}", "canciones", Modifier.weight(1f))
-                Stat("${recap.artists}", "artistas", Modifier.weight(1f))
-                recap.hour?.let { Stat("%02d:00".format(it), "tu hora", Modifier.weight(1f)) }
+        item(key = "stories") {
+            RecapStories(recap, palette.primary, onPlay, onArtist) { id, size ->
+                artwork(id)?.let { LibraryArt(it, Modifier.size(size).clip(CircleShape), rounded = false) }
             }
         }
         item(key = "songs") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Tus canciones", style = OtoType.section, modifier = Modifier.padding(bottom = 8.dp))
+                Text("Lo más escuchado", style = OtoType.section, modifier = Modifier.padding(bottom = 8.dp))
                 recap.topSongs.forEachIndexed { i, s ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPlay(s) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("${i + 1}", style = OtoType.section, color = if (i == 0) palette.primary else Color.White.copy(alpha = .4f), modifier = Modifier.width(22.dp))
@@ -136,10 +114,6 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
                     }
                 }
             }
-        }
-        if (recap.djFinds > 0) item(key = "dj") {
-            Text(if (recap.djFinds == 1) "El DJ te descubrió 1 canción que escuchaste entera." else "El DJ te descubrió ${recap.djFinds} canciones que escuchaste enteras.",
-                style = OtoType.body, color = Color.White.copy(alpha = .7f))
         }
     }
 }

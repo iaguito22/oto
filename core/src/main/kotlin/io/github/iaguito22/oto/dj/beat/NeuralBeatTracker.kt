@@ -122,8 +122,8 @@ object NeuralBeatTracker {
                     return null
                 }
             }
-            failed.get()?.let { throw it }
             if (cancelled()) return null
+            failed.get()?.let { throw it }
             // Mezcla en el mismo orden exacto (`starts.asReversed()`) para garantizar resultado bit a bit idéntico.
             for (idx in total - 1 downTo 0) {
                 val start = starts[idx]

@@ -56,4 +56,43 @@ class WholeNextParkingTest {
         assertEquals("B", hold.hold("C"))
         assertEquals("C", hold.check { false })
     }
+
+    @Test
+    fun bridgePreparationGateStaysBusyUntilStepEvaluatesNewData() {
+        val gate = BridgePreparationGate()
+        assertFalse(gate.isBusy(renderActive = false))
+
+        gate.onDataReady()
+        assertTrue("entre notifyTrackDataReady y step() no deben arrancar análisis de fondo", gate.isBusy(renderActive = false))
+
+        val seen = gate.beginStep()
+        assertTrue("durante el step sigue ocupada", gate.isBusy(renderActive = false))
+        gate.endStep(seen)
+        assertFalse("si el step no lanzó render, queda libre", gate.isBusy(renderActive = false))
+    }
+
+    @Test
+    fun bridgePreparationGateStaysBusyIfNewDataArrivesMidStep() {
+        val gate = BridgePreparationGate()
+        gate.onDataReady()
+        val firstSeen = gate.beginStep()
+        // Llegan datos nuevos mientras el step actual aún no terminó.
+        gate.onDataReady()
+        gate.endStep(firstSeen)
+        assertTrue("aún falta un step que vea el segundo aviso", gate.isBusy(renderActive = false))
+
+        val secondSeen = gate.beginStep()
+        gate.endStep(secondSeen)
+        assertFalse(gate.isBusy(renderActive = false))
+        assertTrue("con render activo sigue ocupada", gate.isBusy(renderActive = true))
+    }
+
+    @Test
+    fun bridgePreparationGateResetClearsPendingCheck() {
+        val gate = BridgePreparationGate()
+        gate.onDataReady()
+        assertTrue(gate.isBusy(renderActive = false))
+        gate.reset()
+        assertFalse(gate.isBusy(renderActive = false))
+    }
 }

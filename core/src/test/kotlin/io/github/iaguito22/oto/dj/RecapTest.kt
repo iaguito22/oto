@@ -29,9 +29,15 @@ class RecapTest {
         assertEquals("NewJeans", r.topArtists.first().name)
         assertEquals(listOf(YearMonth.of(2026, 10), YearMonth.of(2026, 11)), r.months.map { it.month })
         assertEquals(22, r.hour)
+        assertEquals(Recap.Day(YearMonth.of(2026, 11).atDay(4), 4, 1), r.peakDay)
         assertEquals(1, r.djFinds)
         // NewJeans y Alan Walker; el de la saltada no cuenta.
         assertEquals(2, r.artists)
+    }
+
+    @Test fun noRecordForASingleDay() {
+        val plays = listOf(play("a", "Muse", at(11, 1, 21), 100_000), play("b", "Muse", at(11, 2, 1), 120_000))
+        assertNull(Recap.of(plays, ZoneOffset.ofHours(-3)).peakDay)
     }
 
     @Test fun emptyWithoutPlays() {

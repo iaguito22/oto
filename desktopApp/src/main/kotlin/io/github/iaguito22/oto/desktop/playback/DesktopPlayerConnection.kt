@@ -292,6 +292,7 @@ class DesktopPlayerConnection(
             cacheDir = File(OtoDirs.cacheDir, "stems-cache"),
             maxBytes = io.github.iaguito22.oto.dj.stems.StemDiskCache.DEFAULT_DESKTOP_MAX_BYTES,
         ),
+        timingFile = File(OtoDirs.cacheDir, "stems-cache/timing.txt"),
     )
     val stemModelState: StateFlow<StemModelState> get() = stemSeparator.modelState
 
@@ -2451,6 +2452,7 @@ class DesktopPlayerConnection(
     private val inFlightAnalyses = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<io.github.iaguito22.oto.dj.AudioMetrics?>>()
 
     /** Analiza [file] entero (tempo, tono, volumen, secciones) y lo guarda en la caché del DJ (single-flight por trackId). */
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
     private suspend fun analyzeFile(file: File, trackId: String): io.github.iaguito22.oto.dj.AudioMetrics? =
         withContext(Dispatchers.IO) {
             analysisCache.get(trackId)?.takeIf {
@@ -2464,7 +2466,18 @@ class DesktopPlayerConnection(
                 val session = AudioAnalyzer.Session(trackId, 48_000, 2)
                 DesktopBeat.analyze(file = file, cancelled = { !isActive }, onChunk = { samples, count -> session.feedSamples(samples, count) })
                 if (!isActive) return@withContext null
-                result = session.finish(cancelled = { !isActive }).also { analysisCache.put(it, persist = true) }
+                val job = coroutineContext[Job]
+                val cancelHandle = io.github.iaguito22.oto.dj.beat.BeatCancelHandle()
+                val cancelHook = job?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
+                    if (cause != null) cancelHandle.cancel()
+                }
+                val finished = try {
+                    session.finish(cancelled = { !isActive || cancelHandle.isCancelled || job?.isCancelled == true }, cancelHandle = cancelHandle)
+                } finally {
+                    cancelHook?.dispose()
+                }
+                if (!isActive) return@withContext null
+                result = finished.also { analysisCache.put(it, persist = true) }
                 result
             } finally {
                 inFlightAnalyses.remove(trackId, own)

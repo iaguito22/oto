@@ -8,7 +8,7 @@
 - Ronda 8 del DJ «modo app real» integrada en `main` el 20/12 desde su worktree (`t3/dj-real-app-quality-rounds`), con los tests en verde. En el separador se quedó la canalización de STFT de `main`; el desglose de tiempos de la ronda (`lastTimingBreakdown`) no se rellena (devuelve `null`).
 - Probar la actualización desde la 2.3.1 publicada: en Windows, el actualizador con `/passive` y que la novedad de stems salga una sola vez; en Android, la APK pública (`io.github.iaguito22.oto`, firma 4043c8…) encima de la 2.3.1 pública en un móvil de pruebas. La APK pública no se ha compilado ni probado en las rondas de diciembre (solo la `phone`).
 - Linux: DEB y Arch sin compilar ni probar desde la 2.3.1. Desde el 20/12, desinstalar borra la IA de cada usuario (`desktopApp/packaging/linux/remove-ai.sh`: `postrm` del DEB y `post_remove` de Arch; al actualizar, no). Probado en Git Bash con usuarios simulados; la prueba real va en el workflow «Comprobar paquetes Linux» (lanzarlo contra la release en borrador). Solo cubre las rutas por defecto (`~/.local/share/oto`, `~/.cache/oto`), no un `XDG_DATA_HOME` propio.
-- En el Nothing (instalado el 18/12): pausa y play con los cascos Bluetooth, cortes al salir de «Mezclando», que los stems lleguen con la app en segundo plano y los ms por trozo (`MixLog` «stems listos en … ms/trozo»; hoy se suponen 9 s en `StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK`).
+- En el Nothing (instalado el 20/12): pausa y play con los cascos Bluetooth, que los stems lleguen con la app en segundo plano y los ms por trozo (`MixLog` «stems listos en … ms/trozo»; hoy se suponen 9 s en `StemTiming.ANDROID_FALLBACK_MS_PER_CHUNK`). Los cortes al salir de «Mezclando» quedaron corregidos y confirmados por Iago el 20/12.
 - Android 12: la variante (`android12`) se queda en la 2.3.1; no se actualiza más (Iago, 20/12).
 
 ## Tras la 2.3.0
@@ -34,13 +34,15 @@ Historial completo de rondas, votos y notas en `docs/historico/dj-rondas-2026-12
 - **Ronda app 1 (16/12), lo que queda del selector.** «good guy» → FUNERAL (voto 2, «chocan las melodías») está a 6 pasos de la rueda, pero el tono de «good guy» salió con confianza 0,29 (< 0,35) y no cuenta como choque; las otras 7 candidatas eran peores. Dead Man Walking → All My Love («pareja No») está a 3 pasos, que nunca cuenta como choque. Contrastado con 476 votos: a 3 pasos, 3,42 de media (71) frente a 3,47 con el mismo tono; con choque y confianza 0,22–0,35, unos 3,7 (9). No hay señal para tocar umbrales; se mira otra vez con más votos. La primera de la sesión a ciegas ya está arreglada en el móvil (ver [dj-audio](dj-audio.md)); en el PC, sin medir.
 - **Ronda app 5 (17/12), «pareja No» dentro de un mismo «Pop».** What Do You Mean? → The Call (League of Legends) → We Found Love: las tres salen «Pop» en los géneros de YouTube Music (las de League of Legends van de Pop a Metal según la canción, y el artista no tiene género). La huella acústica (`VibeCompatibility`) no separa las «pareja No» de las rondas app 3–5 (0,59–0,92) de las demás. Sin señal medible no se toca el selector. Falta un dato de «mundo» o escena (bandas sonoras de juegos frente a pop de radio).
 
-## Móvil: fluidez (09/12)
+## Móvil: fluidez (09/12 y 20/12)
 
-Medición y causa en `rendimiento.md`, «Móvil: app interpretada tras instalar».
+Medición y causa en `rendimiento.md`, «Móvil: app interpretada tras instalar» y «Móvil: fluidez de la interfaz».
+
+- **Cambio de canción (20/12).** Planificador fuera del hilo principal. Quedan la espera al renderizar (25 ms en `postAndWait`), la recomposición de la interfaz y oír las transiciones, sobre todo al saltar cerca del final con análisis o letras recién llegados.
+- **Primera apertura de vistas (20/12).** La precarga de Explorar desplaza la composición al reposo. Quedan el coste de GPU de las imágenes y la apertura de Todas tus listas, Todo y DJ. Ver medidas en `rendimiento.md`.
 
 - Instalar la `phone` deja la app sin compilar: añadir el `cmd package compile -m speed -f` al flujo de instalación (hecho en la skill y en `android-movil.md`, a mano) o, mejor, un Baseline Profile propio (módulo de macrobenchmark o `baseline-prof.txt`) para que también lo noten los usuarios de la pública; hoy solo se beneficia el código de Compose y de las librerías.
 - DJ Club (y los otros modos): `Dj.start()`, `prepareNextUp` y `retuneUpcomingTempo` se ejecutan en el hilo principal del servicio (~0,6 s de UI parada al empezar, ya compilada). Moverlos a un dispatcher propio exige serializar el acceso a `Dj` (lo tocan `setMode`, `vetoNextUp`, `consumeUpcomingThrough` desde `Main`); es terreno del hilo de transiciones/DJ.
-- Menú «Tu música» con DJ Club sonando: ~85 fotogramas/s en reposo por el vinilo y las barras. Valorar bajar la cadencia o pararlos mientras se hace scroll (decisión visual de Iago).
 
 ## Por comprobar
 

@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.playback.videoArtwork
+
 /** LRU limitada por memoria estimada y por entradas; las vistas mantienen sus propias referencias. */
 internal class ArtworkCache<V>(private var maxBytes:Long,private var maxEntries:Int=96,private val sizeOf:(V)->Long) {
     private val entries=LinkedHashMap<String,V>(16,.75f,true)
@@ -33,3 +35,14 @@ private val SIZE_PARAM = Regex("=w\\d+-h\\d+")
 
 internal fun artworkUrl(url:String,size:Int):String =
     url.replace(SIZE_PARAM,"=w$size-h$size")
+
+/** URLs a probar en orden: en las de vídeo, la nítida y, si no existe, la original. */
+internal fun artworkCandidates(url:String,size:Int):List<String> =
+    videoArtwork(url,big=size>=544)?.let { listOf(it,url) } ?: listOf(artworkUrl(url,size))
+
+/** Lado corto al tamaño pedido: una carátula 16:9 conserva la misma altura que una cuadrada. */
+internal fun artworkScaledSize(width:Int,height:Int,target:Int):Pair<Int,Int>? {
+    val scale=target.toFloat()/minOf(width,height)
+    if(scale>=.8f) return null
+    return (width*scale).toInt().coerceAtLeast(1) to (height*scale).toInt().coerceAtLeast(1)
+}

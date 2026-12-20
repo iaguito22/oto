@@ -43,6 +43,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import kotlin.math.PI
@@ -136,7 +137,7 @@ class Crossfade(
     private val outgoingProcessor: BassSwapAudioProcessor? = null,
     private val outgoingEchoProcessor: EchoOutFilterSweepAudioProcessor? = null,
     /** Planificado DJ (beat-snap, tempo-nudge, echo-out + filtro, igualación RMS). */
-    private val djMixPlan: (outgoing: MediaItem, incoming: MediaItem, outgoingDurMs: Long, requestedFadeMs: Long) -> DjTransitionPlan? = { _, _, _, _ -> null },
+    private val djMixPlan: suspend (outgoing: MediaItem, incoming: MediaItem, outgoingDurMs: Long, requestedFadeMs: Long) -> DjTransitionPlan? = { _, _, _, _ -> null },
     private val onMixingChanged: (Boolean) -> Unit = {},
     private val sliceDecoder: AndroidAudioSliceDecoder? = null,
     private val cacheKeyFor: (MediaItem) -> String = { it.mediaId },
@@ -174,8 +175,9 @@ class Crossfade(
     fun bridgeSettledFor(currentId: String): Boolean =
         bridgeRenderJob?.isActive != true && preparedBridge?.outgoingId == currentId
 
-    /** Verdadero mientras hay un render de puente en curso (thread-safe para diferir análisis de fondo). */
-    val isPreparingBridge: Boolean get() = bridgeRenderJob?.isActive == true
+    /** Verdadero mientras hay un render de puente en curso o un aviso recién llegado pendiente de evaluar. */
+    val isPreparingBridge: Boolean get() = prepGate.isBusy(bridgeRenderJob?.isActive == true)
+    private val prepGate = BridgePreparationGate()
     private val sliceHold = IncomingSliceHold()
 
     /** ¿Sigue algún puente (renderizándose, listo o cargado) leyendo el tramo de [id]? */
@@ -201,6 +203,13 @@ class Crossfade(
 
     private fun wake() {
         wakeup.trySend(Unit)
+    }
+
+    /** Despierta el bucle de mezcla al terminar una descarga o análisis de A/B, evitando esperar el retry de 4 s. */
+    fun notifyTrackDataReady() {
+        bridgeRetryAtNs = 0L
+        prepGate.onDataReady()
+        wake()
     }
 
     fun setTransportGain(gain: Float) {
@@ -468,12 +477,17 @@ class Crossfade(
         job?.cancel()
         job = scope.launch {
             while (isActive) {
-                val wait = step()
+                val seen = prepGate.beginStep()
+                val wait = try {
+                    step()
+                } finally {
+                    prepGate.endStep(seen)
+                }
                 checkSliceHold()
                 if (wait == SLEEP_UNTIL_EVENT_MS) {
                     wakeup.receive()
                 } else {
-                    delay(wait)
+                    withTimeoutOrNull(wait) { wakeup.receive() }
                 }
             }
         }
@@ -482,6 +496,7 @@ class Crossfade(
     fun release() {
         job?.cancel()
         job = null
+        prepGate.reset()
         tailIdleReleaseJob?.cancel()
         tailIdleReleaseJob = null
         AudioLevels.tapEnabled = false
@@ -559,6 +574,8 @@ class Crossfade(
             if (djActive() && it <= 0L) 3_000L else it
         }
         val mixPlan = if (baseFade > 0L) djMixPlan(item, nextItem, dur, baseFade) else null
+        // Aún se calcula. En el siguiente tick se releen posición, pareja y plazo de stems.
+        if (baseFade > 0L && smartMix() && mixPlan == null) return 16L
         val fade = mixPlan?.fadeDurationMs ?: baseFade
         val outroTail = mixPlan?.bridgeSpec?.style == DjBridgeStyle.OutroTail
         val transitionAt = adhdPlan?.transitionAtMs ?: dur
@@ -655,16 +672,12 @@ class Crossfade(
                 // A safe render can fall back to 1× or omit phase correction. Only a new plan makes it stale.
                 materiallyDifferent(preparedForPair.plannedSpec, bridgeSpec)
             // Esperamos a tener el análisis entero de ambas antes de renderizar pronto; si no llega, a 14 s del pre-roll
-            // renderizamos con lo que haya para no quedarnos sin puente.
+            // (o cuando haga falta margen para stems) renderizamos con lo que haya para no quedarnos sin puente.
             val analysed = mixPlan.incomingAudio?.isCurrentWhole == true && mixPlan.outgoingAudio?.isCurrentWhole == true
             // Con stems, lo que tarda separarlos se suma a las ventanas de antelación (el móvil tarda varios segundos por trozo).
             val stemLeadMs = stemLeadMs(bridgeSpec, item.mediaId, nextItem.mediaId)
-            val earlyLockedStems = isSlot01Locked(nextItem.mediaId) &&
-                DjBridgeRenderer.wantsStems(bridgeSpec) &&
-                stemSeparator != null && stemSeparator.isAvailable && stemsAllowed() &&
-                mixPlan.incomingAudio != null && mixPlan.outgoingAudio != null
             val inWindow = leftToPreRoll >= BRIDGE_MIN_PREPARE_LEFT_MS && (
-                analysed || earlyLockedStems ||
+                analysed ||
                     (leftToPreRoll <= max(BRIDGE_PREPARE_AHEAD_MS, stemLeadMs) &&
                         (mixPlan.incomingAudio?.isCurrentWhole == true || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
                 )
@@ -1982,11 +1995,10 @@ class Crossfade(
                     aborted = ::abortedDuringBridge,
                 )?.also { rememberTrackShift(bridge.incomingId, it) }
             }
-            val knownShiftB = measuredShiftB ?: lookupTrackShift(bridge.incomingId)
-            val shiftB = knownShiftB ?: 0L
+            val syncB = BridgeHandoff.IncomingSync(measuredShiftB)
 
             fun targetTrackBMs(): Long =
-                bridge.handoffBTrackMs + (t.currentPosition - bridge.dryBStartOffsetMs).coerceAtLeast(0L) - shiftB
+                bridge.handoffBTrackMs + (t.currentPosition - bridge.dryBStartOffsetMs).coerceAtLeast(0L) - syncB.shiftMs
 
             fun postAlignRoom(): Boolean {
                 val gateReserve = (AudioLevels.pendingMs() ?: 600L).coerceIn(0L, 1_500L) + GATE_MARGIN_MS
@@ -2006,9 +2018,10 @@ class Crossfade(
                     val oldLead = seekLead.learnJump(coarseB, clamped = initialSeekClamped)
                     MixLog.i("puente: B tras saltar err=$coarseB ms (adelanto $oldLead → ${seekLead.jumpMs} ms)")
                 }
-                if (abs(coarseB) > BRIDGE_COARSE_SEEK_MS) {
+                val roomMs = postAlignMaxWavMs(bridge) - t.currentPosition
+                if (needsIncomingReseek(coarseB, roomMs, AudioLevels.pendingMs())) {
                     val seekTargetB = (targetTrackBMs() + seekLead.reseekMs)
-                        .coerceAtMost((bridge.endBTrackMs - 260L).coerceAtLeast(bridge.handoffBTrackMs - shiftB))
+                        .coerceAtMost((bridge.endBTrackMs - 260L).coerceAtLeast(bridge.handoffBTrackMs - syncB.shiftMs))
                     seekSession(slots.incoming, seekTargetB)
                     val waitBStart = System.nanoTime()
                     while (!abortedDuringBridge() && t.currentPosition < bridge.totalMs - 180L &&
@@ -2017,16 +2030,42 @@ class Crossfade(
                     ) {
                         delay(FRAME_MS)
                     }
-                    if (awaitPostClocks()) {
-                        val afterReseek = targetTrackBMs() - player.currentPosition
+                    val previousShift = syncB.verifiedMs
+                    syncB.afterSeek {
+                        if (!awaitPostClocks()) return@afterSeek null
+                        // Aprender la latencia tomando como referencia la posición pedida antes del salto.
+                        val afterReseek = targetTrackBMs() - (previousShift ?: 0L) - player.currentPosition
                         seekLead.learnReseek(afterReseek)
                         MixLog.i("puente: B tras recolocar err=$afterReseek ms (adelanto ahora ${seekLead.reseekMs} ms)")
+                        measureWaveShiftMs(
+                            bridge.syncRefB12k, bridge.syncRefBOriginMs, syncRefBDurMs,
+                            maxWaitMs = 380L,
+                            aborted = { abortedDuringBridge() || !postAlignRoom() || !stableClocks() },
+                        )
                     }
+                    syncB.verifiedMs?.let { rememberTrackShift(bridge.incomingId, it) }
+                    MixLog.i("puente: PCM de B tras recolocar $previousShift → ${syncB.verifiedMs} ms")
+                } else if (abs(coarseB) > BRIDGE_COARSE_SEEK_MS) {
+                    MixLog.i("puente: corregir B sin recolocar (err=$coarseB ms, margen=$roomMs ms)")
                 }
 
                 // Alinear player SILENCIADO al WAV audible mediante pulsos calibrados (1.0× fijo tras drenar búfer).
                 if (awaitPostClocks()) {
-                    postAligned = alignPlayerToBridge(t, bridge, shiftB) { sessionCancelled(slots.incoming) || !stableClocks() }
+                    fun interruptedB() = sessionCancelled(slots.incoming) || !stableClocks()
+                    postAligned = alignPlayerToBridge(t, bridge, syncB.shiftMs, cancelled = ::interruptedB)
+                    // La primera correlación puede ser de varios segundos antes de la cola seca.
+                    // Con margen para corregir, contrastarla con las muestras recientes antes de abrir la puerta.
+                    if (!interruptedB() && companionRetryFits(t.currentPosition, postAlignMaxWavMs(bridge), AudioLevels.pendingMs())) {
+                        val previous = syncB.verifiedMs
+                        val fresh = correlateWaveShiftNow(bridge.syncRefB12k, bridge.syncRefBOriginMs, syncRefBDurMs)
+                            ?.takeIf { it.second >= 0.90 }?.first
+                        if (!interruptedB()) {
+                            val realign = syncB.confirm(fresh)
+                            MixLog.i("puente: PCM final de B $previous → $fresh ms, reajuste=$realign")
+                            if (fresh != null) rememberTrackShift(bridge.incomingId, fresh)
+                            if (realign) postAligned = alignPlayerToBridge(t, bridge, syncB.shiftMs, cancelled = ::interruptedB)
+                        }
+                    }
                 }
             }
 
@@ -2042,12 +2081,14 @@ class Crossfade(
             var lastExit: BridgeHandoff.Result? = null
             val exitResult = BridgeHandoff.exitWhileRoom(
                 attempt = {
-                    if (knownShiftB == null) BridgeHandoff.Result.NotReady else {
-                        gateReady = openGateAhead(
-                            sessionGate, player, AudioLevels.pendingMs(),
-                            { t.currentPosition < bridge.totalMs - BridgeHandoff.CHECK_RESERVE_MS && t.playbackState != Player.STATE_ENDED },
-                            { sessionCancelled(slots.incoming) },
-                        )
+                    // También en recuperación, drenar el silencio mientras aún suena el WAV.
+                    // Sin referencia de audio nunca solapar las dos fuentes.
+                    gateReady = openGateAhead(
+                        sessionGate, player, AudioLevels.pendingMs(),
+                        { t.currentPosition < bridge.totalMs - BridgeHandoff.CHECK_RESERVE_MS && t.playbackState != Player.STATE_ENDED },
+                        { sessionCancelled(slots.incoming) },
+                    )
+                    if (syncB.verifiedMs == null) BridgeHandoff.Result.NotReady else {
                         // Medido de nuevo tras drenar la puerta: con margen para otro pulso solo se releva bien cuadrado
                         // (si no, `exitWhileRoom` cierra la puerta, reajusta y reintenta).
                         val strict = companionRetryFits(t.currentPosition, postAlignMaxWavMs(bridge), AudioLevels.pendingMs())
@@ -2064,7 +2105,7 @@ class Crossfade(
                         )
                     }.also { lastExit = it }
                 },
-                roomLeft = { postAlignRoom() && knownShiftB != null && player.playerError == null },
+                roomLeft = { postAlignRoom() && syncB.verifiedMs != null && player.playerError == null },
                 restoreBridge = {
                     MixLog.i("puente: reintentar WAV→B (${lastExit}), quedan ${bridge.totalMs - t.currentPosition} ms")
                     BridgeHandoff.restoreOutgoing((tailMixGain / exitWavScale.coerceAtLeast(0.001f)).coerceAtLeast(0f), exitBGain,
@@ -2076,27 +2117,27 @@ class Crossfade(
                 },
                 prepareRetry = {
                     if (awaitPostClocks()) {
-                        postAligned = alignPlayerToBridge(t, bridge, shiftB, retry = true) { sessionCancelled(slots.incoming) || !stableClocks() }
+                        postAligned = alignPlayerToBridge(t, bridge, syncB.shiftMs, retry = true) { sessionCancelled(slots.incoming) || !stableClocks() }
                     }
                 },
                 cancelled = { sessionCancelled(slots.incoming) }, nowMs = { System.nanoTime() / 1_000_000L }, waitFrame = { delay(FRAME_MS) },
             )
             if (exitResult == BridgeHandoff.Result.Cancelled) { MixLog.i(whyCancel("relevo WAV→B", slots.incoming)); return }
             if (exitResult != BridgeHandoff.Result.Complete) {
-                MixLog.i("puente: recuperar WAV→B ($exitResult, err=${targetTrackBMs() - player.currentPosition} ms, alineador=$postAligned, audio verificado=${knownShiftB != null})")
+                MixLog.i("puente: recuperar WAV→B ($exitResult, err=${targetTrackBMs() - player.currentPosition} ms, alineador=$postAligned, audio verificado=${syncB.verifiedMs != null})")
                 val recovery = BridgeHandoff.recover(
                     outgoingGain = (tailMixGain / exitWavScale.coerceAtLeast(0.001f)).coerceAtLeast(0f),
                     incomingGain = exitBGain,
                     canContinueDestination = {
-                        gateReady && knownShiftB != null && player.playbackState == Player.STATE_READY && player.isPlaying &&
+                        gateReady && player.playbackState == Player.STATE_READY && player.isPlaying &&
                             sessionClock.stable(nowMs(), AudioLevels.pendingMs()) &&
                             abs(player.playbackParameters.speed - 1f) < 0.001f &&
-                            abs(targetTrackBMs() - player.currentPosition) <= BridgeHandoff.CONTINUE_DRIFT_MS
+                            BridgeHandoff.canResumeWithoutSeek(syncB.verifiedMs != null, targetTrackBMs() - player.currentPosition)
                     },
                     bridgePositionMs = { t.currentPosition },
                     stopBridge = { t.pause() },
                     destinationForBridge = { wavMs -> bridge.handoffBTrackMs +
-                        (wavMs - bridge.dryBStartOffsetMs).coerceAtLeast(0L) - shiftB },
+                        (wavMs - bridge.dryBStartOffsetMs).coerceAtLeast(0L) - syncB.shiftMs },
                     seekDestination = { at ->
                         // Abrir antes de buscar: el primer PCM de la nueva posición ya debe ser audible en la captura.
                         sessionGate?.open = true
@@ -2121,7 +2162,7 @@ class Crossfade(
             setTailGain(t, 0f)
             onFadeIn(1f)
             val finalPostErr = targetTrackBMs() - player.currentPosition
-            MixLog.i("puente ${bridge.spec.style.id}: relevo WAV→B completo (err=$finalPostErr ms, shiftB=${shiftB}ms, B=${player.currentPosition} ms, ${syncClockSummary()})")
+            MixLog.i("puente ${bridge.spec.style.id}: relevo WAV→B completo (err=$finalPostErr ms, shiftB=${syncB.shiftMs}ms, B=${player.currentPosition} ms, ${syncClockSummary()})")
         } catch (cancelled: CancellationException) {
             MixLog.i("puente ${bridge.spec.style.id}: cancelado en tarea de relevo " +
                 "(${bridge.outgoingId}→${bridge.incomingId}, relevo iniciado=$relayStarted, " +
@@ -2512,6 +2553,17 @@ class Crossfade(
         const val BRIDGE_LONG_PULSE_MS = 420L
         const val BRIDGE_PULSE_MAX_NUDGE = 0.25f
         const val BRIDGE_COARSE_SEEK_MS = 95L
+
+        /** B sigue silenciada. Reservar dos rondas para afinar después de los pulsos grandes.
+         * [roomMs] ya descuenta el drenaje de la puerta y el relevo. */
+        internal fun needsIncomingReseek(errorMs: Long, roomMs: Long, pendingMs: Long?): Boolean {
+            if (abs(errorMs) <= BRIDGE_COARSE_SEEK_MS) return false
+            val coarseCapacity = ((ALIGN_ROUNDS - 2) * BRIDGE_LONG_PULSE_MS * BRIDGE_PULSE_MAX_NUDGE).toLong()
+            val settle = max(BRIDGE_SPEED_SETTLE_MS, (pendingMs ?: 600L).coerceIn(0L, 1_450L) + 200L)
+            val roundMs = BRIDGE_LONG_PULSE_MS + settle + 40L + ALIGN_MEASURE_MS
+            return abs(errorMs) > coarseCapacity || roomMs < ALIGN_MEASURE_MS + ALIGN_ROUNDS * roundMs
+        }
+
         private const val SEEK_LEAD_PREFS = "oto_bridge_seek"
         const val BRIDGE_ACCEPT_MS = 8L
         const val BRIDGE_HARD_MAX_DRIFT_MS = BridgeHandoff.MAX_DRIFT_MS

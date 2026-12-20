@@ -16,7 +16,12 @@ import androidx.media3.datasource.cache.ContentMetadata
 import io.github.iaguito22.oto.dj.AudioAnalysisCache
 import io.github.iaguito22.oto.dj.AudioAnalyzer
 import io.github.iaguito22.oto.dj.AudioMetrics
+import io.github.iaguito22.oto.dj.beat.BeatCancelHandle
 import android.os.Process
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -25,6 +30,7 @@ import timber.log.Timber
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Analiza localmente audio ya cacheado o descargado usando `MediaExtractor` + `MediaCodec` (sin red) para obtener
@@ -36,19 +42,21 @@ class AndroidAudioAnalyzer(
     private val downloads: Downloads,
     private val analysisCache: AudioAnalysisCache,
 ) {
-    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<AudioMetrics?>>()
     // Cuántos bytes había la última vez que se analizó cada una: solo se repite si ahora hay bastante más.
     private val triedBytes = ConcurrentHashMap<String, Long>()
     /**
-     * Hilo único con prioridad ligeramente inferior a la normal (nice +4): cede ante UI/RenderThread/audio (nice < 0),
-     * pero permanece en el cpuset foreground para aprovechar los núcleos grandes en ARM big.LITTLE (en lugar de quedar
-     * fijado a los LITTLE con THREAD_PRIORITY_BACKGROUND).
+     * Pool de 2 hilos con prioridad ligeramente inferior a la normal (nice +4): cede ante UI/RenderThread/audio
+     * (nice < 0), pero permanece en el cpuset foreground para aprovechar los núcleos grandes en ARM big.LITTLE.
+     * Dos hilos permiten solapar la decodificación `MediaCodec` + espectrograma de B mientras A corre `Beat This!`
+     * (la inferencia ONNX sigue serializada en `NeuralBeats.lock`, sin subir RAM nativa ni contienda XNNPACK).
      */
-    private val analyzeDispatcher = Executors.newSingleThreadExecutor { r ->
+    private val workerSeq = AtomicInteger(1)
+    private val analyzeDispatcher = Executors.newFixedThreadPool(2) { r ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4)
             r.run()
-        }, "oto-analyze").apply { isDaemon = true }
+        }, "oto-analyze-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
     }.asCoroutineDispatcher()
 
     /**
@@ -56,36 +64,51 @@ class AndroidAudioAnalyzer(
      * principio (lo que había al precargar) o de la curva en vivo, se vuelve a analizar cuando hay más audio.
      */
     suspend fun analyzeIfCached(trackId: String, cacheKey: String): AudioMetrics? {
-        val existing = analysisCache.get(trackId)
-        val needsUpgrade = existing != null && existing.analysisVersion < AudioMetrics.VERSION
-        if (existing?.coversWholeSong == true && !needsUpgrade) return existing
-        if (!inFlight.add(trackId)) return analysisCache.get(trackId)
-        return try {
-            withContext(analyzeDispatcher) {
-                val (sourceCache, key) = selectLocalSource(trackId, cacheKey) ?: return@withContext existing
-                val have = contiguousCachedPrefix(sourceCache, key)
-                val before = triedBytes[trackId]
-                val total = ContentMetadata.getContentLength(sourceCache.getContentMetadata(key))
-                // Máximo 1 análisis parcial al principio y el definitivo al completarse (evita 6–10 decodificaciones completas por tema).
-                if (!shouldAnalyzePrefix(needsUpgrade, have, total, before)) return@withContext existing
-                val metrics = decodeAndAnalyze(trackId, sourceCache, key) ?: return@withContext existing
-                triedBytes[trackId] = have
-                if (existing != null && existing.analyzedMs > metrics.analyzedMs && metrics.analysisVersion <= existing.analysisVersion) return@withContext existing
-                analysisCache.put(metrics)
-                analysisCache.save()
-                MixLog.i(
-                    "análisis: $trackId ${metrics.analyzedMs / 1000}/${metrics.durationMs / 1000} s, " +
-                        "BPM ${metrics.bpm?.let { "%.2f".format(it) } ?: "?"} (fiab. ${"%.2f".format(metrics.bpmConfidence)}), " +
-                        "rejilla ${metrics.beatGrid.size}",
-                )
-                metrics
+        repeat(2) {
+            val existing = analysisCache.get(trackId)
+            val needsUpgrade = existing != null && existing.analysisVersion < AudioMetrics.VERSION
+            if (existing?.coversWholeSong == true && !needsUpgrade) return existing
+            val own = CompletableDeferred<AudioMetrics?>()
+            val running = inFlight.putIfAbsent(trackId, own)
+            if (running != null) {
+                // Esperar al análisis en curso (p. ej. parcial o cancelado) y re-comprobar si ahora hace falta el entero.
+                running.await()
+                return@repeat
             }
-        } catch (t: Throwable) {
-            Timber.d(t, "análisis local omitido para %s", trackId)
-            null
-        } finally {
-            inFlight.remove(trackId)
+            var completed: AudioMetrics? = existing
+            return try {
+                withContext(analyzeDispatcher) {
+                    val (sourceCache, key) = selectLocalSource(trackId, cacheKey) ?: return@withContext existing
+                    val have = contiguousCachedPrefix(sourceCache, key)
+                    val before = triedBytes[trackId]
+                    val total = ContentMetadata.getContentLength(sourceCache.getContentMetadata(key))
+                    // Máximo 1 análisis parcial al principio y el definitivo al completarse (evita 6–10 decodificaciones completas por tema).
+                    if (!shouldAnalyzePrefix(needsUpgrade, have, total, before)) return@withContext existing
+                    val metrics = decodeAndAnalyze(trackId, sourceCache, key) ?: return@withContext existing
+                    currentCoroutineContext().ensureActive()
+                    triedBytes[trackId] = have
+                    if (existing != null && existing.analyzedMs > metrics.analyzedMs && metrics.analysisVersion <= existing.analysisVersion) return@withContext existing
+                    analysisCache.put(metrics)
+                    analysisCache.save()
+                    MixLog.i(
+                        "análisis: $trackId ${metrics.analyzedMs / 1000}/${metrics.durationMs / 1000} s, " +
+                            "BPM ${metrics.bpm?.let { "%.2f".format(it) } ?: "?"} (fiab. ${"%.2f".format(metrics.bpmConfidence)}), " +
+                            "rejilla ${metrics.beatGrid.size}",
+                    )
+                    completed = metrics
+                    metrics
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Timber.d(t, "análisis local omitido para %s", trackId)
+                null
+            } finally {
+                inFlight.remove(trackId, own)
+                own.complete(completed)
+            }
         }
+        return analysisCache.get(trackId)
     }
 
     /**
@@ -108,6 +131,7 @@ class AndroidAudioAnalyzer(
         return null
     }
 
+    @kotlin.OptIn(InternalCoroutinesApi::class)
     private suspend fun decodeAndAnalyze(trackId: String, cache: Cache, key: String): AudioMetrics? {
         val totalLen = ContentMetadata.getContentLength(cache.getContentMetadata(key))
         val prefixLen = contiguousCachedPrefix(cache, key)
@@ -236,7 +260,20 @@ class AndroidAudioAnalyzer(
             }
 
             if (decodedFrames < sampleRate * MIN_ANALYZE_SECONDS) return null
-            val metrics = session.finish()
+            val job = currentCoroutineContext()[Job]
+            val cancelHandle = BeatCancelHandle()
+            val cancelHook = job?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
+                if (cause != null) cancelHandle.cancel()
+            }
+            val metrics = try {
+                session.finish(
+                    cancelled = { cancelHandle.isCancelled || job?.isCancelled == true },
+                    cancelHandle = cancelHandle,
+                )
+            } finally {
+                cancelHook?.dispose()
+            }
+            currentCoroutineContext().ensureActive()
             val expectedDurMs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 (format.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(metrics.durationMs)
             } else {

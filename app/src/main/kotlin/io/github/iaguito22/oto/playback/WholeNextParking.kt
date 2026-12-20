@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.playback
 
+import java.util.concurrent.atomic.AtomicLong
+
 /**
  * La siguiente (B) cuya descarga entera se paró porque el puente lee su tramo (ver `Crossfade.onIncomingSliceNeeded`).
  * Mientras siga aparcada no se vuelve a bajar entera; si el puente la suelta (cancelado, fallido, tirado) o B deja de
@@ -45,4 +47,29 @@ internal class IncomingSliceHold {
         held = null
         return id
     }
+}
+
+/**
+ * Puerta sin hueco entre el aviso de datos nuevos (`notifyTrackDataReady`) y el paso de [Crossfade] que decide si
+ * arranca un puente: evita que el pre-análisis de candidatas o de la 3.ª canción entre en CPU a la vez que QNN GPU.
+ */
+internal class BridgePreparationGate {
+    private val readySeq = AtomicLong(0L)
+    private val checkedSeq = AtomicLong(0L)
+
+    fun onDataReady() {
+        readySeq.incrementAndGet()
+    }
+
+    fun beginStep(): Long = readySeq.get()
+
+    fun endStep(seen: Long) {
+        checkedSeq.accumulateAndGet(seen, ::maxOf)
+    }
+
+    fun reset() {
+        checkedSeq.set(readySeq.get())
+    }
+
+    fun isBusy(renderActive: Boolean): Boolean = renderActive || checkedSeq.get() < readySeq.get()
 }

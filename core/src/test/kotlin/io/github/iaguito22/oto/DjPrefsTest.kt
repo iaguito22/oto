@@ -35,6 +35,33 @@ class DjPrefsTest {
         }
     }
 
+    @Test fun updatePromptStartsWithSmartMixOffUnlessChosenBefore() = runBlocking {
+        val dir = Files.createTempDirectory("oto-stems-update").toFile()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        try {
+            fun prefs(name: String) = Prefs(
+                PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name.preferences_pb") }),
+                PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name-lists.preferences_pb") }),
+            )
+            // Sin elección guardada: la novedad parte de «No».
+            val untouched = prefs("sin-eleccion")
+            assertTrue(untouched.shouldOfferStems(updating = true))
+            assertEquals(SmartMixMode.Off, untouched.smartMixMode.first())
+            untouched.finishStemIntro(StemMixMode.Always)
+            assertFalse(untouched.shouldOfferStems(updating = true))
+            assertEquals(StemMixMode.Always, untouched.stemMixMode.first())
+            // Quien ya la había elegido la conserva.
+            val chosen = prefs("elegida")
+            chosen.setSmartMixMode(SmartMixMode.FastDj)
+            assertTrue(chosen.shouldOfferStems(updating = true))
+            assertEquals(SmartMixMode.FastDj, chosen.smartMixMode.first())
+        } finally {
+            job.cancelAndJoin()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun smartMixMoodAndModePersistWithSensibleDefaults() = runBlocking {
         val dir = Files.createTempDirectory("oto-dj-prefs").toFile()
@@ -45,11 +72,6 @@ class DjPrefsTest {
         )
         try {
             var prefs = createPrefs()
-            assertTrue(prefs.shouldOfferStems(updating = true))
-            prefs.finishStemIntro(StemMixMode.Always)
-            assertFalse(prefs.shouldOfferStems(updating = true))
-            assertEquals(StemMixMode.Always, prefs.stemMixMode.first())
-            prefs.setStemMixMode(StemMixMode.DjOnly)
             // Defaults sensatos y compatibilidad con crossfade existente.
             assertEquals(DEFAULT_CROSSFADE, prefs.crossfade.first())
             assertEquals(listOf(0, 5, 10, 15, 20), SMART_MIX_CHOICES)

@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -78,7 +77,8 @@ fun ReportView(onBack: () -> Unit) {
     val github = remember { GitHubReporter() }
     var login by remember { mutableStateOf(token.login?.takeIf { token.get() != null }) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = Space.sm).imePadding()) {
+    // Sheet ya limita el menú al espacio sobre el teclado.
+    Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(R.drawable.ic_arrow_back, onClick = onBack)
             Text("Reportar un error", style = OtoType.title, color = c.text)

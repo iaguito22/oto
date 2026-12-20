@@ -27,23 +27,31 @@ fun RetryingImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
     colorFilter: ColorFilter? = null,
+    /** Si [model] no existe (la carátula nítida de un vídeo a veces falta), se pasa a esta. */
+    fallback: String? = null,
 ) {
-    var attempt by remember(model) { mutableIntStateOf(0) }
-    var failed by remember(model) { mutableStateOf(false) }
-    if (failed) LaunchedEffect(model, attempt) {
+    var current by remember(model, fallback) { mutableStateOf(model) }
+    var attempt by remember(model, fallback) { mutableIntStateOf(0) }
+    var failed by remember(model, fallback) { mutableStateOf(false) }
+    if (failed) LaunchedEffect(current, attempt) {
         val seen = ArtworkRetry.network.value
         withTimeoutOrNull(ArtworkRetry.delayMs(attempt)) { ArtworkRetry.network.first { it != seen } }
         failed = false
         attempt++
     }
-    key(model, attempt) {
+    key(current, attempt) {
         AsyncImage(
-            model = model,
+            model = current,
             contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale,
             colorFilter = colorFilter,
-            onError = { if (model != null && attempt < ArtworkRetry.MAX_ATTEMPTS - 1) failed = true },
+            onError = {
+                when {
+                    fallback != null && current != fallback -> current = fallback
+                    current != null && attempt < ArtworkRetry.MAX_ATTEMPTS - 1 -> failed = true
+                }
+            },
         )
     }
 }

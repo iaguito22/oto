@@ -66,22 +66,41 @@ class Memory(private val file: File?) {
         return last > 0L && (now - last) in 0 until windowMs
     }
 
+    /**
+     * Guarda en segundo plano. Se llama al pasar de canción, en el hilo principal: pasar a JSON y escribir el
+     * fichero ahí daba tirones en el móvil (medido el 20/12). Aquí solo se copia el estado; el resto va en
+     * [WRITER], que escribe en orden, así que el fichero acaba con la última copia.
+     */
     fun save(now: Long) {
         val f = file ?: return
         // Las anclas y canciones recientes de hace más de un mes ya no frenan nada.
         anchors.values.removeAll { now - it > 30 * DAY }
         recentSongs.values.removeAll { now - it > 30 * DAY }
-        val o = JSONObject()
-            .put("arms", JSONObject().apply { arms.forEach { (k, v) -> put(k.name, org.json.JSONArray().put(v[0]).put(v[1])) } })
-            .put("anchors", JSONObject(anchors as Map<*, *>))
-            .put("ids", JSONObject(ids as Map<*, *>))
-            .put("recent", JSONObject(recentSongs as Map<*, *>))
-        runCatching { f.writeText(o.toString()) }
+        val armsCopy = arms.mapValues { (_, v) -> v.copyOf() }
+        val anchorsCopy = HashMap(anchors)
+        val idsCopy = HashMap(ids)
+        val recentCopy = HashMap(recentSongs)
+        WRITER.execute {
+            val o = JSONObject()
+                .put("arms", JSONObject().apply { armsCopy.forEach { (k, v) -> put(k.name, org.json.JSONArray().put(v[0]).put(v[1])) } })
+                .put("anchors", JSONObject(anchorsCopy as Map<*, *>))
+                .put("ids", JSONObject(idsCopy as Map<*, *>))
+                .put("recent", JSONObject(recentCopy as Map<*, *>))
+            runCatching { f.writeText(o.toString()) }
+        }
+    }
+
+    /** Espera a que se escriba todo lo guardado hasta ahora. */
+    fun flush() {
+        WRITER.submit {}.get()
     }
 
     private companion object {
         const val DECAY = 0.9
         const val RECENT_WINDOW = 21 * DAY
+        val WRITER: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "oto-dj-memory").apply { isDaemon = true }
+        }
     }
 }
 

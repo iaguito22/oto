@@ -31,6 +31,7 @@ plugins {
 }
 
 kotlin {
+    sourceSets["main"].kotlin.srcDir(rootProject.file("core/composeUi"))
     jvmToolchain(21)
 }
 

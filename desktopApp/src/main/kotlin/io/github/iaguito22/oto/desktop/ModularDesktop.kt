@@ -397,7 +397,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             mixing = mixing && m == null,
             preparingMix = nextMix?.ready == false && m == null,
             nextMix = nextMix.takeIf { m == null },
-            mix = nextMix?.takeIf { m == null && nowPlaying.durationMs > 0L }?.let { nm ->
+            mix = nextMix?.takeIf { m == null && it.ready && nowPlaying.durationMs > 0L }?.let { nm ->
                 val start = nm.startMs ?: return@let null
                 MixMark(start.toFloat() / nowPlaying.durationMs, (nm.switchMs ?: start).toFloat() / nowPlaying.durationMs, nm.ready)
             },

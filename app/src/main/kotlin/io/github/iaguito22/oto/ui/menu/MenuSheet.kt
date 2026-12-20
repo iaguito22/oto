@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.recap.RecapCover
+import io.github.iaguito22.oto.recap.RecapStories
+import io.github.iaguito22.oto.recap.recapHours
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -113,6 +116,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -226,6 +230,10 @@ fun MenuSheet(
     val pinned by prefs.pinned.collectAsStateWithLifecycle(initialValue = emptySet())
     val recents by memory.recents.collectAsStateWithLifecycle(initialValue = null)
     val played by memory.played.collectAsStateWithLifecycle(initialValue = emptyMap())
+    // Aquí y no en «Todas tus listas»: al abrirla ya se sabe el orden y la cuadrícula se compone antes de la animación,
+    // no a mitad (componerla son ~40 ms: un salto en medio del deslizamiento).
+    val flipped by prefs.sortFlipped.collectAsStateWithLifecycle(initialValue = emptySet())
+    val listsSort by memory.listsSort.collectAsStateWithLifecycle(initialValue = null)
     val source by connection.source.collectAsStateWithLifecycle()
     val np by connection.state.collectAsStateWithLifecycle()
     val pager = rememberPagerState { 2 }
@@ -458,6 +466,17 @@ fun MenuSheet(
             ) {
                 // Mantiene «Tu música» y «Explorar» montados al abrir DJ, listas o Ajustes: volver no recompone toda la biblioteca.
                 val tabsActive = view == View.Tabs
+                // Tras asentarse el menú, prepara la otra página una sola vez. No adelantar
+                // la petición de red ni componer durante un gesto o la animación de entrada.
+                var preloadExplore by remember { mutableStateOf(false) }
+                val canPreload = !preloadExplore && open && tabsActive && s.shelves != null &&
+                    !pager.isScrollInProgress && !musicList.isScrollInProgress
+                LaunchedEffect(canPreload) {
+                    if (canPreload && !preloadExplore) {
+                        delay(750)
+                        preloadExplore = true
+                    }
+                }
                 val tabsAlpha = animateFloatAsState(if (tabsActive) 1f else 0f, tween(if (tabsActive) Motion.EFFECTS else Motion.EFFECTS_FAST), label = "tabsAlpha")
                 val tabsShift = animateFloatAsState(if (tabsActive) 0f else -1f, spring(dampingRatio = 0.85f, stiffness = 420f), label = "tabsShift")
                 val tabsPlaced by remember { derivedStateOf { tabsActive || tabsAlpha.value > 0.01f } }
@@ -477,30 +496,35 @@ fun MenuSheet(
                                 alpha = tabsAlpha.value
                                 translationX = tabsShift.value * size.width / 14f
                             },
-                        beyondViewportPageCount = 0,
+                        beyondViewportPageCount = if (preloadExplore) 1 else 0,
                         userScrollEnabled = !arranging && tabsActive,
                     ) { page ->
-                        val launchDj: (DjMode) -> Unit = { mode ->
-                            if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
-                            else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
+                        KeepPageComposed()
+                        // Fuera de la vista sigue montada: sus barras de «sonando» y el disco del DJ, quietos.
+                        val onScreen by remember(page) { derivedStateOf { pager.currentPage == page } }
+                        CompositionLocalProvider(LocalPlaying provides (LocalPlaying.current && onScreen)) {
+                            val launchDj: (DjMode) -> Unit = { mode ->
+                                if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
+                                else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
+                            }
+                            if (page == 0) YourMusic(history, liked, playlists, pinned, folders, played, currentId, play, onHold = { hold(it, null) }, onOpen = vm::openLocal, onFolder = vm::openFolder, onNew = { creating = true },
+                                dj = source?.kind == "DJ" && np.playing,
+                                djMood = djMood,
+                                djMode = djMode,
+                                onDj = vm::openDj,
+                                onDjAdhd = { launchDj(DjMode.Adhd) },
+                                onDjMood = { m -> haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); connection.setDjMood(m) },
+                                onListMenu = { listMenu = it },
+                                onFolderMenu = { folderMenu = it },
+                                arranging = arranging, onDoneArranging = { arranging = false },
+                                onReorder = { ids, s -> scope.launch { prefs.orderLists(ids); if (s.isNotEmpty()) prefs.setSpots(s) } },
+                                spots = spots, onDjMenu = { djMenu = true }, onAll = { vm.openLists() }, state = musicList)
+                            else Explore(
+                                s, smart, currentId, play, onHold = { hold(it, null) }, onOpen = vm::open, onSmart = vm::openSmart, onRetry = vm::loadHome,
+                                recap = recap, onRecap = vm::openRecap,
+                                onChip = vm::onChip, state = exploreList,
+                            )
                         }
-                        if (page == 0) YourMusic(history, liked, playlists, pinned, folders, played, currentId, play, onHold = { hold(it, null) }, onOpen = vm::openLocal, onFolder = vm::openFolder, onNew = { creating = true },
-                            dj = source?.kind == "DJ" && np.playing,
-                            djMood = djMood,
-                            djMode = djMode,
-                            onDj = vm::openDj,
-                            onDjAdhd = { launchDj(DjMode.Adhd) },
-                            onDjMood = { m -> haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); connection.setDjMood(m) },
-                            onListMenu = { listMenu = it },
-                            onFolderMenu = { folderMenu = it },
-                            arranging = arranging, onDoneArranging = { arranging = false },
-                            onReorder = { ids, s -> scope.launch { prefs.orderLists(ids); if (s.isNotEmpty()) prefs.setSpots(s) } },
-                            spots = spots, onDjMenu = { djMenu = true }, onAll = { vm.openLists() }, state = musicList)
-                        else Explore(
-                            s, smart, currentId, play, onHold = { hold(it, null) }, onOpen = vm::open, onSmart = vm::openSmart, onRetry = vm::loadHome,
-                            recap = recap, onRecap = vm::openRecap,
-                            onChip = vm::onChip, state = exploreList,
-                        )
                     }
                 }
                 AnimatedContent(
@@ -568,6 +592,7 @@ fun MenuSheet(
                             onSave = { songs -> saving = Saving(songs.map { it.toHeard() }, p.item.title, count(songs.size), p.item.thumbnail) },
                         )
                         is Page.Local -> LocalView(
+                            flipped,
                             if (p.id == LIKED_ID) liked else playlists?.firstOrNull { it.id == p.id }, currentId, onBack = vm::closeDetail,
                             playback = collectionPlayback(source, np.id, np.playing, localId = p.id),
                             onPlay = { list, i, newest ->
@@ -610,7 +635,7 @@ fun MenuSheet(
                             onListMenu = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); listMenu = it },
                         )
                         is Page.Lists -> AllListsView(
-                            shelfOf(playlists.orEmpty(), folders), played, downloadLists.orEmpty(), arranging = p.arranging,
+                            shelfOf(playlists.orEmpty(), folders), played, downloadLists.orEmpty(), listsSort, arranging = p.arranging,
                             onBack = vm::closeDetail,
                             onOpen = { e -> if (e.folder != null) vm.openFolder(e.folder) else vm.openLocal(e.lists.first().id) },
                             onMenu = { e -> if (e.folder != null) folderMenu = e.folder else listMenu = e.lists.first() },
@@ -842,6 +867,20 @@ private fun NoticePill(n: Notice, onUndo: () -> Unit) {
 }
 
 /** Dos pestañas con un indicador que sigue al dedo mientras se desliza entre páginas. [dim]: fuera de ellas, apagado. */
+/**
+ * Una pestaña, una vez vista, se queda montada aunque salga de la vista. Sin esto, cambiar de «Tu música» a «Explorar»
+ * (y volver) componía la página entera otra vez: 35-40 ms, tres o cuatro fotogramas perdidos en cada cambio.
+ * La precarga de Explorar espera a que se abra y se asiente el menú.
+ */
+@Composable
+private fun KeepPageComposed() {
+    val container = LocalPinnableContainer.current
+    DisposableEffect(container) {
+        val pin = container?.pin()
+        onDispose { pin?.release() }
+    }
+}
+
 @Composable
 private fun Tabs(pager: PagerState, dim: Boolean, onSelect: (Int) -> Unit) {
     val c = Oto.colors
@@ -937,7 +976,7 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 
 /** Un carrusel (de Explorar o de un artista). YouTube repite a veces canciones: las claves llevan la posición. */
 private fun LazyListScope.shelves(list: List<Shelf>, currentId: String?, play: (SongItem) -> Unit, onHold: (SongItem) -> Unit, onOpen: (YTItem) -> Unit) {
-    itemsIndexed(list, key = { i, it -> "$i:${it.title}" }) { _, shelf ->
+    itemsIndexed(list, key = { i, it -> "$i:${it.title}" }, contentType = { _, _ -> "shelf" }) { _, shelf ->
         SectionTitle(shelf.title)
         val songs = remember(shelf.items) { shelf.items.filterIsInstance<SongItem>() }
         // Solo canciones: en columnas de cuatro, como «Selecciones rápidas» de YouTube Music. Caben ocho a la vista y no
@@ -1373,6 +1412,7 @@ private fun ArtistView(
 /** Una lista tuya. */
 @Composable
 private fun LocalView(
+    flipped: Set<String>,
     list: LocalPlaylist?,
     currentId: String?,
     onBack: () -> Unit,
@@ -1389,7 +1429,6 @@ private fun LocalView(
     onFind: () -> Unit,
 ) {
     val prefs = (LocalContext.current.applicationContext as OtoApp).prefs
-    val flipped by prefs.sortFlipped.collectAsStateWithLifecycle(initialValue = emptySet())
     val scope = rememberCoroutineScope()
     if (list == null) {
         Column(Modifier.fillMaxSize().padding(horizontal = Space.sm)) {
@@ -1434,7 +1473,7 @@ private fun LocalView(
         if (list.songs.size > 1) item(key = "sort") {
             SortRow(newest) { scope.launch { prefs.flipSort(list.id) } }
         }
-        itemsIndexed(shown.songs, key = { _, it -> it.id }) { i, h ->
+        itemsIndexed(shown.songs, key = { _, it -> it.id }, contentType = { _, _ -> "song" }) { i, h ->
             SongRow(h.title, h.artist, h.artwork, h.id == currentId, onClick = { onPlay(shown, i, newest) }, onLongClick = { onHold(h.toSong()) }, modifier = Modifier.animateItem())
         }
         if (list.songs.isNotEmpty()) item(key = "suggest") {
@@ -2455,6 +2494,7 @@ private fun AllListsView(
     entries: List<Shelved>,
     played: Map<String, Long>,
     downloaded: Set<String>,
+    savedSort: ListsSort?,
     arranging: Boolean,
     onBack: () -> Unit,
     onOpen: (Shelved) -> Unit,
@@ -2467,7 +2507,6 @@ private fun AllListsView(
     val memory = MenuMemory.of()
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    val savedSort by memory.listsSort.collectAsStateWithLifecycle(initialValue = null)
     var filter by rememberSaveable { mutableStateOf<ListsFilter?>(null) }
     // Recolocar es cambiar «Tu orden»: al acabar se sigue viendo así, no vuelve a otro orden.
     LaunchedEffect(arranging) { if (arranging) memory.setListsSort(ListsSort.Custom) }
@@ -2569,8 +2608,12 @@ private fun ListsGrid(entries: List<Shelved>, arranging: Boolean, onOpen: (Shelv
         horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
         items(order, key = { it.key }) { e ->
+            if (!arranging) {
+                Tile(e, onClick = { onOpen(e) }, onLongClick = { onMenu(e) })
+                return@items
+            }
             ReorderableItem(reorder, e.key) { dragging ->
-                val movable = arranging && e.movable
+                val movable = e.movable
                 val wobble = if (movable && !dragging) {
                     val t = rememberInfiniteTransition(label = "tileWobble")
                     t.animateFloat(-0.8f, 0.8f, infiniteRepeatable(tween(150 + (e.key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "tileWobble").value
@@ -2960,23 +3003,9 @@ private val DANGER = Color(0xFFFF8A80)
 /** La tarjeta de Explorar que abre «Tu resumen». */
 @Composable
 private fun RecapCard(recap: io.github.iaguito22.oto.dj.Recap, onClick: () -> Unit) {
-    val c = Oto.colors
-    Column(
-        Modifier.padding(horizontal = Space.md, vertical = Space.sm).fillMaxWidth().clip(RoundedCornerShape(Radius.lg))
-            .background(c.accent.copy(alpha = 0.14f))
-            .clickable(remember { MutableInteractionSource() }, ripple(color = c.text), onClick = onClick)
-            .padding(Space.lg),
-    ) {
-        Text("TU RESUMEN", style = OtoType.rowSub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.accent)
-        Text("${recapHours(recap.minutes)} escuchadas", style = OtoType.section, color = c.text)
-        recap.topArtists.firstOrNull()?.let { Text("Lo que más: ${it.name}", style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    Box(Modifier.padding(horizontal = Space.md, vertical = Space.sm)) {
+        RecapCover(recap, Oto.colors.accent, onClick)
     }
-}
-
-private fun recapHours(minutes: Long) = when {
-    minutes < 60 -> "$minutes min"
-    minutes % 60 == 0L -> "${minutes / 60} h"
-    else -> "${minutes / 60} h ${minutes % 60} min"
 }
 
 /** «Tu resumen»: lo escuchado en este móvil ([io.github.iaguito22.oto.dj.Recap]). [artwork]: la carátula entre lo tuyo. */
@@ -3008,19 +3037,14 @@ private fun RecapView(
             }
         }
         if (recap.empty) return@LazyColumn
-        item(key = "numbers") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                @Composable fun Stat(value: String, label: String, modifier: Modifier) =
-                    Column(modifier.clip(RoundedCornerShape(Radius.md)).background(c.field).padding(Space.md)) {
-                        Text(value, style = OtoType.rowTitle, color = c.text, maxLines = 1)
-                        Text(label, style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
-                    }
-                Stat(recapHours(recap.minutes), "escuchadas", Modifier.weight(1f))
-                Stat("${recap.songs}", "canciones", Modifier.weight(1f))
-                Stat("${recap.artists}", "artistas", Modifier.weight(1f))
+        item(key = "stories") {
+            Box(Modifier.padding(horizontal = Space.sm)) {
+                RecapStories(recap, c.accent, onPlay, onArtist) { id, size ->
+                    artwork(id)?.let { Art(it, size, size) }
+                }
             }
         }
-        item(key = "songsTitle") { SectionTitle("Tus canciones") }
+        item(key = "songsTitle") { SectionTitle("Lo más escuchado") }
         itemsIndexed(recap.topSongs, key = { i, s -> "song:$i:${s.id}" }) { i, s ->
             SongRow("${i + 1}. ${s.title}", s.artist, artwork(s.id), s.id == currentId, onClick = { onPlay(s) },
                 trailing = { Text(if (s.times == 1) "1 vez" else "${s.times} veces", style = OtoType.rowSub, color = c.textMuted) })
@@ -3060,13 +3084,6 @@ private fun RecapView(
                     }
                 }
             }
-        }
-        recap.hour?.let { h -> item(key = "hour") {
-            Text("Tu hora: sobre las %02d:00 es cuando más escuchas.".format(h), style = OtoType.body, color = c.textMuted, modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.md))
-        } }
-        if (recap.djFinds > 0) item(key = "dj") {
-            Text(if (recap.djFinds == 1) "El DJ te descubrió 1 canción que escuchaste entera." else "El DJ te descubrió ${recap.djFinds} canciones que escuchaste enteras.",
-                style = OtoType.body, color = c.textMuted, modifier = Modifier.padding(horizontal = Space.lg))
         }
     }
 }

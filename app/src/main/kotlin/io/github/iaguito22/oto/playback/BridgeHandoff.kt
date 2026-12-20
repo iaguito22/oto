@@ -8,6 +8,26 @@ import kotlin.math.sin
 
 /** Relevo con reloj inyectable: una espera de red invalida la sincronía, aunque antes estuviese cuadrada. */
 internal object BridgeHandoff {
+    class IncomingSync(initialMs: Long?) {
+        var verifiedMs: Long? = initialMs
+            private set
+        val shiftMs get() = verifiedMs ?: 0L
+
+        /** Sin otra búsqueda, un tramo de silencio no invalida la medición anterior. */
+        fun confirm(currentMs: Long?): Boolean {
+            if (currentMs == null) return false
+            val drift = currentMs - shiftMs
+            verifiedMs = currentMs
+            return abs(drift) > TIGHT_DRIFT_MS
+        }
+
+        suspend fun afterSeek(measure: suspend () -> Long?) {
+            // El seek vacía el PCM del sink. La correlación anterior ya no verifica el audio nuevo.
+            verifiedMs = null
+            verifiedMs = measure()
+        }
+    }
+
     const val MAX_DRIFT_MS = 35L
     /** Con margen para otro ajuste, un relevo solo empieza así de cuadrado: 16 ms ya se oyen como un golpe doble. */
     const val TIGHT_DRIFT_MS = 10L
@@ -20,6 +40,10 @@ internal object BridgeHandoff {
     const val RECOVERY_FADE_MS = 64L
     const val CONTINUE_DRIFT_MS = 150L
     private const val RECOVERY_WAIT_MS = 7_500L
+
+    fun canResumeWithoutSeek(verified: Boolean, driftMs: Long) =
+        // Con el WAV apagado no se solapan voces. Sin medición de audio exigir relojes muy próximos.
+        abs(driftMs) <= (if (verified) CONTINUE_DRIFT_MS else MAX_DRIFT_MS)
 
     data class Snapshot(val ready: Boolean, val errorMs: Long, val remainingMs: Long)
     data class GateSnapshot(val playing: Boolean, val positionMs: Long, val revision: Long)

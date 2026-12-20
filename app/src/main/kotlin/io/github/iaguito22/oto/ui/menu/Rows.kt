@@ -26,13 +26,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import android.os.SystemClock
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
@@ -136,15 +139,16 @@ val LocalPlaying = compositionLocalOf { false }
 
 /**
  * Las barras de «esta es la que suena»: botan mientras suena, cada una a su ritmo, y en pausa se quedan bajas y
- * quietas. Se mueven en el dibujo, sin recomponer la fila.
+ * quietas. Se mueven en el dibujo, sin recomponer la fila, en su propia capa y a ~30 fps ([withSlowFrameNanos]):
+ * a 120 Hz obligaban a pintar la hoja entera (cristal incluido) en cada fotograma mientras sonaba algo.
  */
 @Composable
 fun NowBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
-    val bars = remember { List(3) { Animatable(0.3f) } }
+    val bars = remember { List(3) { mutableFloatStateOf(0.3f) } }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(playing, lifecycleOwner) {
         if (!playing) {
-            bars.forEach { bar -> launch { bar.animateTo(0.3f, tween(260, easing = Motion.Standard)) } }
+            bars.forEach { bar -> launch { bar.glideTo(0.3f, 260) } }
             return@LaunchedEffect
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -153,23 +157,51 @@ fun NowBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
                     delay(i * 70L)
                     while (true) {
                         // Entre un 25 % y el alto entero, cada vez distinto, como un vúmetro.
-                        bar.animateTo(0.25f + Random.nextFloat() * 0.75f, tween(170 + Random.nextInt(170), easing = Motion.Standard))
+                        bar.glideTo(0.25f + Random.nextFloat() * 0.75f, 170 + Random.nextInt(170))
                     }
                 }
             }
         }
     }
     Box(
-        modifier.size(16.dp).drawBehind {
+        modifier.size(16.dp).graphicsLayer().drawBehind {
             val w = 3.dp.toPx()
             val gap = (size.width - 3 * w) / 2
             bars.forEachIndexed { i, bar ->
-                val h = size.height * bar.value
+                val h = size.height * bar.floatValue
                 drawRoundRect(color, Offset(i * (w + gap), size.height - h), Size(w, h), CornerRadius(w / 2))
             }
         },
     )
 }
+
+/** Lleva la barra a [target] en [ms] con la curva estándar, a ~30 fps. */
+private suspend fun MutableFloatState.glideTo(target: Float, ms: Int) {
+    val from = floatValue
+    var start = -1L
+    while (true) {
+        val done = withSlowFrameNanos { now ->
+            // El primer tic ya avanza: si no, cada tramo empezaba con un fotograma quieto.
+            if (start < 0) start = now - SLOW_FRAME_MS * 1_000_000L
+            val f = ((now - start) / 1e6f / ms).coerceIn(0f, 1f)
+            floatValue = from + (target - from) * Motion.Standard.transform(f)
+            f >= 1f
+        }
+        if (done) return
+    }
+}
+
+/**
+ * Un fotograma para las animaciones de reposo (el vinilo del DJ, las barras de la que suena): ~30 fps, en los mismos
+ * tics para todas, así caen en el mismo fotograma en vez de pedir uno cada una. Con una hoja abierta cada fotograma
+ * vuelve a pintar la pantalla entera; a 120 Hz era casi todo el trabajo de la GPU en reposo.
+ */
+internal suspend fun <R> withSlowFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R {
+    delay(SLOW_FRAME_MS - SystemClock.uptimeMillis() % SLOW_FRAME_MS)
+    return withFrameNanos(onFrame)
+}
+
+internal const val SLOW_FRAME_MS = 33L
 
 /** Carátula con el hueco ya pintado mientras carga, para que nada salte. */
 @Composable
@@ -182,7 +214,8 @@ fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
         radius == Radius.lg -> RowShapeLg
         else -> remember(radius) { RoundedCornerShape(radius) }
     }
-    val frame = modifier.size(size).clip(shape).background(c.field)
+    // El mosaico ya recorta y pinta el fondo de sus cuatro imágenes.
+    val frame = if (radius == 0.dp) modifier.size(size) else modifier.size(size).clip(shape).background(c.field)
     if (url.isNullOrBlank()) {
         Box(frame, contentAlignment = Alignment.Center) {
             Icon(painterResource(io.github.iaguito22.oto.R.drawable.ic_queue_music), null, Modifier.size(size * .44f), tint = c.textFaint)

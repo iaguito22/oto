@@ -811,6 +811,7 @@ object AudioAnalyzer {
         fun finish(
             cancelled: () -> Boolean = { false },
             onBeatProgress: ((done: Int, total: Int) -> Unit)? = null,
+            cancelHandle: io.github.iaguito22.oto.dj.beat.BeatCancelHandle? = null,
         ): AudioMetrics {
             if (countInFrame > frameSamples / 4) {
                 fullEnv.add(sqrt(fullSum / countInFrame).toFloat())
@@ -826,7 +827,7 @@ object AudioAnalyzer {
             val neural = beatSpec?.let { spec ->
                 beatResampler?.finish()
                 spec.finish()
-                NeuralBeats.track(spec, cancelled = cancelled, onProgress = onBeatProgress)
+                NeuralBeats.track(spec, cancelled = cancelled, onProgress = onBeatProgress, cancelHandle = cancelHandle)
             }
             beatSpec = null
             beatResampler = null

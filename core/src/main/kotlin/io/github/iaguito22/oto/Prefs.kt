@@ -253,8 +253,11 @@ class Prefs(
 
     /** Solo en la primera apertura tras actualizar. Las instalaciones nuevas tienen su bienvenida. */
     suspend fun shouldOfferStems(updating: Boolean): Boolean {
-        if (store.data.first()[STEM_INTRO_DONE] == true) return false
+        val saved = store.data.first()
+        if (saved[STEM_INTRO_DONE] == true) return false
         if (!updating) finishStemIntro(null)
+        // En la novedad, la mezcla inteligente parte de «No» salvo que ya se hubiera elegido (Iago, 20/12).
+        else if (saved[SMART_MIX_MODE] == null && saved[SMART_MIX] == null) setSmartMixMode(SmartMixMode.Off)
         return updating
     }
 

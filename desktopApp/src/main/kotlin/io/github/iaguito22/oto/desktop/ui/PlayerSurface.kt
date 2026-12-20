@@ -51,7 +51,7 @@ internal fun FineSlider(value:Float, onChange:(Float)->Unit, modifier:Modifier=M
     val hovered by interaction.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
     val emphasis = animateFloatAsState(if(expanded || hovered || dragging) 1f else 0f,tween(160),label="sliderHover")
-    // La mezcla entra sin saltos en cuanto se sabe dónde va a ser, y se queda dibujada mientras se desvanece.
+    // La mezcla entra sin saltos cuando ya está lista, y se queda dibujada mientras se desvanece.
     var lastMix by remember { mutableStateOf(mix) }
     if(mix != null) lastMix = mix
     val mixAlpha = animateFloatAsState(if(mix != null) 1f else 0f,tween(220),label="mixMark")
