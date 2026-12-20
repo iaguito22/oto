@@ -160,25 +160,33 @@ internal fun DjSlotRowDesktop(
             ) { shown ->
                 SlotText(shown, accent, onArtist.takeIf { shown.track.id == info.track.id }, announce = position == 0)
             }
-        }
-        if (badge != null || onVeto != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { badge?.invoke() }
-                if (onVeto != null) {
-                    Row(
-                        Modifier.clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.07f))
-                            .trackLink(onVeto, "Cambiar ${info.track.title} por otra")
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(MobileIcons.refresh, null, tint = Color.White.copy(alpha = 0.76f), modifier = Modifier.size(13.dp))
-                        Text("Otra", style = SlotSwapStyle, color = Color.White.copy(alpha = 0.82f))
-                    }
-                }
+            if (badge == null && onVeto != null) {
+                SwapPick(info, onVeto, iconOnly = compact)
             }
         }
+        if (badge != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { badge() }
+                if (onVeto != null) SwapPick(info, onVeto)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwapPick(info: DjPickInfo, onVeto: () -> Unit, iconOnly: Boolean = false) {
+    val label = "Cambiar ${info.track.title} por otra"
+    Row(
+        Modifier.clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.07f))
+            .trackLink(onVeto, label)
+            .padding(horizontal = 10.dp, vertical = if (iconOnly) 10.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(MobileIcons.refresh, if (iconOnly) label else null, tint = Color.White.copy(alpha = 0.76f),
+            modifier = Modifier.size(if (iconOnly) 16.dp else 13.dp))
+        if (!iconOnly) Text("Otra", style = SlotSwapStyle, color = Color.White.copy(alpha = 0.82f))
     }
 }
 

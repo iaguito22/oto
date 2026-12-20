@@ -17,9 +17,18 @@ internal class BridgeSeekLead(
     var reseekMs: Long = load(KEY_RESEEK)?.coerceIn(0L, MAX_MS) ?: DEFAULT_RESEEK_MS
         private set
 
+    data class InitialSeek(val targetMs: Long, val clamped: Boolean)
+
+    /** Posición inicial de B al saltar durante el puente; `clamped` indica que aún era pronto y se recortó a 0. */
+    fun planInitialSeek(handoffBTrackMs: Long, remainingBeforeDryB: Long, priorShiftB: Long): InitialSeek {
+        val raw = handoffBTrackMs - remainingBeforeDryB - priorShiftB + jumpMs
+        return if (raw < 0L) InitialSeek(0L, clamped = true) else InitialSeek(raw, clamped = false)
+    }
+
     /** B iba [errMs] por detrás de donde debía tras saltar: corrige el adelanto. Devuelve el de antes. */
-    fun learnJump(errMs: Long): Long {
+    fun learnJump(errMs: Long, clamped: Boolean = false): Long {
         val old = jumpMs
+        if (clamped) return old
         jumpMs = (jumpMs + (errMs * 0.6).roundToLong()).coerceIn(0L, MAX_MS)
         if (jumpMs != old) save(KEY_JUMP, jumpMs)
         return old

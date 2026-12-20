@@ -52,7 +52,8 @@ class DjScoutTest {
         assertEquals(listOf("b", "c", "d", "y"), DjScout.withShortlist(queue, shortlist, dataSaver = true, local = { it == "y" }))
         // Más descargas por canción en el Club (cuatro candidatas por hueco), salvo con Ahorro de datos.
         assertEquals(DjScout.CLUB_SCOUTS_PER_TRACK, DjScout.budget(club = true, dataSaver = false))
-        assertEquals(DjScout.SCOUTS_PER_TRACK, DjScout.budget(club = true, dataSaver = true))
+        assertEquals(0, DjScout.budget(club = true, dataSaver = true))
+        assertEquals(0, DjScout.budget(club = false, dataSaver = true))
         assertEquals(DjScout.SCOUTS_PER_TRACK, DjScout.budget(club = false, dataSaver = false))
         assertTrue(DjScout.CLUB_SCOUTS_PER_TRACK > DjScout.SCOUTS_PER_TRACK)
     }

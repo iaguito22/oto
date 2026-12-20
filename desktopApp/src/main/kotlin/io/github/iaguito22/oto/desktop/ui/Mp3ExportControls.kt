@@ -29,7 +29,7 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-internal fun Mp3ExportControls(downloads: DesktopDownloads) {
+internal fun Mp3ExportControls(downloads: DesktopDownloads, playback: (@Composable () -> Unit)? = null) {
     val entries by downloads.entries.collectAsState()
     val ready = remember(entries) { entries.values.filter { it.state == DesktopDownloads.State.Done }.sortedBy { it.title } }
     val scope = rememberCoroutineScope()
@@ -62,35 +62,53 @@ internal fun Mp3ExportControls(downloads: DesktopDownloads) {
             true
         } else false
     }) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(enabled = enabled, onClickLabel = if (expanded) "Cerrar selección" else "Elegir canciones") { expanded = !expanded }
-            .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp).background(colors.field, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.AudioFile, null, Modifier.size(21.dp), tint = if (enabled || busy) colors.accent else colors.textMuted)
+        if (playback != null && !busy) {
+            val exportButton: @Composable () -> Unit = {
+                TextButton(enabled = enabled, onClick = { expanded = !expanded }) {
+                    Icon(MobileIcons.download, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (expanded) "Cerrar selección" else "Exportar como MP3", style = OtoType.rowTitle)
+                }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(when {
-                    choosing -> "Elige la carpeta de destino"
-                    progress.running -> "Exportación MP3"
-                    else -> "Exportar como MP3"
-                }, style = OtoType.rowTitle, color = if (enabled || busy) colors.text else colors.textMuted)
-                Text(when {
-                    choosing -> "Guarda una copia de tu música"
-                    progress.running -> status.ifEmpty { "Preparando la exportación…" }
-                    ready.isEmpty() -> "Descarga una canción para exportarla"
-                    ready.size == 1 -> "1 canción disponible"
-                    expanded -> "Elige qué canciones guardar"
-                    else -> "Todas las canciones o una concreta"
-                }, style = OtoType.rowSub, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 450.dp) Row(verticalAlignment = Alignment.CenterVertically) {
+                    playback()
+                    Spacer(Modifier.weight(1f))
+                    exportButton()
+                } else Column { playback(); exportButton() }
             }
-            if (progress.running) TextButton(onClick = { downloads.mp3Export.cancel() }) {
-                Text("Cancelar", style = OtoType.rowSub)
-            }
-            else if (enabled) {
-                val angle by androidx.compose.animation.core.animateFloatAsState(if (expanded) 90f else 0f, Motion.spatialFast(), label = "mp3")
-                Icon(MobileIcons.chevronRight, null, Modifier.size(20.dp).rotate(angle), tint = colors.textMuted)
+        } else {
+            playback?.invoke()
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .clickable(enabled = enabled, onClickLabel = if (expanded) "Cerrar selección" else "Elegir canciones") { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(40.dp).background(colors.field, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.AudioFile, null, Modifier.size(21.dp), tint = if (enabled || busy) colors.accent else colors.textMuted)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(when {
+                        choosing -> "Elige la carpeta de destino"
+                        progress.running -> "Exportación MP3"
+                        else -> "Exportar como MP3"
+                    }, style = OtoType.rowTitle, color = if (enabled || busy) colors.text else colors.textMuted)
+                    Text(when {
+                        choosing -> "Guarda una copia de tu música"
+                        progress.running -> status.ifEmpty { "Preparando la exportación…" }
+                        ready.isEmpty() -> "Descarga una canción para exportarla"
+                        ready.size == 1 -> "1 canción disponible"
+                        expanded -> "Elige qué canciones guardar"
+                        else -> "Todas las canciones o una concreta"
+                    }, style = OtoType.rowSub, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (progress.running) TextButton(onClick = { downloads.mp3Export.cancel() }) {
+                    Text("Cancelar", style = OtoType.rowSub)
+                }
+                else if (enabled) {
+                    val angle by androidx.compose.animation.core.animateFloatAsState(if (expanded) 90f else 0f, Motion.spatialFast(), label = "mp3")
+                    Icon(MobileIcons.chevronRight, null, Modifier.size(20.dp).rotate(angle), tint = colors.textMuted)
+                }
             }
         }
         if (progress.running) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {

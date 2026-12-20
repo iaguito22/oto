@@ -39,6 +39,7 @@ internal const val FFMPEG_RESAMPLE_FILTER = "aresample=48000:filter_size=64:phas
 
 internal fun ffmpegPcmCommand(executable: String, input: File, offsetMs: Long): List<String> = listOf(
     executable, "-nostdin", "-v", "error",
+    "-threads", "1",
     "-ss", String.format(java.util.Locale.US, "%.3f", offsetMs / 1000.0),
     "-i", input.absolutePath, "-vn", "-ac", "2",
     "-af", FFMPEG_RESAMPLE_FILTER, "-f", "f32le", "pipe:1",
@@ -106,8 +107,13 @@ class DesktopAudioEngine(
     internal var createAnalysisConsumer: ((trackId: String, file: File) -> PcmAnalysisConsumer?)? = null
 
     @Volatile private var armedBridge: ArmedBridge? = null
+    internal var onBridgePlaybackChanged: () -> Unit = {}
     @Volatile var isPlayingBridge: Boolean = false
-        private set
+        internal set(value) {
+            if (field == value) return
+            field = value
+            onBridgePlaybackChanged()
+        }
     @Volatile private var lineTrackOriginFrames: Long = 0L
 
     internal fun armBridge(bridge: ArmedBridge) {
@@ -142,13 +148,6 @@ class DesktopAudioEngine(
     @Volatile private var beatFile: String? = null
     @Volatile private var beatLength = 0L
     private var beatJob: Job? = null
-    /** Hilo único a prioridad mínima para FFmpeg+ONNX en segundo plano: no roba CPU a AWT/Skia 120 Hz ni al audio. */
-    private val analyzeDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "oto-desktop-analyze").apply {
-            isDaemon = true
-            priority = Thread.MIN_PRIORITY
-        }
-    }.asCoroutineDispatcher()
 
     /**
      * Golpe de graves de lo que suena. La carátula lo lee cada ~20 ms y un bombo dura uno o dos trozos de
@@ -401,10 +400,12 @@ class DesktopAudioEngine(
                         }
                         currentCoroutineContext().ensureActive()
                         java.nio.file.Files.move(partial.toPath(), targetFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        io.github.iaguito22.oto.desktop.DesktopCache.trimAudioCacheThrottled(cacheDir, targetFile.name)
                     } finally {
                         partial.delete()
                     }
                 } else {
+                    runCatching { targetFile.setLastModified(System.currentTimeMillis()) }
                     _state.value = _state.value.copy(bufferedFraction = 1f)
                 }
                 currentCoroutineContext().ensureActive()
@@ -654,12 +655,12 @@ class DesktopAudioEngine(
                 var decoded = isContinuation
                 var prefillBytes = if (lineStarted) PREFILL_BYTES else 0
 
-                val ring12k = FloatArray(SYNC_RING_12K_LEN)
+                var ring12k: FloatArray? = null
                 var ringPos = 0
                 var ringFill = 0
                 var decSum = 0f
                 var decCount = 0
-                val tailBuf = ByteArray(SPLICE_FADE_BYTES)
+                var tailBuf: ByteArray? = null
                 var tailPos = 0
                 var tailFill = 0
                 var liveEndSourceMs = curOffsetMs.toDouble()
@@ -676,14 +677,15 @@ class DesktopAudioEngine(
                 }
 
                 fun appendSyncRing12k(floats: FloatArray, frames: Int) {
+                    val ring = ring12k ?: FloatArray(SYNC_RING_12K_LEN).also { ring12k = it }
                     for (f in 0 until frames) {
                         val fi = f * 2
                         decSum += (floats[fi] + floats[fi + 1]) * 0.5f
                         decCount++
                         if (decCount == 4) {
-                            ring12k[ringPos] = decSum * 0.25f
-                            ringPos = (ringPos + 1) % ring12k.size
-                            if (ringFill < ring12k.size) ringFill++
+                            ring[ringPos] = decSum * 0.25f
+                            ringPos = (ringPos + 1) % ring.size
+                            if (ringFill < ring.size) ringFill++
                             decSum = 0f
                             decCount = 0
                         }
@@ -709,13 +711,14 @@ class DesktopAudioEngine(
                     val outPcm = pcmOutScratch
                     processWithCuesFloat(floats, frames, outPcm, sourceStartMs)
                     if (needSync) {
-                        val copy = min(outBytesLen, tailBuf.size)
+                        val tb = tailBuf ?: ByteArray(SPLICE_FADE_BYTES).also { tailBuf = it }
+                        val copy = min(outBytesLen, tb.size)
                         val srcStart = outBytesLen - copy
                         for (i in 0 until copy) {
-                            tailBuf[tailPos] = outPcm[srcStart + i]
-                            tailPos = (tailPos + 1) % tailBuf.size
+                            tb[tailPos] = outPcm[srcStart + i]
+                            tailPos = (tailPos + 1) % tb.size
                         }
-                        tailFill = (tailFill + copy).coerceAtMost(tailBuf.size)
+                        tailFill = (tailFill + copy).coerceAtMost(tb.size)
                     }
                     AudioTap.write(line, outPcm, outBytesLen)
                     line.write(outPcm, 0, outBytesLen)
@@ -739,7 +742,8 @@ class DesktopAudioEngine(
                         val clamped = if (activeDurationMs > 0L) position.coerceAtMost(activeDurationMs) else position
                         livePositionMs = clamped
                         val nowNs = System.nanoTime()
-                        if (_state.value.buffering || nowNs - lastStateEmitNanos >= STATE_EMIT_INTERVAL_NS) {
+                        val emitIntervalNs = if (io.github.iaguito22.oto.desktop.RamSaver.isHidden) HIDDEN_STATE_EMIT_INTERVAL_NS else STATE_EMIT_INTERVAL_NS
+                        if (_state.value.buffering || nowNs - lastStateEmitNanos >= emitIntervalNs) {
                             lastStateEmitNanos = nowNs
                             _state.value = _state.value.copy(buffering = false, positionMs = clamped)
                         }
@@ -766,7 +770,7 @@ class DesktopAudioEngine(
                 suspend fun runArmedBridge(armed: ArmedBridge): Boolean {
                     val bridge = armed.bridge
                     val preSpec = bridge.spec
-                    val live12k = orderedRing(ring12k, ringPos, ringFill)
+                    val live12k = ring12k?.let { orderedRing(it, ringPos, ringFill) } ?: FloatArray(0)
                     val liveLenMs = (live12k.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
                     val liveOriginMs = (liveEndSourceMs - liveLenMs).roundToLong()
                     val anchorMs = (liveEndSourceMs.roundToLong() - 420L).coerceAtLeast(liveOriginMs + 40L)
@@ -791,7 +795,7 @@ class DesktopAudioEngine(
                     val bridgeStartOut = bridge.stereoPcm
                     var bFrame = bridgeStartFrame
                     if (crossFrames > 0) {
-                        val tailOrdered = orderedTail(tailBuf, tailPos, tailFill)
+                        val tailOrdered = tailBuf?.let { orderedTail(it, tailPos, tailFill) } ?: ByteArray(0)
                         val tailOffsetFrames = (tailOrdered.size / 4) - crossFrames
                         val scaleNow = armed.volumeScale()
                         val splicePcm = ByteArray(crossFrames * 4)
@@ -865,7 +869,7 @@ class DesktopAudioEngine(
                                                 refOriginMs = armed.syncRefBOriginMs,
                                                 anchorMs = corrAnchorMs,
                                                 windowMs = 340L,
-                                                maxShiftMs = 260,
+                                                maxShiftMs = 450,
                                             )
                                             if (bCorr != null && bCorr.second >= 0.25) bShift = bCorr.first
                                         }
@@ -994,9 +998,12 @@ class DesktopAudioEngine(
                     }
                 }
 
-                proc.inputStream.buffered().use { input ->
-                    val f32Bytes = ByteArray(CHUNK_F32_BYTES)
-                    val f32Floats = FloatArray(CHUNK_FRAMES * 2)
+                proc.inputStream.buffered(MAX_CHUNK_F32_BYTES).use { input ->
+                    val f32Bytes = ByteArray(MAX_CHUNK_F32_BYTES)
+                    val f32Floats = FloatArray(MAX_CHUNK_FRAMES * 2)
+                    val onStretched: (FloatArray, Int) -> Unit = { outFloats, outFrames ->
+                        writeChunkFloats(outFloats, outFrames)
+                    }
                     var carry = 0
                     while (currentCoroutineContext().isActive && currentProcess === proc && currentLine === line) {
                         val armed = armedBridge
@@ -1021,10 +1028,19 @@ class DesktopAudioEngine(
                             }
                         }
 
-                        val n = input.read(f32Bytes, carry, f32Bytes.size - carry)
-                        if (n < 0) break
-                        val avail = carry + n
-                        if (avail == 0) continue
+                        val targetBytes = when {
+                            armed != null || isPlayingBridge || targetTempo != 1f || !mixBands.isNeutral || cues.isNotEmpty() -> CHUNK_F32_BYTES
+                            io.github.iaguito22.oto.desktop.RamSaver.isHidden -> HIDDEN_CHUNK_F32_BYTES
+                            else -> NORMAL_CHUNK_F32_BYTES
+                        }
+                        var avail = carry
+                        while (avail < targetBytes) {
+                            val n = input.read(f32Bytes, avail, targetBytes - avail)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            avail += n
+                        }
+                        if (avail == 0) break
                         currentCoroutineContext().ensureActive()
                         if (currentProcess !== proc || currentLine !== line) return
                         val frames = avail / 8
@@ -1041,9 +1057,7 @@ class DesktopAudioEngine(
                                 f32Floats[fi++] = if (sample.isFinite()) sample else 0f
                                 bi += 4
                             }
-                            timeStretch.processFloats(f32Floats, frames) { outFloats, outFrames ->
-                                writeChunkFloats(outFloats, outFrames)
-                            }
+                            timeStretch.processFloats(f32Floats, frames, onStretched)
                         }
                         val rem = avail - usedBytes
                         if (rem > 0) System.arraycopy(f32Bytes, usedBytes, f32Bytes, 0, rem)
@@ -1272,10 +1286,16 @@ class DesktopAudioEngine(
 
     companion object {
         private const val MIN_PLAYABLE_BYTES = 64 * 1024L
-        private const val LINE_BUFFER_BYTES = 24576 // 128 ms a 48 kHz estéreo 16-bit
-        private const val CHUNK_BYTES = 2048 // 10,67 ms (512 frames) por bloque
+        private const val LINE_BUFFER_BYTES = 32768 // ~170 ms a 48 kHz estéreo 16-bit
+        private const val CHUNK_BYTES = 2048 // 10,67 ms (512 frames) por bloque (puentes/EQ/WSOLA)
         private const val CHUNK_FRAMES = CHUNK_BYTES / 4
         private const val CHUNK_F32_BYTES = CHUNK_FRAMES * 8
+        private const val NORMAL_CHUNK_FRAMES = 1024 // 21,3 ms en reproducción normal visible (2× menos despertares)
+        private const val NORMAL_CHUNK_F32_BYTES = NORMAL_CHUNK_FRAMES * 8
+        private const val HIDDEN_CHUNK_FRAMES = 2048 // 42,7 ms en bandeja (4× menos despertares)
+        private const val HIDDEN_CHUNK_F32_BYTES = HIDDEN_CHUNK_FRAMES * 8
+        private const val MAX_CHUNK_FRAMES = HIDDEN_CHUNK_FRAMES
+        private const val MAX_CHUNK_F32_BYTES = HIDDEN_CHUNK_F32_BYTES
         private const val PREFILL_BYTES = 12288 // ~64 ms precargados antes de arrancar la línea (evita underruns al abrir mezcla)
         private const val MICRO_FADE_IN_FRAMES = 192 // 4 ms de entrada suave al arrancar/buscar
         private const val SYNC_RING_12K_LEN = 36_000 // ~3 s a 12 kHz para alinear el empalme de puente
@@ -1284,7 +1304,15 @@ class DesktopAudioEngine(
         private const val BRIDGE_SPLICE_MARGIN_MS = 600.0
         /** Trozos de 10,7 ms que mira [beat]: ~32 ms, algo más que lo que tarda la carátula entre lecturas. */
         private const val BEAT_WINDOW = 3
-        /** Intervalo mínimo entre emisiones de `positionMs` al StateFlow de UI (~5,5 Hz en lugar de 94 Hz). */
-        private const val STATE_EMIT_INTERVAL_NS = 180_000_000L
+        /** Hilo único compartido entre ambos decks a prioridad mínima: evita dos FFmpeg+ONNX en paralelo. */
+        private val analyzeDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "oto-desktop-analyze").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+            }
+        }.asCoroutineDispatcher()
+        /** Intervalo mínimo entre emisiones de `positionMs` al StateFlow de UI (~2,5 Hz visible / ~0,67 Hz en bandeja). */
+        private const val STATE_EMIT_INTERVAL_NS = 400_000_000L
+        private const val HIDDEN_STATE_EMIT_INTERVAL_NS = 1_500_000_000L
     }
 }

@@ -6,9 +6,11 @@ import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.DjTempoMatch
 import io.github.iaguito22.oto.dj.LyricLoopPlanSpec
+import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.dj.RenderedDjBridge
 import io.github.iaguito22.oto.dj.StemTransitionRole
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
+import io.github.iaguito22.oto.dj.stems.StemDiskCache
 import io.github.iaguito22.oto.dj.stems.StemModelManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -90,6 +92,11 @@ internal data class LongBridgeJob(
     val gainB: Float,
     val cacheKeyBase: String,
     val stemsDir: File,
+    /** Carpeta de caché LRU en disco para reutilizar stems ya separados entre sesiones y con el proceso principal. */
+    val stemsCacheDir: File? = null,
+    /** IDs de pista A y B para claves de caché canónicas compartidas con [StemDiskCache]. */
+    val trackIdA: String? = null,
+    val trackIdB: String? = null,
     /** Plazo para separar los stems (ms). Pasado este plazo y [LongBridgeWorker.OVERHEAD_MS], el proceso se cierra solo. */
     val budgetMs: Long,
     /** El Oto que lo lanzó: si se cierra, este también. */
@@ -253,6 +260,11 @@ internal object LongBridgeCodec {
         .flt("gainB", j.gainB)
         .put("cacheKeyBase", j.cacheKeyBase)
         .put("stemsDir", j.stemsDir.absolutePath)
+        .apply {
+            j.stemsCacheDir?.let { put("stemsCacheDir", it.absolutePath) }
+            j.trackIdA?.let { put("trackIdA", it) }
+            j.trackIdB?.let { put("trackIdB", it) }
+        }
         .put("budgetMs", j.budgetMs)
         .put("parentPid", j.parentPid)
         .put("stems", j.stems)
@@ -267,6 +279,9 @@ internal object LongBridgeCodec {
         gainB = o.flt("gainB"),
         cacheKeyBase = o.getString("cacheKeyBase"),
         stemsDir = File(o.getString("stemsDir")),
+        stemsCacheDir = o.optString("stemsCacheDir", "").takeIf { it.isNotBlank() }?.let(::File),
+        trackIdA = o.optString("trackIdA", "").takeIf { it.isNotBlank() },
+        trackIdB = o.optString("trackIdB", "").takeIf { it.isNotBlank() },
         budgetMs = o.getLong("budgetMs"),
         parentPid = o.getLong("parentPid"),
         stems = o.getBoolean("stems"),
@@ -293,6 +308,7 @@ internal object LongBridgeWorker {
     private const val MAIN_CLASS = "io.github.iaguito22.oto.desktop.MainKt"
     private const val JOB = "job.json"
     private const val RESULT = "result.json"
+    private const val PROGRESS = "progress.txt"
     private const val PCM = "bridge.f32"
     private const val SYNC = "sync12.f32"
     private const val ARGS = "cp.args"
@@ -338,6 +354,28 @@ internal object LongBridgeWorker {
         exitProcess(code)
     }
 
+    private fun writeProgress(dir: File, stage: MixPrepStage, done: Int? = null, total: Int? = null) {
+        runCatching {
+            val tmp = File(dir, "$PROGRESS.tmp")
+            tmp.writeText("${stage.name}|${done ?: -1}|${total ?: -1}")
+            val dst = File(dir, PROGRESS)
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun readProgress(dir: File): Triple<MixPrepStage, Int?, Int?>? {
+        val f = File(dir, PROGRESS).takeIf { it.isFile } ?: return null
+        val parts = runCatching { f.readText().trim().split('|') }.getOrNull() ?: return null
+        if (parts.size < 3) return null
+        val stage = runCatching { MixPrepStage.valueOf(parts[0]) }.getOrNull() ?: return null
+        val done = parts[1].toIntOrNull()?.takeIf { it >= 0 }
+        val total = parts[2].toIntOrNull()?.takeIf { it > 0 }
+        return Triple(stage, done, total)
+    }
+
     private fun work(dir: File): Int {
         Timber.plant(Timber.DebugTree())
         val t0 = System.nanoTime()
@@ -345,6 +383,7 @@ internal object LongBridgeWorker {
         guard(job)
         val spec = job.spec
         return runBlocking {
+            writeProgress(dir, MixPrepStage.DecodingSlices)
             val (sliceA, sliceB) = decodeBridgeSlices(spec, job.outFile, job.inFile, job.outgoingDurMs, job.inDurMs)
                 ?: return@runBlocking 3.also { System.err.println("Sin audio de A o de B") }
             var stemsA: SeparatedStems? = null
@@ -352,7 +391,8 @@ internal object LongBridgeWorker {
             var stemsMs = 0L
             var perChunk: Long? = null
             if (job.stems && DjBridgeRenderer.wantsStems(spec)) {
-                val separator = DesktopOnnxStemSeparator(StemModelManager(job.stemsDir))
+                val diskCache = job.stemsCacheDir?.let { StemDiskCache(it, StemDiskCache.DEFAULT_DESKTOP_MAX_BYTES) }
+                val separator = DesktopOnnxStemSeparator(StemModelManager(job.stemsDir), diskCache = diskCache)
                 try {
                     if (!separator.isAvailable) return@runBlocking 4.also { System.err.println("Sin modelo de stems") }
                     val leftMs = job.budgetMs - (System.nanoTime() - t0) / 1_000_000L
@@ -367,6 +407,9 @@ internal object LongBridgeWorker {
                         separator = separator,
                         cacheKeyBase = job.cacheKeyBase,
                         timeoutMs = leftMs,
+                        trackIdA = job.trackIdA,
+                        trackIdB = job.trackIdB,
+                        onProgress = { done, total -> writeProgress(dir, MixPrepStage.SeparatingStems, done, total) },
                     )
                     stemsMs = (System.nanoTime() - ts) / 1_000_000L
                     perChunk = separator.msPerChunk
@@ -381,6 +424,7 @@ internal object LongBridgeWorker {
                     separator.close()
                 }
             }
+            writeProgress(dir, MixPrepStage.RenderingBridge)
             val r = DjBridgeRenderer.renderSliceBridge(
                 spec = spec,
                 sliceA = sliceA.stereoPcm,
@@ -392,6 +436,7 @@ internal object LongBridgeWorker {
                 stemsA = stemsA,
                 stemsB = stemsB,
             )
+            writeProgress(dir, MixPrepStage.Arming)
             val (sync, syncOrigin) = bridgeSyncRef(r, sliceB)
             writeFloats(File(dir, PCM), r.stereoPcm)
             writeFloats(File(dir, SYNC), sync)
@@ -442,6 +487,7 @@ internal object LongBridgeWorker {
         job: LongBridgeJob,
         parent: File,
         launch: Launch? = launch(),
+        onProgress: ((stage: MixPrepStage, done: Int?, total: Int?) -> Unit)? = null,
         onFail: (String) -> Unit = {},
     ): LongBridgeResult? {
         if (launch == null) return null.also { onFail("no se sabe lanzar otro Oto") }
@@ -460,7 +506,17 @@ internal object LongBridgeWorker {
             pb.start()
         }
         try {
-            while (process.isAlive) delay(100L)
+            var lastReported: Triple<MixPrepStage, Int?, Int?>? = null
+            while (process.isAlive) {
+                if (onProgress != null) {
+                    val cur = readProgress(dir)
+                    if (cur != null && cur != lastReported) {
+                        lastReported = cur
+                        onProgress(cur.first, cur.second, cur.third)
+                    }
+                }
+                delay(100L)
+            }
             return withContext(Dispatchers.IO) {
                 val code = process.exitValue()
                 val result = if (code == 0) runCatching { readResult(dir) }.getOrNull() else null

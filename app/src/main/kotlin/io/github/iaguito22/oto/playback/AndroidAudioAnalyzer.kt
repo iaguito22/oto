@@ -66,11 +66,10 @@ class AndroidAudioAnalyzer(
                 val have = contiguousCachedPrefix(sourceCache, key)
                 val before = triedBytes[trackId]
                 val total = ContentMetadata.getContentLength(sourceCache.getContentMetadata(key))
-                val whole = total > 0 && have >= total
                 // Máximo 1 análisis parcial al principio y el definitivo al completarse (evita 6–10 decodificaciones completas por tema).
-                if (!needsUpgrade && before != null && !(whole && have > before)) return@withContext existing
-                triedBytes[trackId] = have
+                if (!shouldAnalyzePrefix(needsUpgrade, have, total, before)) return@withContext existing
                 val metrics = decodeAndAnalyze(trackId, sourceCache, key) ?: return@withContext existing
+                triedBytes[trackId] = have
                 if (existing != null && existing.analyzedMs > metrics.analyzedMs && metrics.analysisVersion <= existing.analysisVersion) return@withContext existing
                 analysisCache.put(metrics)
                 analysisCache.save()
@@ -87,6 +86,15 @@ class AndroidAudioAnalyzer(
         } finally {
             inFlight.remove(trackId)
         }
+    }
+
+    /**
+     * Lo que hay seguido desde el principio de [trackId] en la caché de audio (con su clave o con el id) y su tamaño
+     * total (-1 si aún no se sabe): para esperar a su principio antes de analizarlo.
+     */
+    fun cachedHead(trackId: String, cacheKey: String): Pair<Long, Long> {
+        val key = if (cacheKey != trackId && contiguousCachedPrefix(audioCache, trackId) > contiguousCachedPrefix(audioCache, cacheKey)) trackId else cacheKey
+        return contiguousCachedPrefix(audioCache, key) to ContentMetadata.getContentLength(audioCache.getContentMetadata(key))
     }
 
     private fun selectLocalSource(trackId: String, cacheKey: String): Pair<Cache, String>? {
@@ -301,6 +309,12 @@ class AndroidAudioAnalyzer(
         private const val MAX_ANALYZE_SECONDS = 720L
         private const val TIMEOUT_US = 5_000L
         private const val MAX_EOS_IDLE_TRIES = 400
+
+        internal fun shouldAnalyzePrefix(needsUpgrade: Boolean, have: Long, total: Long, before: Long?): Boolean {
+            if (needsUpgrade || before == null) return true
+            val whole = total > 0 && have >= total
+            return whole && have > before
+        }
 
         fun contiguousCachedPrefix(cache: Cache, key: String): Long {
             var pos = 0L

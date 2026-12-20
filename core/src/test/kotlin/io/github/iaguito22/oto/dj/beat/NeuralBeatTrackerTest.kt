@@ -173,4 +173,32 @@ class NeuralBeatTrackerTest {
         assertEquals(1f, l.downbeat[2976], 0f)
         assertEquals(1f, l.downbeat[n - 1], 0f)
     }
+
+    @Test fun `el modelo paralelo da los mismos logits bit a bit y reporta progreso`() {
+        val spec = BeatLogMel()
+        val rnd = java.util.Random(19)
+        repeat(22_050 * 95) { spec.push((rnd.nextFloat() - 0.5f) * 0.4f) }
+        spec.finish()
+        fun eval(input: FloatArray): BeatLogits = BeatLogits(
+            beat = FloatArray(NeuralBeatTracker.CHUNK) { t -> input[t * BeatLogMel.N_MELS] * 1.25f - 0.1f },
+            downbeat = FloatArray(NeuralBeatTracker.CHUNK) { t -> input[t * BeatLogMel.N_MELS + 3] * 0.75f },
+        )
+        val seq = NeuralBeatTracker.logits(spec, BeatActivationModel(::eval))!!
+        val progress = java.util.Collections.synchronizedList(ArrayList<Pair<Int, Int>>())
+        val parModel = object : ParallelBeatModel {
+            override val maxConcurrency: Int = 4
+            override fun run(spect: FloatArray): BeatLogits = eval(spect)
+        }
+        val par = NeuralBeatTracker.logits(spec, parModel) { d, tot -> progress += d to tot }!!
+        assertEquals(seq.beat.size, par.beat.size)
+        for (i in seq.beat.indices) {
+            assertEquals("beat[$i]", seq.beat[i], par.beat[i], 0f)
+            assertEquals("downbeat[$i]", seq.downbeat[i], par.downbeat[i], 0f)
+        }
+        val total = NeuralBeatTracker.chunkStarts(spec.frameCount).size
+        assertTrue("Debe haber varios trozos (fue $total)", total >= 3)
+        assertEquals(0 to total, progress.first())
+        assertEquals(total to total, progress.last())
+        assertEquals(total + 1, progress.size)
+    }
 }

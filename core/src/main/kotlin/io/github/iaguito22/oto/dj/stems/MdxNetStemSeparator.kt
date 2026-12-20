@@ -41,6 +41,7 @@ class MdxNetStemSeparator(
     private val maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
     private val threadSetup: (() -> Unit)? = null,
     private val diskCache: StemDiskCache? = null,
+    private val usePipelinedStft: () -> Boolean = { false },
 ) : StemSeparator {
     private val mutex = Mutex()
     private val cache = object : LinkedHashMap<String, SeparatedStems>(4, 0.75f, true) {
@@ -100,13 +101,25 @@ class MdxNetStemSeparator(
         sampleRate: Int,
         cacheKey: String?,
         timeoutMs: Long,
+    ): SeparatedStems? = separateWithProgress(stereoPcm, sampleRate, cacheKey, timeoutMs, onChunkProgress = null)
+
+    override suspend fun separateWithProgress(
+        stereoPcm: FloatArray,
+        sampleRate: Int,
+        cacheKey: String?,
+        timeoutMs: Long,
+        onChunkProgress: ((done: Int, total: Int) -> Unit)?,
     ): SeparatedStems? {
         if (closed || stereoPcm.size < 4 || sampleRate <= 0) return null
         val modelFile = modelManager.modelPathIfReady() ?: return null
         val modelVer = modelVersion(modelFile)
+        val estTotalChunks = StemTiming.chunksFor(stereoPcm.size / 2L * 1_000L / sampleRate.coerceAtLeast(1)).coerceAtLeast(1)
         if (!cacheKey.isNullOrBlank()) {
             synchronized(cache) { cache[cacheKey] }?.let { cached ->
-                if (cached.sampleRate == sampleRate && cached.vocals.size == stereoPcm.size) return cached
+                if (cached.sampleRate == sampleRate && cached.vocals.size == stereoPcm.size) {
+                    onChunkProgress?.invoke(estTotalChunks, estTotalChunks)
+                    return cached
+                }
             }
             if (diskCache != null) {
                 val fromDisk = withContext(Dispatchers.IO) {
@@ -114,6 +127,7 @@ class MdxNetStemSeparator(
                 }
                 if (fromDisk != null) {
                     synchronized(cache) { cache[cacheKey] = fromDisk }
+                    onChunkProgress?.invoke(estTotalChunks, estTotalChunks)
                     return fromDisk
                 }
             }
@@ -135,7 +149,10 @@ class MdxNetStemSeparator(
                             if (closed || cancelled.get()) return@withLock null
                             if (!cacheKey.isNullOrBlank()) {
                                 synchronized(cache) { cache[cacheKey] }?.let { cached ->
-                                    if (cached.sampleRate == sampleRate && cached.vocals.size == stereoPcm.size) return@withLock cached
+                                    if (cached.sampleRate == sampleRate && cached.vocals.size == stereoPcm.size) {
+                                        onChunkProgress?.invoke(estTotalChunks, estTotalChunks)
+                                        return@withLock cached
+                                    }
                                 }
                             }
                             val activeRunner = ensureRunner(modelFile)
@@ -155,6 +172,8 @@ class MdxNetStemSeparator(
                                     runner = activeRunner,
                                     isCancelled = { cancelled.get() || closed || activeJob?.isCancelled == true },
                                     scratch = scratch,
+                                    onChunkProgress = onChunkProgress,
+                                    pipelineStft = usePipelinedStft(),
                                 )
                             } finally {
                                 // Soltar ~22 MB de scratch inmediatamente tras separar (recrearlo cuesta <1 ms).
@@ -358,6 +377,8 @@ class MdxNetStemSeparator(
             compensate: Float = COMPENSATE,
             isCancelled: () -> Boolean,
             scratch: ChunkScratch? = null,
+            onChunkProgress: ((done: Int, total: Int) -> Unit)? = null,
+            pipelineStft: Boolean = false,
         ): SeparatedStems? {
             if (isCancelled()) return null
             val shape = runner.inputShape
@@ -381,6 +402,7 @@ class MdxNetStemSeparator(
             val inst44kStereo = FloatArray(frames44k * 2)
 
             if (frames44k <= chunkFrames) {
+                onChunkProgress?.invoke(0, 1)
                 val paddedL = work.outL
                 val paddedR = work.outR
                 for (i in 0 until frames44k) {
@@ -400,6 +422,7 @@ class MdxNetStemSeparator(
                     inst44kStereo[i * 2] = work.outL[i] * compensate
                     inst44kStereo[i * 2 + 1] = work.outR[i] * compensate
                 }
+                onChunkProgress?.invoke(1, 1)
             } else {
                 val overlap = CHUNK_OVERLAP_FRAMES.coerceAtMost(chunkFrames / 3)
                 val trim = CHUNK_EDGE_TRIM.coerceAtMost(overlap / 3)
@@ -408,33 +431,38 @@ class MdxNetStemSeparator(
                 val blendTable = FloatArray(blendLen) { k ->
                     (0.5 * (1.0 - cos(PI * k.toDouble() / blendLen))).toFloat()
                 }
-                val paddedL = work.outL
-                val paddedR = work.outR
-
-                var start = 0
-                var firstChunk = true
-                while (start < frames44k) {
-                    if (isCancelled()) return null
-                    val available = min(chunkFrames, frames44k - start)
-                    val base2 = start * 2
-                    for (i in 0 until available) {
-                        paddedL[i] = mix44k[base2 + i * 2]
-                        paddedR[i] = mix44k[base2 + i * 2 + 1]
+                val starts = ArrayList<Int>()
+                val availables = ArrayList<Int>()
+                run {
+                    var s = 0
+                    while (s < frames44k) {
+                        starts += s
+                        availables += min(chunkFrames, frames44k - s)
+                        if (s + chunkFrames >= frames44k) break
+                        s += step
                     }
-                    if (available < chunkFrames) {
-                        paddedL.fill(0f, available, chunkFrames)
-                        paddedR.fill(0f, available, chunkFrames)
+                }
+                val totalChunks = starts.size
+                onChunkProgress?.invoke(0, totalChunks)
+
+                fun fillChunkPcm(chunkIdx: Int, dstL: FloatArray, dstR: FloatArray) {
+                    val base2 = starts[chunkIdx] * 2
+                    val avail = availables[chunkIdx]
+                    for (i in 0 until avail) {
+                        dstL[i] = mix44k[base2 + i * 2]
+                        dstR[i] = mix44k[base2 + i * 2 + 1]
                     }
+                    if (avail < chunkFrames) {
+                        dstL.fill(0f, avail, chunkFrames)
+                        dstR.fill(0f, avail, chunkFrames)
+                    }
+                }
 
-                    val lastChunk = start + chunkFrames >= frames44k
-                    val spec = stftStereoChunk(paddedL, paddedR, nFft, hop, dimF, dimT, fft, window, work)
-                    if (isCancelled()) return null
-                    val outSpec = runner.runInto(spec, tensorShape, work.spec, shrinkArena = lastChunk)
-                    if (isCancelled()) return null
-                    istftStereoChunkInto(outSpec, dimF, dimT, nFft, hop, fft, window, available, work, work.outL, work.outR)
-                    val outL = work.outL
-                    val outR = work.outR
-
+                fun accumulateChunk(chunkIdx: Int, outL: FloatArray, outR: FloatArray) {
+                    val start = starts[chunkIdx]
+                    val available = availables[chunkIdx]
+                    val firstChunk = chunkIdx == 0
+                    val lastChunk = chunkIdx == totalChunks - 1
                     val localStart = if (firstChunk) 0 else trim
                     val localEnd = if (lastChunk) available else min(available, chunkFrames - trim)
                     val fadeInEnd = trim + blendLen
@@ -453,9 +481,98 @@ class MdxNetStemSeparator(
                         inst44kStereo[gIdx] += outL[local] * gain
                         inst44kStereo[gIdx + 1] += outR[local] * gain
                     }
-                    if (lastChunk) break
-                    firstChunk = false
-                    start += step
+                }
+
+                if (!pipelineStft || totalChunks < 2) {
+                    // Camino compacto (Android y CPU puro): 1 solo buffer `work.spec` (0 MB y 0 hilos extra).
+                    for (c in 0 until totalChunks) {
+                        if (isCancelled()) return null
+                        val lastChunk = c == totalChunks - 1
+                        fillChunkPcm(c, work.outL, work.outR)
+                        stftStereoChunkInto(work.outL, work.outR, nFft, hop, dimF, dimT, fft, window, work, work.spec)
+                        if (isCancelled()) return null
+                        val outSpec = runner.runInto(work.spec, tensorShape, work.spec, shrinkArena = lastChunk)
+                        if (isCancelled()) return null
+                        istftStereoChunkInto(
+                            outSpec, dimF, dimT, nFft, hop, fft, window,
+                            availables[c], work, work.outL, work.outR,
+                        )
+                        accumulateChunk(c, work.outL, work.outR)
+                        onChunkProgress?.invoke(c + 1, totalChunks)
+                    }
+                } else {
+                    // Camino solapado (opt-in para GPU rápida en escritorio): solapa STFT(c+1)+ISTFT(c-1) mientras
+                    // corre ONNX en el trozo c; orden estricto de mezcla y salida bit a bit idéntica.
+                    val specLen = 4 * dimF * dimT
+                    var onnxInBuf = work.spec
+                    var onnxOutBuf = FloatArray(specLen)
+                    var stagedInBuf = FloatArray(specLen)
+                    var stagedOutBuf = FloatArray(specLen)
+                    val helperExec = Executors.newSingleThreadExecutor { r ->
+                        Thread(r, "oto-stems-stft").apply {
+                            isDaemon = true
+                            priority = (Thread.NORM_PRIORITY - 1).coerceAtLeast(Thread.MIN_PRIORITY)
+                        }
+                    }
+                    var activeFuture: java.util.concurrent.Future<*>? = null
+                    try {
+                        fillChunkPcm(0, work.outL, work.outR)
+                        stftStereoChunkInto(work.outL, work.outR, nFft, hop, dimF, dimT, fft, window, work, onnxInBuf)
+                        for (c in 0 until totalChunks) {
+                            if (isCancelled()) return null
+                            val lastChunk = c == totalChunks - 1
+                            val prevIdx = c - 1
+                            val nextIdx = c + 1
+                            val prevSpecRef = stagedOutBuf
+                            val nextSpecRef = stagedInBuf
+                            activeFuture = if (prevIdx >= 0 || nextIdx < totalChunks) {
+                                helperExec.submit {
+                                    if (prevIdx >= 0 && !isCancelled()) {
+                                        istftStereoChunkInto(
+                                            prevSpecRef, dimF, dimT, nFft, hop, fft, window,
+                                            availables[prevIdx], work, work.outL, work.outR,
+                                        )
+                                        accumulateChunk(prevIdx, work.outL, work.outR)
+                                    }
+                                    if (nextIdx < totalChunks && !isCancelled()) {
+                                        fillChunkPcm(nextIdx, work.outL, work.outR)
+                                        stftStereoChunkInto(
+                                            work.outL, work.outR, nFft, hop, dimF, dimT, fft, window, work, nextSpecRef,
+                                        )
+                                    }
+                                }
+                            } else null
+
+                            val outSpec = runner.runInto(onnxInBuf, tensorShape, onnxOutBuf, shrinkArena = lastChunk)
+                            activeFuture?.get()
+                            activeFuture = null
+                            if (isCancelled()) return null
+
+                            if (outSpec === onnxOutBuf) {
+                                val tmpOut = stagedOutBuf
+                                stagedOutBuf = onnxOutBuf
+                                onnxOutBuf = tmpOut
+                            } else {
+                                outSpec.copyInto(stagedOutBuf, 0, 0, min(outSpec.size, stagedOutBuf.size))
+                            }
+                            if (nextIdx < totalChunks) {
+                                val tmpIn = onnxInBuf
+                                onnxInBuf = stagedInBuf
+                                stagedInBuf = tmpIn
+                            }
+                            onChunkProgress?.invoke(c + 1, totalChunks)
+                        }
+                        if (isCancelled()) return null
+                        val lastIdx = totalChunks - 1
+                        istftStereoChunkInto(
+                            stagedOutBuf, dimF, dimT, nFft, hop, fft, window,
+                            availables[lastIdx], work, work.outL, work.outR,
+                        )
+                        accumulateChunk(lastIdx, work.outL, work.outR)
+                    } finally {
+                        activeFuture?.cancel(true)
+                        helperExec.shutdownNow()
+                    }
                 }
             }
 
@@ -505,14 +622,30 @@ class MdxNetStemSeparator(
             window: DoubleArray,
             scratch: ChunkScratch? = null,
         ): FloatArray {
+            val out = scratch?.spec ?: FloatArray(4 * dimF * dimT)
+            stftStereoChunkInto(left, right, nFft, hop, dimF, dimT, fft, window, scratch, out)
+            return out
+        }
+
+        private fun stftStereoChunkInto(
+            left: FloatArray,
+            right: FloatArray,
+            nFft: Int,
+            hop: Int,
+            dimF: Int,
+            dimT: Int,
+            fft: DjDsp.MixedRadixFft,
+            window: DoubleArray,
+            scratch: ChunkScratch?,
+            out: FloatArray,
+        ) {
             val pad = nFft / 2
             val chunkLen = max(left.size, right.size)
             val paddedLen = (dimT - 1) * hop + nFft
             val plane = dimF * dimT
-            val out = scratch?.spec ?: FloatArray(4 * plane)
             if (chunkLen <= 0) {
                 out.fill(0f)
-                return out
+                return
             }
             val padL = scratch?.bufL ?: DoubleArray(paddedLen)
             val padR = scratch?.bufR ?: DoubleArray(paddedLen)
@@ -572,7 +705,6 @@ class MdxNetStemSeparator(
                 }
                 t0 += tBlock
             }
-            return out
         }
 
         /**

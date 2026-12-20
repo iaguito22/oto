@@ -72,6 +72,31 @@ class DjClubSelectorTest {
         )
     }
 
+    @Test
+    fun cleanMixesCanKeepTheSameArtistForSeveralTracks() = runBlocking {
+        val cache = AudioAnalysisCache(file = null)
+        val profile = Profile(lists(), emptyList(), emptyList(), emptyList(), now, utc)
+        val dj = Dj(profile, noCatalog, Memory(null), this, Random(1003), mode = DjMode.Club,
+            analysisCache = cache, genreOf = { "Club" })
+        fun steady(id: String) = metrics(id, 120.0).let { m ->
+            m.copy(lastSoundMs = 199_600L, outroStartMs = 190_000L, bars = List(100) { i ->
+                m.bars.first().copy(startMs = i * 2_000L, endMs = (i + 1) * 2_000L,
+                    localBpm = 120.0, kickSteady = 0.88, kickOnBeat = 0.90)
+            })
+        }
+        for (artist in artists) for (i in 1..6) {
+            val id = "$artist-$i"
+            cache.put(if (artist == "ana") steady(id) else metrics(id, 156.0))
+        }
+        dj.selectionContext = DjSelectionContext(stems = true)
+        val style = DjClubSelector.plannedStyle(steady("ana-1"), steady("ana-2"), null, null,
+            200_000L, 200_000L, dj.selectionContext)
+        assertTrue("Se necesita un puente limpio: $style", DjClubSelector.judge(4, style)?.clean == true)
+        dj.startFrom(Track("ana-1", "ANA 1", listOf("Ana"), seconds = 200))
+        val queue = dj.prepareNextUp(3)
+        assertEquals(listOf("ana", "ana", "ana"), queue.map { it.track.who })
+    }
+
     private class Session(val dj: Dj, val cache: AudioAnalysisCache, val playing: Track, val queue: List<Track>)
 
     private suspend fun CoroutineScope.session(seed: Int, mode: DjMode = DjMode.Club): Session {

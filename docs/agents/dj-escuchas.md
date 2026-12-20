@@ -1,5 +1,11 @@
 # Cómo conservar las transiciones que funcionan
 
+## Banco de sesiones de la app (16/12/2026)
+
+En las rondas app 1–3, `AppRealDjBench` precargaba el catálogo en `LyricsStore` y luego usaba sólo lo que quedaba en sus 64 entradas. Al reconstruir la ronda 3, sólo 3 de sus 24 canciones conservaban letra sincronizada. Desde la ronda app 4 el banco guarda cada letra con su desplazamiento al leerla y registra `letraA` y `letraB` en la traza de los puentes. La caché de la app no cambia.
+
+Para comprobar los seis 5/5 de las rondas app 2 y 3, reproducir también la disponibilidad de letra de cada par. De esas canciones, sólo Last Friday Night tenía letra en memoria. Al darle al motor todas las letras disponibles en disco cambian los seis planes. No confundir esa diferencia de entrada con una regresión del motor.
+
 ## Referencia del 13/12/2026
 
 El objetivo de Iago es que cada transición llegue a 4/5 (8/10) sin perder los 5. Como control intermedio, buscar 17 de 20 o más en dos rondas seguidas de parejas nuevas. La 33 y la 36 llegaron. La 34 quedó a una. No se ha cumplido aún el objetivo.

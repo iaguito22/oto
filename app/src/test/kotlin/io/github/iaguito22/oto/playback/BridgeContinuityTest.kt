@@ -17,6 +17,20 @@ class BridgeContinuityTest {
         assertFalse(keepStemPlan(ab, null, 149000L, 203584L))
     }
 
+    /**
+     * Banco del 16/12: la semilla con solo su principio analizado; a los 17 s llega el entero, el plan cambia y el puente
+     * con stems del plan viejo seguía 111 s más. La mezcla salió sin stems. Se para y se rehace si queda tiempo.
+     */
+    @Test fun aStemRenderWithAnOutdatedPlanRestarts() {
+        assertTrue(restartStaleStemRender(renderingStems = true, differs = true, leftToPreRollMs = 125_000L, restarts = 0))
+        assertFalse(restartStaleStemRender(renderingStems = true, differs = false, leftToPreRollMs = 125_000L, restarts = 0))
+        // Sin stems el render dura segundos: se deja acabar y luego se rehace como siempre.
+        assertFalse(restartStaleStemRender(renderingStems = false, differs = true, leftToPreRollMs = 125_000L, restarts = 0))
+        assertFalse(restartStaleStemRender(renderingStems = true, differs = true, leftToPreRollMs = 3_000L, restarts = 0))
+        // Un plan que va y viene no lo para sin fin.
+        assertFalse(restartStaleStemRender(renderingStems = true, differs = true, leftToPreRollMs = 125_000L, restarts = 2))
+    }
+
     @Test fun nextThenPreviousCanReuseOnlyTheExactPairOnce() {
         val released = mutableListOf<String>()
         val slot = BridgeReturnSlot<String> { released.add(it) }

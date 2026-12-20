@@ -96,7 +96,11 @@ object NeuralBeats {
     }
 
     /** La rejilla de la IA para un espectro ya cerrado, o null sin modelo, si falla o si se cancela. */
-    internal fun track(spec: BeatLogMel, cancelled: () -> Boolean = { false }): NeuralBeatGrid? {
+    internal fun track(
+        spec: BeatLogMel,
+        cancelled: () -> Boolean = { false },
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): NeuralBeatGrid? {
         if (spec.frameCount < NeuralBeatTracker.CHUNK / 3) return null
         val make = factory ?: return null
         synchronized(lock) {
@@ -109,7 +113,7 @@ object NeuralBeats {
             }.getOrNull()?.also { model = it } ?: return null
             val t0 = System.nanoTime()
             return try {
-                NeuralBeatTracker.track(spec, m, cancelled).also {
+                NeuralBeatTracker.track(spec, m, cancelled, onProgress).also {
                     log?.invoke(
                         "rejilla IA: ${spec.frameCount / 50} s en ${(System.nanoTime() - t0) / 1_000_000} ms, " +
                             (it?.let { g -> "%.2f BPM, %d pulsos, %d «1», cubre %.2f".format(g.bpm, g.beatsMs.size, g.downbeatsMs.size, g.coverage) } ?: "sin pulso"),

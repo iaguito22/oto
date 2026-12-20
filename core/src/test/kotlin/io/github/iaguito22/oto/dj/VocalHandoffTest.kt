@@ -235,6 +235,32 @@ class VocalHandoffTest {
         lines.map { (it.start * sr).toInt()..(it.endInclusive * sr).toInt() }
 
     @Test
+    fun finishSustainedSyllableBeforeTheNextLine() {
+        val linesA = listOf(0.0..3.0, 3.4..7.3, 7.42..10.0)
+        val linesB = listOf(9.0..11.8)
+        val h = DjBridgeRenderer.vocalHandoff(
+            voice(12.0, voiceAHz, linesA), voice(12.0, voiceBHz, linesB), 12 * sr, sr,
+            670.0, 0.30f, 0.50f, 0.72f,
+            cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf()),
+            cutCost = { if (it == (7.16 * sr).toInt()) 0.0 else 10.0 },
+        )
+        assertTrue("Conservar la última sílaba", h.a[(7.28 * sr).toInt()] > 0.95f)
+        assertEquals(0f, h.a[(7.42 * sr).toInt()], 0.001f)
+    }
+
+    @Test
+    fun shortRelayLetsACompleteTheLineBeforeBStarts() {
+        val linesA = listOf(0.2..2.0, 2.3..5.0)
+        val linesB = listOf(5.24..5.49)
+        val a = voice(5.5, voiceAHz, linesA)
+        val b = voice(5.5, voiceBHz, linesB)
+        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf())
+        val h = DjBridgeRenderer.vocalHandoff(a, b, (5.5 * sr).toInt(), sr, 500.0, 0.30f, 0.50f, 0.72f, cues = cues)
+        assertTrue("A termina su frase", h.a[(4.96 * sr).toInt()] > 0.90f)
+        assertTrue("B entra entera", h.b[(5.25 * sr).toInt()] > 0.90f)
+    }
+
+    @Test
     fun voiceOfBOpensAtAVerseStartWhenTheLyricsSayWhere() {
         // B canta versos de 2,4 s con respiraciones de 0,12 s (la envolvente no distingue estrofas); la letra dice que
         // a los 10 s empieza estrofa. A acaba su último verso a los 7,9 s.

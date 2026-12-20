@@ -59,6 +59,7 @@ internal object DesktopBeat {
         val process = ProcessBuilder(
             DesktopTools.require("ffmpeg"),
             "-v", "error",
+            "-threads", "1",
             "-i", file.absolutePath,
             "-vn",
             "-ac", "2",

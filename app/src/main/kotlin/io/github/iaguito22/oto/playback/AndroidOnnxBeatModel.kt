@@ -30,10 +30,11 @@ internal class AndroidOnnxBeatModel private constructor(
 
     init {
         val t0 = System.nanoTime()
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
         fun buildOpts(useXnnpack: Boolean) = OrtSession.SessionOptions().apply {
             setInterOpNumThreads(1)
-            setIntraOpNumThreads(threads)
+            // Con XNNPACK, intra_op=1 en ORT evita dos pools compitiendo y despertar el núcleo Prime.
+            setIntraOpNumThreads(if (useXnnpack) 1 else threads)
             setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setCPUArenaAllocator(false)

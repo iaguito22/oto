@@ -1145,7 +1145,16 @@ class Dj(
         val cur = upcoming[index]
         if (slot.choices.none { it === cur }) slot.choices.add(0, cur)
         if (slot.swaps >= DjClubSelector.MAX_SWAPS) return null
-        val options = slot.choices.filter { it === cur || choiceAvailable(it, index) }
+        val recent = recentArtists(index)
+        val options = slot.choices.filter { candidate ->
+            val who = candidate.candidate.track.who
+            when {
+                candidate === cur -> true
+                !choiceAvailable(candidate, index) -> false
+                who == recent.lastOrNull() -> judgeTransition(prev, candidate)?.clean == true
+                else -> who !in recent || cur.candidate.track.who in recent
+            }
+        }
         val judged = options.map { judgeTransition(prev, it) }
         val curAt = options.indexOfFirst { it === cur }
         val pick = DjClubSelector.choose(judged, curAt) ?: return null
@@ -1213,13 +1222,14 @@ class Dj(
         try {
             if (upcoming.isNotEmpty()) {
                 restoreSnapshot(upcoming.last().snapshotAfter)
+                if (mode == DjMode.Club) blendMoodAnchor(upcoming.last().candidate.track)
                 block++
             }
             while (upcoming.size < target) {
                 val before = snapshot()
                 val cand = planNextCandidate(waitForNetwork = upcoming.isEmpty()) ?: break
                 val after = snapshot()
-                val tandaLabel = formatTanda(anchor)
+                val tandaLabel = formatTanda(anchor) ?: if (mode == DjMode.Club) moodAnchor?.genre ?: genreOf(cand.track) else null
                 val reason = buildReason(cand)
                 val seg = if (mode == DjMode.Adhd && cand.track.id !in fullTrackIds) {
                     cand.track.adhdSegment(mood = mood, audio = analysisCache?.get(cand.track.id))
@@ -1233,6 +1243,9 @@ class Dj(
                         "género ${genreOf(cand.track) ?: "?"}, tempo ${tempoVerdictOf(cand.track)?.fit?.name ?: "no cuenta"})",
                 )
                 upcoming.addLast(StagedPick(cand, tandaLabel, reason, seg, before, after))
+                // El siguiente sorteo ve la misma mezcla de género, ritmo y timbre que tras confirmar esta pista.
+                // snapshotAfter sigue siendo anterior a blendMoodAnchor: commitPick la incorpora una sola vez.
+                if (mode == DjMode.Club) blendMoodAnchor(cand.track)
                 block++
             }
         } finally {
@@ -2028,7 +2041,7 @@ class Dj(
         val bronze = if (silver.isNotEmpty()) silver else if (minTier <= MIX_TIER_BRONZE) valid.filterValues { songs -> songs.any { mixTier(it) >= MIX_TIER_BRONZE } } else emptyMap()
         val pool = bronze
         if (pool.isEmpty()) return null
-        val chosenArtist = weighted(pool.keys) { a ->
+        val chosenArtist = weighted(spaced(pool.keys)) { a ->
             val bestTier = pool.getValue(a).maxOf { mixTier(it) }
             val tierBoost = if (bestTier >= MIX_TIER_GOLD) 1.4 else 1.0
             val bestAc = pool.getValue(a).maxOf { moodAcousticSim(summaryOf(it.id)) }
@@ -2147,7 +2160,7 @@ class Dj(
                 }
             }
             val moodFallback = valid.keys.filter { styledByArtist.getValue(it).isNotEmpty() }
-            val first = weighted(mixable.ifEmpty { moodFallback.ifEmpty { valid.keys } }) { weights.getValue(it) } ?: return null
+            val first = weighted(spaced(mixable.ifEmpty { moodFallback.ifEmpty { valid.keys } })) { weights.getValue(it) } ?: return null
             val matching = styledByArtist[first].orEmpty().ifEmpty { matchingStyle(valid.getValue(first)) { it } }
             val alternatives = if (matching.isEmpty()) {
                 valid.filterKeys { it != first && bases.getValue(it) >= STYLE_PLAUSIBLE * topBase }
@@ -2824,6 +2837,8 @@ class Dj(
     private fun ok(t: Track): Boolean {
         // Enfriamiento obligatorio de canción en la sesión actual: nunca se repite una misma canción.
         if (t.id in vetoed || t.key in vetoed) return false
+        // Tutoriales, versiones instrumentales y vídeos de una hora no se pinchan ([DjNonSong]).
+        if (DjNonSong.matches(t.title, t.seconds, t.artist)) return false
         if (t.id in tempoSkipped || t.key in tempoSkipped) return false
         if (t.key in keys || t.id in keys || "~" + t.base in keys) return false
         if (upcoming.any {
@@ -2853,21 +2868,42 @@ class Dj(
         }
         t.seconds?.let { if (it < 60 || it > 600) return false }
         if (t.upload) return false
-        return allowed(t.who)
+        if (!allowed(t.who)) return false
+        if (mode == DjMode.Club && relaxLevel == 0) {
+            val prev = effectiveLastPick()
+            if (prev != null && prev.track.who == t.who) {
+                val tier = computeMixTier(prev, t)
+                return tier >= MIX_TIER_SILVER && DjClubSelector.judge(tier, plannedStyle(prev.track, t))?.clean == true
+            }
+        }
+        return true
     }
 
-    /**
-     * Sin cooldown estricto de artista: solo evita repetir exactamente el mismo artista en la canción inmediatamente
-     * anterior (cuando hay alternativas) y respeta los artistas/ramas saltados en esta sesión.
-     */
+    /** En Club, repetir artista sólo con mezcla limpia (se comprueba por canción en ok). */
     private fun allowed(who: String): Boolean {
         if (who in banned && relaxLevel < 3) return false
-        if (relaxLevel == 0 && effectiveLastPick()?.track?.who == who) return false
+        if (relaxLevel == 0 && effectiveLastPick()?.track?.who == who) {
+            return mode == DjMode.Club
+        }
         return true
+    }
+
+    // Para el sorteo y las sustituciones sólo cuentan las pistas anteriores al hueco.
+    private fun recentArtists(index: Int = upcoming.size): List<String> {
+        if (mode != DjMode.Club) return emptyList()
+        val queued = upcoming.take(index).takeLast(3)
+        return picks.takeLast(3 - queued.size).map { it.track.who } + queued.map { it.candidate.track.who }
+    }
+
+    private fun spaced(artists: Collection<Profile.Artist>): Collection<Profile.Artist> {
+        val recent = recentArtists()
+        return artists.filter { it.key == recent.lastOrNull() || it.key !in recent }.ifEmpty { artists }
     }
 
     /** Penalización suave por repetición del mismo artista en la sesión, sin bloquearlo de forma estricta. */
     private fun artistRepeatWeight(who: String): Double {
+        // Si hay una buena mezcla seguida, mantener la racha sin penalizar su duración.
+        if (mode == DjMode.Club && effectiveLastPick()?.track?.who == who) return 1.0
         val count = picks.count { it.track.who == who } + upcoming.count { it.candidate.track.who == who }
         val recentCount = (picks.takeLast(4).map { it.track } + upcoming.takeLast(2).map { it.candidate.track })
             .takeLast(4)

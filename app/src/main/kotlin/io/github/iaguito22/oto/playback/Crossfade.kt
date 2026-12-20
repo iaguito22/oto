@@ -161,7 +161,19 @@ class Crossfade(
     private val audioSessionId: () -> Int = { C.AUDIO_SESSION_ID_UNSET },
     /** Avisa al terminar un render de puente (éxito, fallo o cancelación) para reanudar precargas diferidas. */
     private val onBridgePreparationIdle: () -> Unit = {},
+    /**
+     * Va a empezar un puente (spec, la que sale, la que entra): lo que se separe por adelantado para otra mezcla debe
+     * esperar; si es esta misma con los mismos tramos, sigue (el puente lo aprovecha).
+     */
+    private val onBridgeRenderStarting: (DjBridgeSpec, String, String) -> Unit = { _, _, _ -> },
 ) {
+    /**
+     * El puente de la que suena ([currentId]) ya está hecho y no se prepara nada: los stems quedan libres para adelantar
+     * los de la mezcla siguiente.
+     */
+    fun bridgeSettledFor(currentId: String): Boolean =
+        bridgeRenderJob?.isActive != true && preparedBridge?.outgoingId == currentId
+
     /** Verdadero mientras hay un render de puente en curso (thread-safe para diferir análisis de fondo). */
     val isPreparingBridge: Boolean get() = bridgeRenderJob?.isActive == true
     private val sliceHold = IncomingSliceHold()
@@ -256,6 +268,10 @@ class Crossfade(
 
     @Volatile private var bridgeRenderJob: Job? = null
     private var bridgeRenderKey: Triple<String, Int, String>? = null
+    /** El plan con que se prepara el puente en marcha, y cuántas veces se paró por quedarse viejo ([restartStaleStemRender]). */
+    private var bridgeRenderSpec: DjBridgeSpec? = null
+    private var staleRenderRestarts = 0
+    private var staleRenderRestartsFor: Triple<String, Int, String>? = null
     /** Vigilante del render: [BRIDGE_RENDER_TIMEOUT_MS] más el plazo de los stems si el puente los separa. */
     private var bridgeRenderTimeoutMs = BRIDGE_RENDER_TIMEOUT_MS
     private var preparedBridge: PreparedBridge? = null
@@ -658,7 +674,35 @@ class Crossfade(
                 bridgeRenderJob?.cancel()
                 bridgeRetryAtNs = System.nanoTime() + BRIDGE_RETRY_MS * 1_000_000L
             }
-            val shouldStartRender = (preparedForPair == null || stale) &&
+            if (staleRenderRestartsFor != pairKey) {
+                staleRenderRestartsFor = pairKey
+                staleRenderRestarts = 0
+            }
+            val rendering = bridgeRenderSpec?.takeIf { bridgeRenderJob?.isActive == true && bridgeRenderKey == pairKey }
+            var restarted = false
+            if (rendering != null && restartStaleStemRender(
+                    renderingStems = renderingStemCueMs != null,
+                    differs = materiallyDifferent(rendering, bridgeSpec),
+                    leftToPreRollMs = leftToPreRoll,
+                    restarts = staleRenderRestarts,
+                    minLeftMs = BRIDGE_RERENDER_MIN_LEFT_MS,
+                )
+            ) {
+                staleRenderRestarts++
+                MixLog.i(
+                    "puente: el plan cambió mientras se preparaba (${rendering.style.id} → ${bridgeSpec.style.id}, " +
+                        "cambio ${rendering.cueOutStartMs / 1000} → ${bridgeSpec.cueOutStartMs / 1000} s): se para y se rehace",
+                )
+                bridgeRenderJob?.cancel()
+                bridgeRenderJob = null
+                renderingStemCueMs = null
+                restarted = true
+                // El nuevo, en el paso siguiente: este plan se hizo con el trabajo parado contando como «stems en
+                // marcha» (`StemDeadline`) y podía pedir stems que ya no llegan (ronda app 2, OVER MY HEAD → Last
+                // Friday Night: 84 s de stems con 44 s de plazo, mashup con las dos voces).
+                wake()
+            }
+            val shouldStartRender = !restarted && (preparedForPair == null || stale) &&
                 bridgeRenderJob?.isActive != true &&
                 pairKey != preparedBridgeFailedFor &&
                 System.nanoTime() >= bridgeRetryAtNs &&
@@ -1357,6 +1401,7 @@ class Crossfade(
         val dir = bridgeCacheDir ?: return
         bridgeRenderJob?.cancel()
         bridgeRenderKey = pairKey
+        bridgeRenderSpec = spec
         bridgeRenderStartedNs = System.nanoTime()
         val wantsStems = DjBridgeRenderer.wantsStems(spec) && stemSeparator != null && stemSeparator.isAvailable && stemsAllowed()
         renderingStemCueMs = spec.cueOutStartMs.takeIf { wantsStems && spec.useStems }
@@ -1370,22 +1415,12 @@ class Crossfade(
         val uiRevision = mixUiRevision
         val inDurHint = incoming.mediaMetadata.durationMs?.takeIf { it > 0L }
 
-        val aCrossSpan = max(spec.transitionDurationMs, (spec.transitionDurationMs * spec.outgoingTempoRatio).roundToLong())
-        val aFrom = minOf(
-            spec.preRollStartMs - 600L,
-            if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs - 600L else spec.preRollStartMs,
-        ).coerceAtLeast(0L)
-        val aTo = (maxOf(
-            spec.cueOutEndMs,
-            spec.cueOutStartMs + aCrossSpan,
-            if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs + spec.loopCellMs else 0L,
-        ) + spec.brakeDurationMs + 1_600L).coerceAtMost(outgoingDurMs)
-        val minInAnchor = min(spec.entryInMs, spec.lyricLoop?.inPhraseStartMs ?: spec.entryInMs)
-        val bFrom = (minInAnchor - 3_200L).coerceAtLeast(0L)
-        val bCrossSpan = (spec.transitionDurationMs * spec.tempoMatchRatio).roundToLong()
-        val bGlideSpan = DjTempoMatch.returnGlideSourceMs(spec.bpmA * spec.outgoingTempoRatio, spec.tempoMatchRatio)
-        val maxBTo = max(spec.dryBResumeMs + 3_500L, spec.entryInMs + bCrossSpan + bGlideSpan + spec.postRollMs + 4_500L)
-        val bTo = inDurHint?.let { min(maxBTo, it) } ?: maxBTo
+        val (aRange, bRange) = bridgeSliceRanges(spec, outgoingDurMs, inDurHint)
+        val aFrom = aRange.first
+        val aTo = aRange.last
+        val bFrom = bRange.first
+        val bTo = bRange.last
+        onBridgeRenderStarting(spec, outgoing.mediaId, incoming.mediaId)
 
         sliceHold.hold(incoming.mediaId)?.let(onIncomingSliceReleased)
         onIncomingSliceNeeded(incoming.mediaId)
@@ -1445,9 +1480,11 @@ class Crossfade(
                     MixLog.i(
                         "puente ${spec.style.id}: stems " + when {
                             estimate != null && estimate > budget -> "no llegan (estimados $estimate ms, quedan $budget ms)"
+                            sA != null && estimate == 0L -> "ya separados (adelantados) en $stemsElapsedMs ms"
                             sA != null -> "listos en $stemsElapsedMs ms (plazo $budget ms)"
                             else -> "sin llegar en $stemsElapsedMs ms (plazo $budget ms)"
-                        } + ", ${stemSeparator.msPerChunk ?: "?"} ms/trozo",
+                        } + ", ${stemSeparator.msPerChunk ?: "?"} ms/trozo" +
+                            (stemSeparator.lastTimingBreakdown?.let { " · última ventana: $it" } ?: ""),
                     )
                     stemsA = sA
                     stemsB = sB
@@ -1864,14 +1901,16 @@ class Crossfade(
             }
             val remainingBeforeDryB = (bridge.dryBStartOffsetMs - t.currentPosition).coerceAtLeast(0L)
             val priorShiftB = lookupTrackShift(bridge.incomingId) ?: 0L
-            val initialBSeek = (bridge.handoffBTrackMs - remainingBeforeDryB - priorShiftB + seekLead.jumpMs).coerceAtLeast(0L)
+            val initialSeekPlan = seekLead.planInitialSeek(bridge.handoffBTrackMs, remainingBeforeDryB, priorShiftB)
+            val initialBSeek = initialSeekPlan.targetMs
+            var initialSeekClamped = initialSeekPlan.clamped
             if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
             val bCached = sliceDecoder?.hasWindowCachedLocally(bridge.incomingId, cacheKeyFor(player.getMediaItemAt(slots.incoming)),
                 player.getMediaItemAt(slots.incoming).mediaMetadata.durationMs ?: 0L, initialBSeek, bridge.endBTrackMs + 3_000L)
             MixLog.i("puente ${bridge.spec.style.id}: salta a B en $initialBSeek ms (tramo en caché: ${if (bCached == true) "sí" else "no"}, " +
                 "quedan ${bridge.totalMs - t.currentPosition} ms de puente)")
             seekSession(slots.incoming, initialBSeek)
-            val bSeekAtNs = System.nanoTime()
+            var bSeekAtNs = System.nanoTime()
             slots.incoming = player.currentMediaItemIndex
             slots.onIncoming = true
             preparedFor = null
@@ -1885,6 +1924,17 @@ class Crossfade(
             var lastShiftProbeNs = 0L
             val syncRefBDurMs = (bridge.syncRefB12k.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
             while (!abortedDuringBridge() && t.currentPosition < bridge.dryBStartOffsetMs - 40L) {
+                if (initialSeekClamped) {
+                    val remNow = (bridge.dryBStartOffsetMs - t.currentPosition).coerceAtLeast(0L)
+                    val rePlan = seekLead.planInitialSeek(bridge.handoffBTrackMs, remNow, priorShiftB)
+                    if (!rePlan.clamped && remNow >= 1_200L) {
+                        seekSession(slots.incoming, rePlan.targetMs)
+                        bSeekAtNs = System.nanoTime()
+                        initialSeekClamped = false
+                        measuredShiftB = null
+                        MixLog.i("puente ${bridge.spec.style.id}: re-salta B antes del post-roll en ${rePlan.targetMs} ms (quedan $remNow ms)")
+                    }
+                }
                 val nowNs = System.nanoTime()
                 if (measuredShiftB == null &&
                     player.playbackState == Player.STATE_READY &&
@@ -1952,8 +2002,8 @@ class Crossfade(
             if (awaitPostClocks()) {
                 val coarseB = steadyError({ targetTrackBMs() - player.currentPosition }, { sessionCancelled(slots.incoming) })
                     ?: (targetTrackBMs() - player.currentPosition)
-                if (measuredShiftB != null || abs(coarseB) < 600L) {
-                    val oldLead = seekLead.learnJump(coarseB)
+                if (!initialSeekClamped && (measuredShiftB != null || abs(coarseB) < 600L)) {
+                    val oldLead = seekLead.learnJump(coarseB, clamped = initialSeekClamped)
                     MixLog.i("puente: B tras saltar err=$coarseB ms (adelanto $oldLead → ${seekLead.jumpMs} ms)")
                 }
                 if (abs(coarseB) > BRIDGE_COARSE_SEEK_MS) {
@@ -2488,6 +2538,30 @@ class Crossfade(
          * volver a medir, con holgura de fotogramas. Así el reintento acaba antes del límite y aún queda el relevo final
          * (permisivo) con su puerta, que ese límite ya reserva.
          */
+        /**
+         * Tramos de A y de B que lee el puente de [spec]. Los comparte la separación adelantada: decodificar lo mismo da
+         * las mismas muestras y las mismas ventanas, así sus stems valen tal cual al preparar el puente de verdad.
+         */
+        internal fun bridgeSliceRanges(spec: DjBridgeSpec, outgoingDurMs: Long, inDurHint: Long?): Pair<LongRange, LongRange> {
+            val aCrossSpan = max(spec.transitionDurationMs, (spec.transitionDurationMs * spec.outgoingTempoRatio).roundToLong())
+            val aFrom = minOf(
+                spec.preRollStartMs - 600L,
+                if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs - 600L else spec.preRollStartMs,
+            ).coerceAtLeast(0L)
+            val aTo = (maxOf(
+                spec.cueOutEndMs,
+                spec.cueOutStartMs + aCrossSpan,
+                if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs + spec.loopCellMs else 0L,
+            ) + spec.brakeDurationMs + 1_600L).coerceAtMost(outgoingDurMs)
+            val minInAnchor = min(spec.entryInMs, spec.lyricLoop?.inPhraseStartMs ?: spec.entryInMs)
+            val bFrom = (minInAnchor - 3_200L).coerceAtLeast(0L)
+            val bCrossSpan = (spec.transitionDurationMs * spec.tempoMatchRatio).roundToLong()
+            val bGlideSpan = DjTempoMatch.returnGlideSourceMs(spec.bpmA * spec.outgoingTempoRatio, spec.tempoMatchRatio)
+            val maxBTo = max(spec.dryBResumeMs + 3_500L, spec.entryInMs + bCrossSpan + bGlideSpan + spec.postRollMs + 4_500L)
+            val bTo = inDurHint?.let { min(maxBTo, it) } ?: maxBTo
+            return (aFrom..aTo) to (bFrom..bTo)
+        }
+
         internal fun companionRetryFits(wavPosMs: Long, maxWavPosMs: Long, pendingMs: Long?): Boolean {
             val settleMs = max(BRIDGE_SPEED_SETTLE_MS, (pendingMs ?: 0L).coerceIn(0L, 1_450L) + 200L)
             // Antes del reajuste: la medida del propio relevo, devolver ganancias y la primera medida del reajuste.

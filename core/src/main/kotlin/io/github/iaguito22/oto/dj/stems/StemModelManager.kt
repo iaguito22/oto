@@ -24,6 +24,7 @@ class StemModelManager(
     val modelsDir: File,
     private val modelUrl: String = MODEL_URL,
     deferDiskProbe: Boolean = false,
+    private val allowDownload: suspend () -> Boolean = { true },
 ) {
     val modelFile: File = File(modelsDir, MODEL_FILE_NAME)
     private val partFile: File = File(modelsDir, "$MODEL_FILE_NAME.part")
@@ -79,6 +80,8 @@ class StemModelManager(
         _state.value = StemModelState.Downloading(0f, 0L, 0L)
         var conn: HttpURLConnection? = null
         try {
+            val blocked = "Ahorro de datos activo. Reintenta en una red sin límite de datos."
+            check(allowDownload()) { blocked }
             conn = openWithRedirects(modelUrl)
             val total = conn.contentLengthLong.coerceAtLeast(0L)
             val buf = ByteArray(64 * 1024)
@@ -95,6 +98,8 @@ class StemModelManager(
                         bytesRead += n
                         val now = System.currentTimeMillis()
                         if (now - lastUiMs >= 150L) {
+                            // Si el móvil pierde el wifi, no continuar la descarga en una red de pago.
+                            check(allowDownload()) { blocked }
                             lastUiMs = now
                             val prog = if (total > 0L) (bytesRead.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
                             _state.value = StemModelState.Downloading(prog, bytesRead, total)

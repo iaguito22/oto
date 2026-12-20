@@ -260,7 +260,7 @@ object BlindMixBench {
 }
 
 /** WAV PCM de 16 bits estéreo, para las mezclas que no salen de un puente (`OTO_LISTEN_PC_HOY`). */
-private fun writeWav16(file: File, pcm: FloatArray, sr: Int) {
+internal fun writeWav16(file: File, pcm: FloatArray, sr: Int) {
     val data = java.nio.ByteBuffer.allocate(44 + pcm.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
     data.put("RIFF".toByteArray()).putInt(36 + pcm.size * 2).put("WAVEfmt ".toByteArray()).putInt(16)
         .putShort(1).putShort(2).putInt(sr).putInt(sr * 4).putShort(4).putShort(16)

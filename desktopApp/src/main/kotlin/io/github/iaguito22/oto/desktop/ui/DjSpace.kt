@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,15 +26,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,14 +39,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -58,7 +52,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +63,7 @@ import io.github.iaguito22.oto.dj.DjMode
 
 /**
  * Cabina del DJ: una portada grande con el vinilo (empieza, pausa o cambia de ambiente desde ahí),
- * el modo como dos tarjetas grandes y los géneros como baldosas.
+ * con modos y géneros seleccionables en línea.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,138 +105,86 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
         contentPadding = PaddingValues(bottom = 32.dp + LocalFloatingDockInset.current),
         verticalArrangement = Arrangement.spacedBy(if (embedded) 18.dp else 26.dp),
     ) {
-        // Portada: degradado del acento, vinilo grande medio fuera a la derecha y la acción principal.
+        item { HoverAction(MobileIcons.arrowBack, "Volver", onClick = onBack) }
         item {
-            val shape = RoundedCornerShape(Radius.xl)
-            BoxWithConstraints(
-                Modifier
-                    .fillMaxWidth()
-                    .then(if (embedded) Modifier.heightIn(min = 198.dp) else Modifier.height(260.dp))
-                    .clip(shape)
-                    .background(Brush.linearGradient(listOf(accent.copy(alpha = if (active) .34f else .22f), accent.copy(alpha = .075f), LocalDesktopColors.current.bgDeep.copy(.2f))))
-                    .then(if (embedded) Modifier else Modifier.border(1.dp,
-                        Brush.linearGradient(listOf(Color.White.copy(.22f), accent.copy(.10f), accent.copy(.30f))), shape)),
-            ) {
-                val narrow = embedded && maxWidth < 540.dp
-                Box(Modifier.matchParentSize().drawBehind {
-                    drawRect(Brush.radialGradient(
-                        listOf(accent.copy(alpha = .24f), Color.Transparent),
-                        center = Offset(size.width, size.height * .5f),
-                        radius = size.height.coerceAtLeast(1f),
-                    ))
-                })
-                DjVinylDesktop(
-                    size = if (narrow) 132.dp else 230.dp, accent = accent, spinning = playing,
-                    modifier = Modifier.align(Alignment.CenterEnd).graphicsLayer { translationX = (if (narrow) 28.dp else 70.dp).toPx() },
-                )
-                Column(
-                    Modifier.align(Alignment.CenterStart).padding(start = if (embedded) 20.dp else 30.dp,
-                        end = if (narrow) 106.dp else 200.dp, top = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DjStatusBadge(
-                        active,
-                        if (active) (if (playing) "En directo" else "En pausa") else when (mode) {
-                            DjMode.Adhd -> "DJ rápido"
-                            DjMode.Club -> "DJ"
-                            DjMode.Normal -> "Mezcla para ti"
-                        },
-                        accent,
-                        outlined = !embedded,
-                    )
-                    Text("DJ", style = OtoType.display.copy(fontSize = if (embedded) 46.sp else 64.sp, lineHeight = if (embedded) 48.sp else 66.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-2).sp), color = Color.White)
-                    Text(
-                        text = when {
-                            active -> shownTanda?.let { "Pinchando · $it" } ?: "Pinchando una tanda para ti"
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val disc = (maxWidth * .22f).coerceIn(72.dp, 144.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    DjVinylDesktop(disc, accent, playing)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("DJ", style = OtoType.display)
+                        Text(when {
+                            active -> (if (playing) "En directo" else "En pausa") + (shownTanda?.let { " · $it" } ?: "")
                             genre != null -> "Tu ${genre!!.lowercase()}, mezclado como en una cabina"
-                            else -> "Tu música, por tandas, con algo nuevo de vez en cuando"
-                        },
-                        style = OtoType.body,
-                        color = Color.White.copy(alpha = .78f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DjBigButton(
-                            label = when { !active -> "Empezar"; playing -> "Pausar"; else -> "Seguir" },
-                            icon = if (playing) MobileIcons.pause else MobileIcons.play,
-                            accent = accent,
-                        ) { if (active) player.toggle() else start(mode) }
-                        if (active) {
-                            DjButton("Volver a empezar DJ", MobileIcons.play, accent, filled = false, outlined = !embedded) { start(player.savedDjMode) }
-                            DjButton("Otro ambiente", MobileIcons.skipNext, accent, filled = false, outlined = !embedded) { player.skipDjTanda() }
-                            if (mode == DjMode.Adhd) DjButton(if (fullOnce) "Suena entera" else "Oír esta entera", MobileIcons.timer, accent, filled = fullOnce, outlined = !embedded) {
-                                if (!fullOnce) player.playDjFullOnce()
+                            else -> "Tu música por tandas, con algo nuevo de vez en cuando."
+                        }, style = OtoType.body, color = LocalDesktopColors.current.textMuted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DjBigButton(
+                                label = when { !active -> "Empezar"; playing -> "Pausar"; else -> "Seguir" },
+                                icon = if (playing) MobileIcons.pause else MobileIcons.play,
+                                accent = accent,
+                            ) { if (active) player.toggle() else start(mode) }
+                            if (active) {
+                                DjButton("Volver a empezar DJ", MobileIcons.play, accent, filled = false, outlined = !embedded) { start(player.savedDjMode) }
+                                DjButton("Otro ambiente", MobileIcons.skipNext, accent, filled = false, outlined = !embedded) { player.skipDjTanda() }
+                                if (mode == DjMode.Adhd) DjButton(if (fullOnce) "Suena entera" else "Oír esta entera", MobileIcons.timer, accent, filled = fullOnce, outlined = !embedded) {
+                                    if (!fullOnce) player.playDjFullOnce()
+                                }
                             }
-                        }
-                        DjButton("Mezcla custom", MobileIcons.graphicEq, accent, filled = false, outlined = !embedded) { studioOpen = true }
-                    }
-                }
-            }
-        }
-
-        // Modo: tarjetas de estilo del DJ (DJ y DJ rápido).
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Cómo mezcla", style = OtoType.title, color = Color.White)
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val stack = maxWidth < 620.dp
-                    val selectMode: (DjMode) -> Unit = { chosen ->
-                        if (active || embedded) player.setDjMode(chosen) else start(chosen)
-                    }
-                    if (stack) {
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DjModeTile(
-                                icon = MobileIcons.graphicEq, title = "DJ", badge = "Temas enteros",
-                                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
-                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
-                            ) { selectMode(DjMode.Club) }
-                            DjModeTile(
-                                icon = MobileIcons.timer, title = "DJ rápido", badge = "~42 s · partes icónicas",
-                                body = "Salta directo a los estribillos y momentos más cantables, sin rellenos ni cortes.",
-                                selected = mode == DjMode.Adhd, accent = accent, modifier = Modifier.fillMaxWidth(), outlined = !embedded,
-                            ) { selectMode(DjMode.Adhd) }
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            DjModeTile(
-                                icon = MobileIcons.graphicEq, title = "DJ", badge = "Temas enteros",
-                                body = "Temas enteros con mezclas largas al pulso, mashups, bucles y filtros.",
-                                selected = mode == DjMode.Club, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
-                            ) { selectMode(DjMode.Club) }
-                            DjModeTile(
-                                icon = MobileIcons.timer, title = "DJ rápido", badge = "~42 s · partes icónicas",
-                                body = "Salta directo a los estribillos y momentos más cantables, sin rellenos ni cortes.",
-                                selected = mode == DjMode.Adhd, accent = accent, modifier = Modifier.weight(1f), outlined = !embedded,
-                            ) { selectMode(DjMode.Adhd) }
+                            DjButton("Mezcla custom", MobileIcons.graphicEq, accent, filled = false, outlined = !embedded) { studioOpen = true }
                         }
                     }
                 }
             }
         }
 
-        // Géneros: baldosas con el número de canciones.
+        item {
+            Column {
+                Text("Cómo mezcla", style = OtoType.section, modifier = Modifier.padding(bottom = 6.dp))
+                val selectMode: (DjMode) -> Unit = { chosen ->
+                    if (active || embedded) player.setDjMode(chosen) else start(chosen)
+                }
+                DjChoice("DJ", "Temas enteros", mode == DjMode.Club, accent,
+                    description = "Canciones completas con mezclas al ritmo, mashups, bucles y filtros.") { selectMode(DjMode.Club) }
+                DjChoice("DJ rápido", "≈ 42 s", mode == DjMode.Adhd, accent,
+                    description = "Salta a los estribillos y a las partes más reconocibles.") { selectMode(DjMode.Adhd) }
+            }
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    Text("Géneros", style = OtoType.title, color = Color.White, modifier = Modifier.weight(1f))
-                    Text(genre ?: "Todo", style = OtoType.rowSub, color = if (genre != null) accent else Color.White.copy(alpha = .5f))
-                }
+                Text("Géneros", style = OtoType.section)
                 if (genres.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val aState: androidx.compose.runtime.State<Float>? = if (LocalWindowDrawing.current) {
-                            val pulse = rememberInfiniteTransition(label = "buscandoGeneros")
-                            pulse.animateFloat(.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "puntoGeneros")
-                        } else null
-                        Box(Modifier.size(8.dp).graphicsLayer { alpha = aState?.value ?: 0.65f }.clip(CircleShape).background(accent))
+                        val pulseActive = LocalWindowDrawing.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                        val dotAlpha = remember { androidx.compose.runtime.mutableFloatStateOf(0.65f) }
+                        androidx.compose.runtime.LaunchedEffect(pulseActive) {
+                            if (!pulseActive) { dotAlpha.floatValue = 0.65f; return@LaunchedEffect }
+                            val t0 = System.nanoTime()
+                            while (true) {
+                                val sec = (System.nanoTime() - t0) / 1_000_000_000.0
+                                dotAlpha.floatValue = (0.65 + 0.35 * kotlin.math.sin(sec * kotlin.math.PI / 0.8)).toFloat()
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(80L) }
+                            }
+                        }
+                        Box(Modifier.size(8.dp).graphicsLayer { alpha = dotAlpha.floatValue }.clip(CircleShape).background(accent))
                         Text("Buscando tus géneros entre lo que más escuchas… La primera vez tarda unos minutos.",
-                            style = OtoType.rowSub, color = Color.White.copy(alpha = .55f))
+                            style = OtoType.rowSub, color = LocalDesktopColors.current.textMuted)
                     }
                 } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DjGenreTile("Todo", null, genre == null, accent, outlined = !embedded) { player.setDjGenre(null) }
-                        genres.forEach { g -> DjGenreTile(g.name, g.songs.size, g.name == genre, accent, outlined = !embedded) { player.setDjGenre(g.name) } }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val columns = (maxWidth / 184.dp).toInt().coerceIn(1, 4)
+                        Column {
+                            (listOf<DjGenre?>(null) + genres).chunked(columns).forEach { group ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    group.forEach { g ->
+                                        DjChoice(g?.name ?: "Todo", g?.songs?.size?.toString(), genre == g?.name,
+                                            accent, Modifier.weight(1f)) { player.setDjGenre(g?.name) }
+                                    }
+                                    repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -268,72 +209,48 @@ private fun DjBigButton(label: String, icon: ImageVector, accent: Color, onClick
 }
 
 @Composable
-private fun DjModeTile(icon: ImageVector, title: String, badge: String, body: String, selected: Boolean, accent: Color,
-    modifier: Modifier, outlined: Boolean, onClick: () -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    val hovered by src.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(Radius.lg + 4.dp)
-    val glow by animateColorAsState(if (selected) accent.copy(alpha = .22f) else if (hovered) Color.White.copy(alpha = .07f) else Color.White.copy(alpha = .035f), tween(160), label = "djTile")
-    val edge by animateColorAsState(if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = if (hovered) .16f else .08f), tween(160), label = "djTileBorde")
-    Column(
-        modifier.subtleHoverScale(src, 1.025f).clip(shape)
-            .background(Brush.verticalGradient(listOf(glow, glow.copy(alpha = glow.alpha * .35f))))
-            .then(if (outlined) Modifier.border(1.dp, edge, shape) else Modifier)
-            .pointerHoverIcon(PointerIcon.Hand).clickable(src, null, onClick = onClick).padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) accent else Color.White.copy(alpha = .08f)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(20.dp), tint = if (selected) djContrastOn(accent) else Color.White.copy(alpha = .8f))
-            }
-            Spacer(Modifier.weight(1f))
-            if (selected) Icon(MobileIcons.check, "Elegido", Modifier.size(20.dp), tint = accent)
+private fun DjChoice(
+    label: String, detail: String?, selected: Boolean, accent: Color, modifier: Modifier = Modifier,
+    description: String? = null, onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val colors = LocalDesktopColors.current
+    val tint by animateColorAsState(if (selected) accent else if (hovered) lerp(colors.text, accent, .45f) else colors.text,
+        tween(150), label = "djChoice")
+    Row(modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
+        .selectable(selected, interactionSource = interaction, indication = null, onClick = onClick)
+        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = OtoType.rowTitle, color = tint,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+            if (description != null) Text(description, style = OtoType.rowSub, color = colors.textMuted)
         }
-        Text(title, style = OtoType.section.copy(fontWeight = FontWeight.Bold), color = Color.White)
-        Text(badge, style = OtoType.label.copy(fontSize = 11.sp), color = if (selected) accent else Color.White.copy(alpha = .6f))
-        Text(body, style = OtoType.rowSub, color = Color.White.copy(alpha = .62f), maxLines = 3)
-    }
-}
-
-private val DjGenreTileShape = RoundedCornerShape(14.dp)
-
-@Composable
-private fun DjGenreTile(label: String, count: Int?, selected: Boolean, accent: Color, outlined: Boolean, onClick: () -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    val hovered by src.collectIsHoveredAsState()
-    val bg = animateColorAsState(if (selected) accent.copy(alpha = .26f) else if (hovered) Color.White.copy(alpha = .10f) else Color.White.copy(alpha = .05f), tween(150), label = "djGenero")
-    Column(
-        Modifier.width(150.dp).subtleHoverScale(src).clip(DjGenreTileShape).drawBehind { drawRect(bg.value) }
-            .then(if (outlined) Modifier.border(1.dp, if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .08f), DjGenreTileShape) else Modifier)
-            .pointerHoverIcon(PointerIcon.Hand).clickable(src, null, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(label, style = OtoType.rowTitle.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold),
-            color = if (selected) accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(if (count != null && count > 0) songCount(count) else "Todos tus géneros", style = OtoType.rowSub.copy(fontSize = 12.sp),
-            color = Color.White.copy(alpha = .5f), maxLines = 1)
+        if (detail != null) Text(detail, style = OtoType.rowSub, color = colors.textMuted)
     }
 }
 
 @Composable
 private fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier: Modifier = Modifier) {
-    val activeSpin = spinning && LocalWindowDrawing.current
-    val angleState: androidx.compose.runtime.State<Float>? = if (activeSpin) {
-        val transition = rememberInfiniteTransition(label = "djVinyl")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
-            label = "djVinylAngle",
-        )
-    } else {
-        null
+    val activeSpin = spinning && LocalWindowDrawing.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val angle = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(activeSpin) {
+        if (!activeSpin) return@LaunchedEffect
+        var last = System.nanoTime()
+        while (true) {
+            val now = System.nanoTime()
+            val dtSec = ((now - last) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.2f)
+            last = now
+            angle.floatValue = (angle.floatValue + dtSec * 40f) % 360f
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(50L) }
+        }
     }
 
     Box(
         modifier
             .size(size)
-            .graphicsLayer { rotationZ = angleState?.value ?: 0f }
+            .graphicsLayer { rotationZ = angle.floatValue }
             .clip(CircleShape)
             .border(1.5.dp, Color.White.copy(alpha = 0.18f), CircleShape),
         contentAlignment = Alignment.Center,
@@ -364,35 +281,6 @@ private fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier:
 }
 
 @Composable
-private fun DjStatusBadge(active: Boolean, label: String, accent: Color, outlined: Boolean) {
-    val bg = if (active) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f)
-    val border = if (active) accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f)
-    val fg = if (active) accent else Color.White.copy(alpha = 0.72f)
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(bg)
-            .then(if (outlined) Modifier.border(1.dp, border, CircleShape) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (active) {
-            Icon(MobileIcons.graphicEq, null, Modifier.size(14.dp), tint = fg)
-        } else {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.45f)))
-        }
-        Text(
-            label,
-            style = OtoType.label.copy(fontSize = 11.5.sp),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun DjButton(label: String, icon: ImageVector, accent: Color, filled: Boolean, outlined: Boolean = true, onClick: () -> Unit) {
     val src = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
@@ -407,7 +295,7 @@ private fun DjButton(label: String, icon: ImageVector, accent: Color, filled: Bo
         label = "djButtonBg",
     )
     val border = if (filled) accent.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.16f)
-    val fg = if (filled) djContrastOn(accent) else Color.White
+    val fg = if (filled) djContrastOn(accent) else LocalDesktopColors.current.text
     Row(
         Modifier
             .subtleHoverScale(src)
@@ -421,87 +309,6 @@ private fun DjButton(label: String, icon: ImageVector, accent: Color, filled: Bo
     ) {
         Icon(icon, null, Modifier.size(16.dp), tint = fg)
         Text(label, style = OtoType.rowTitle.copy(fontSize = 13.5.sp), color = fg, maxLines = 1)
-    }
-}
-
-@Composable
-private fun DjModeRow(
-    icon: ImageVector,
-    title: String,
-    badge: String,
-    body: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    val src = remember { MutableInteractionSource() }
-    val hovered by src.collectIsHoveredAsState()
-    val bg by animateColorAsState(
-        when {
-            selected -> accent.copy(alpha = 0.14f)
-            hovered -> Color.White.copy(alpha = 0.08f)
-            else -> Color.White.copy(alpha = 0.04f)
-        },
-        tween(150),
-        label = "djModeBg",
-    )
-    val border by animateColorAsState(
-        when {
-            selected -> accent.copy(alpha = 0.45f)
-            hovered -> Color.White.copy(alpha = 0.18f)
-            else -> Color.White.copy(alpha = 0.10f)
-        },
-        tween(150),
-        label = "djModeBorder",
-    )
-    val shape = RoundedCornerShape(Radius.lg)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, border, shape)
-            .hoverable(src)
-            .pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource = null, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Box(
-            Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(if (selected) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = if (selected) accent else Color.White.copy(alpha = 0.78f))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, style = OtoType.rowTitle, color = if (selected) accent else Color.White)
-                Text(
-                    text = badge,
-                    style = OtoType.label.copy(fontSize = 10.5.sp),
-                    color = if (selected) accent else Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (selected) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-            Text(body, style = OtoType.rowSub, color = Color.White.copy(alpha = 0.62f))
-        }
-        if (selected) {
-            Box(
-                Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(MobileIcons.check, "Elegido", Modifier.size(15.dp), tint = djContrastOn(accent))
-            }
-        }
     }
 }
 

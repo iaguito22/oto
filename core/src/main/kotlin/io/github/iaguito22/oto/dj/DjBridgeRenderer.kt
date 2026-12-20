@@ -239,7 +239,7 @@ object DjBridgeRenderer {
                 handoffBMs = res.second
             }
             DjBridgeStyle.VocalCarryover -> {
-                val res = renderVocalCarryover(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA, stemsB)
+                val res = renderVocalCarryover(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA, stemsB, notes)
                 transitionStereo = res.first
                 handoffBMs = res.second
             }
@@ -428,13 +428,34 @@ object DjBridgeRenderer {
         timeoutMs: Long = 10_000L,
         trackIdA: String? = null,
         trackIdB: String? = null,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): Pair<SeparatedStems?, SeparatedStems?> {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        val (windowA, windowB) = transitionStemWindows(spec)
+        val keyA = if (!trackIdA.isNullOrBlank()) {
+            io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
+        } else {
+            "${cacheKeyBase}_A_${windowA.first}_${windowA.last}"
+        }
+        val keyB = windowB?.let { w ->
+            if (!trackIdB.isNullOrBlank()) {
+                io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, w.first, w.last)
+            } else {
+                "${cacheKeyBase}_B_${w.first}_${w.last}"
+            }
+        }
+        val chunksA = StemTiming.chunksFor(windowA.last - windowA.first).coerceAtLeast(1)
+        val chunksB = windowB?.let { StemTiming.chunksFor(it.last - it.first).coerceAtLeast(1) } ?: 0
+        val totalChunks = (chunksA + chunksB).coerceAtLeast(1)
+        onProgress?.invoke(0, totalChunks)
+
         suspend fun separateWindow(
             slice: FloatArray,
             originMs: Long,
             window: LongRange,
             key: String,
+            chunkOffset: Int,
+            expectedChunks: Int,
         ): SeparatedStems? {
             val totalFrames = slice.size / 2
             if (totalFrames <= 0) return null
@@ -445,7 +466,20 @@ object DjBridgeRenderer {
             val leftMs = (deadlineNs - System.nanoTime()) / 1_000_000L
             if (leftMs < 1_000L) return null
             val sub = DjDsp.sliceStereo(slice, fStart, winFrames)
-            val sep = runCatching { separator.separate(sub, sampleRate, key, timeoutMs = leftMs) }.getOrNull() ?: return null
+            val sep = runCatching {
+                separator.separateWithProgress(
+                    stereoPcm = sub,
+                    sampleRate = sampleRate,
+                    cacheKey = key,
+                    timeoutMs = leftMs,
+                    onChunkProgress = onProgress?.let { cb ->
+                        { done, total ->
+                            val scaled = if (total > 0) (done * expectedChunks) / total else done
+                            cb((chunkOffset + scaled).coerceIn(0, totalChunks), totalChunks)
+                        }
+                    },
+                )
+            }.getOrNull() ?: return null
             val aligned = alignStemsToSampleRate(sep, sampleRate)
             val copyFrames = minOf(winFrames, aligned.vocals.size / 2, aligned.instrumental.size / 2)
             val fullVoc = FloatArray(slice.size)
@@ -455,21 +489,10 @@ object DjBridgeRenderer {
             return SeparatedStems(vocals = fullVoc, instrumental = fullInst, sampleRate = sampleRate)
         }
 
-        val (windowA, windowB) = transitionStemWindows(spec)
-        val keyA = if (!trackIdA.isNullOrBlank()) {
-            io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
-        } else {
-            "${cacheKeyBase}_A_${windowA.first}_${windowA.last}"
-        }
-        val stemsA = separateWindow(sliceA, sliceAOriginMs, windowA, keyA)
+        val stemsA = separateWindow(sliceA, sliceAOriginMs, windowA, keyA, chunkOffset = 0, expectedChunks = chunksA)
         currentCoroutineContext().ensureActive()
-        val stemsB = if (windowB != null && stemsA != null) {
-            val keyB = if (!trackIdB.isNullOrBlank()) {
-                io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, windowB.first, windowB.last)
-            } else {
-                "${cacheKeyBase}_B_${windowB.first}_${windowB.last}"
-            }
-            separateWindow(sliceB, sliceBOriginMs, windowB, keyB)
+        val stemsB = if (windowB != null && keyB != null && stemsA != null) {
+            separateWindow(sliceB, sliceBOriginMs, windowB, keyB, chunkOffset = chunksA, expectedChunks = chunksB)
         } else null
         currentCoroutineContext().ensureActive()
         return stemsA to stemsB
@@ -1019,6 +1042,7 @@ object DjBridgeRenderer {
         val beatMs = if (targetBpm > 20.0) 60_000.0 / targetBpm else 500.0
         val handoff = vocalHandoff(aVoc, bVoc, overlayFrames, sr, beatMs, earliestP = 0.30f, nominalP = 0.50f, latestP = 0.72f,
             cues = vocalCuesOf(spec, overlayFrames, sr, ratioA, ratio, shiftBMs))
+        notes?.add(handoffNote(handoff, sr))
         val swapAt = spec.bassSwapFrac.coerceIn(0.10f, 0.72f)
         // Por capas ([Layers]): el beat de B entra entero con el cambio de graves y el resto un compás después.
         val (layers, ownRise) = layersWithDrop(sr, beatMs, (swapAt * (aFrames - 1)).roundToInt(), overlayFrames, bandsB.high) { it.musicIn }
@@ -2151,6 +2175,7 @@ object DjBridgeRenderer {
         sr: Int,
         stemsA: SeparatedStems?,
         stemsB: SeparatedStems?,
+        notes: MutableList<String>?,
     ): Pair<FloatArray, Long> {
         if (stemsA == null || stemsB == null) {
             return renderBeatMatch(spec, sliceA, originA, sliceB, originB, gainA, gainB, sr, vocalCarveDepthDb = STEMLESS_CARVE_A_DB)
@@ -2194,6 +2219,7 @@ object DjBridgeRenderer {
         } else {
             vocalHandoff(aVocDry, bVoc, overlayFrames, sr, beatMs, earliestP = 0.05f, nominalP = 0.20f, latestP = 0.34f, cues = cues)
         }
+        notes?.add(handoffNote(vocalSwap, sr))
         val echoGateA = echoGate(vocalSwap, overlayFrames)
         val echoDelayMs = (beatMs * 0.5).coerceIn(220.0, 480.0)
         val aVocAir: FloatArray
@@ -3740,6 +3766,28 @@ object DjBridgeRenderer {
             }
             c += block
         }
+        // Si el margen habitual (1,25 pulsos) parte un verso, buscar una respiración real más
+        // corta entre las dos frases. Cambiar solo las voces, sin mover el intercambio de bases.
+        val interrupted = aLines.firstOrNull {
+            it.last > cut + ms60 && (cut in it || (it.first > cut && it.last <= start &&
+                mean(sumB, cut, it.last) < 0.10))
+        }
+        var closeRelay = false
+        if (interrupted != null && interrupted.last <= min(lastStart, (n * 0.95).toInt()) &&
+            interrupted.last - cut <= 6 * beat && mean(sumA, interrupted.last, interrupted.last + ms100) < 0.10
+        ) {
+            val end = interrupted.last
+            val onset = bLines.asSequence().map { it.first }.filter {
+                it in (end + ms150)..min(lastStart, end + minGap) && it >= bFloor &&
+                    mean(sumB, it - ms100, it) < 0.10 && mean(sumB, it, it + ms100) > 0.12
+            }.minOrNull()
+            if (onset != null && mean(sumA, end, onset) < 0.10) {
+                closeRelay = true
+                cut = end
+                start = onset
+                slow = false
+            }
+        }
         // Fundido de A. Escucha 8785 (12/12): «A sale muy brusca la letra», «salida de la letra de A muy brusca», «corta la
         // letra»; en esos renders el verso siguiente de A empezaba 10–80 ms después del corte (o 50 ms antes) y A se iba en
         // 60–80 ms, a veces con el arranque de ese verso. Ahora el fundido acaba 20 ms antes de su verso siguiente y dura
@@ -3763,7 +3811,10 @@ object DjBridgeRenderer {
         }
         var fadeEnd: Int
         var fadeStart: Int
-        if (aQuiet) {
+        if (closeRelay) {
+            fadeStart = cut
+            fadeEnd = min(cut + ms100, start - riseFast)
+        } else if (aQuiet) {
             fadeStart = cut
             fadeEnd = cut + (nextA?.let { (it.first - cut).coerceIn(ms60, fadeOut) } ?: fadeOut)
         } else {
@@ -3773,6 +3824,18 @@ object DjBridgeRenderer {
             val breathAt = sungUntil?.takeIf { it <= fadeEnd - 2 * ms20 }
             fadeStart = min(cut, max(fadeEnd - minFadeA, breathAt?.let { it - ms100 } ?: 0)).coerceAtLeast(0)
             if (fadeEnd - fadeStart < ms60) fadeEnd = fadeStart + ms60
+        }
+        // Dos frases cercanas: si el fundido pisa la última sílaba y los stems confirman
+        // una pausa, bajar sólo en esa pausa, antes de la siguiente línea y de la voz de B.
+        if (!closeRelay && !aQuiet && nextA != null) {
+            val end = aLines.lastOrNull { cut in it && it.last < nextA.first }?.last
+            val limit = minOf(nextA.first - ms20, start - riseFast, n)
+            if (end != null && end > fadeStart && end - cut <= ms150 * 2 && limit - end >= ms60 &&
+                mean(sumA, end - ms100, end) > 0.15 && mean(sumA, end, limit) < 0.08
+            ) {
+                fadeStart = end
+                fadeEnd = min(end + fadeOut, limit)
+            }
         }
         // A veces la letra no se puede alinear (versos seguidos, sin pausas), pero el primer
         // valle cae a mitad de palabra. Solo prolongamos A si el fin de su verso coincide con

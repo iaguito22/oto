@@ -808,7 +808,10 @@ object AudioAnalyzer {
             for (pc in 0 until 12) specChroma.add(cBins[pc].toFloat())
         }
 
-        fun finish(): AudioMetrics {
+        fun finish(
+            cancelled: () -> Boolean = { false },
+            onBeatProgress: ((done: Int, total: Int) -> Unit)? = null,
+        ): AudioMetrics {
             if (countInFrame > frameSamples / 4) {
                 fullEnv.add(sqrt(fullSum / countInFrame).toFloat())
                 bassEnv.add(sqrt(bassSum / countInFrame).toFloat())
@@ -823,7 +826,7 @@ object AudioAnalyzer {
             val neural = beatSpec?.let { spec ->
                 beatResampler?.finish()
                 spec.finish()
-                NeuralBeats.track(spec)
+                NeuralBeats.track(spec, cancelled = cancelled, onProgress = onBeatProgress)
             }
             beatSpec = null
             beatResampler = null

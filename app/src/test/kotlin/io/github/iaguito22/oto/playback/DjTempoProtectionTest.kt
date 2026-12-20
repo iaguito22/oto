@@ -25,6 +25,16 @@ class DjTempoProtectionTest {
         assertEquals(setOf("C"), androidDjClubProtected(listOf("A", "B", "C"), 2))
     }
 
+    /**
+     * Con los stems de la mezcla siguiente separados por adelantado (A' → B'), B' tampoco se cambia: si el selector la
+     * sustituyera, esos stems no valdrían. Solo si sigue justo detrás de la siguiente.
+     */
+    @Test fun theLookaheadStemsPinTheOneAfterTheNext() {
+        assertEquals(setOf("A", "B", "C"), androidDjClubProtected(listOf("A", "B", "C", "D"), 0, lookahead = "C"))
+        assertEquals(setOf("A", "B"), androidDjClubProtected(listOf("A", "B", "X", "C"), 0, lookahead = "C"))
+        assertTrue("C" in androidDjTempoProtected(listOf("A", "B", "C", "D"), 0, listOf("B", "C", "D"), lookahead = "C"))
+    }
+
     /** Ahorro de datos con datos móviles: nada de red para candidatas que quizá no suenen; con datos móviles, menos. */
     @Test fun theShortlistBudgetFollowsTheDataSaver() {
         assertEquals(0, androidDjShortlistBudget(saver = true, metered = true))

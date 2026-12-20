@@ -47,12 +47,27 @@ interface StemSeparator {
     val isAvailable: Boolean
     val modelState: StateFlow<StemModelState>
 
+    /** Reparto del tiempo de la última separación (modelo, STFT, iSTFT, resto), o `null` si no se mide. */
+    val lastTimingBreakdown: String? get() = null
+
     suspend fun separate(
         stereoPcm: FloatArray,
         sampleRate: Int,
         cacheKey: String? = null,
         timeoutMs: Long = 12_000L,
     ): SeparatedStems?
+
+    /**
+     * Igual que [separate], notificando el avance por trozos ONNX (`done` de `total`) para la UI de preparación.
+     * Implementación por defecto compatible con separadores que aún no emiten progreso granular.
+     */
+    suspend fun separateWithProgress(
+        stereoPcm: FloatArray,
+        sampleRate: Int,
+        cacheKey: String? = null,
+        timeoutMs: Long = 12_000L,
+        onChunkProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): SeparatedStems? = separate(stereoPcm, sampleRate, cacheKey, timeoutMs)
 
     /**
      * Milisegundos medidos por trozo de inferencia (media móvil de las últimas separaciones), o `null` si aún no ha

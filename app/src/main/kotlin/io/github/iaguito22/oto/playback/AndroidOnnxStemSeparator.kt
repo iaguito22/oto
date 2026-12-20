@@ -54,6 +54,7 @@ class AndroidOnnxStemSeparator(
     override val isAvailable: Boolean get() = delegate.isAvailable
     override val modelState: StateFlow<StemModelState> get() = delegate.modelState
     override val msPerChunk: Long? get() = delegate.msPerChunk
+    override val lastTimingBreakdown: String? get() = delegate.lastTimingBreakdown
     override fun hasCached(cacheKey: String, sampleRate: Int): Boolean = delegate.hasCached(cacheKey, sampleRate)
 
     override suspend fun separate(
@@ -80,7 +81,8 @@ class AndroidOnnxStemSeparator(
         private val nativeLibDir: String?,
     ) : OnnxTensorRunner {
         private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-        private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        // Máximo 3 hilos: aprovecha los núcleos grandes en ARM big.LITTLE sin disparar el núcleo Prime de alto consumo.
+        private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
         private var session: OrtSession
         private var backend: Backend
         private var qnnVerified = false
@@ -131,9 +133,8 @@ class AndroidOnnxStemSeparator(
 
         private fun configureQnnEnv() {
             val dir = nativeLibDir?.takeIf { it.isNotBlank() } ?: return
-            runCatching {
-                Os.setenv("ADSP_LIBRARY_PATH", "$dir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp", true)
-            }
+            // ORT 1.29 gestiona ADSP_LIBRARY_PATH por sí mismo desde el directorio de `backend_path` si no está fijado;
+            // fijarlo antes provoca aviso y fallo del backend HTP. Solo añadimos `dir` a LD_LIBRARY_PATH si falta.
             runCatching {
                 val prev = Os.getenv("LD_LIBRARY_PATH")
                 if (prev.isNullOrBlank() || !prev.contains(dir)) {
@@ -161,7 +162,7 @@ class AndroidOnnxStemSeparator(
                 val hasCachedCtx = ctxFile.isFile && ctxFile.length() > 0L && ctxFile.lastModified() >= modelFile.lastModified()
                 val qnnMap = mapOf(
                     "backend_path" to qnnBackendPath("libQnnHtp.so"),
-                    "htp_performance_mode" to "burst",
+                    "htp_performance_mode" to "sustained_high_performance",
                     "enable_htp_fp16_precision" to "1",
                     "htp_graph_finalization_optimization_mode" to "2",
                 )

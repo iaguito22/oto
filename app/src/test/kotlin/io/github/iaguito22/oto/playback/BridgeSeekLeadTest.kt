@@ -55,4 +55,15 @@ class BridgeSeekLeadTest {
         assertTrue(lead.jumpMs in 0L..BridgeSeekLead.MAX_MS)
         assertTrue(lead.reseekMs in 0L..BridgeSeekLead.MAX_MS)
     }
+
+    @Test fun `un salto recortado a 0 no envenena el adelanto aprendido`() {
+        val store = Store()
+        val lead = store.lead()
+        val before = lead.jumpMs
+        val plan = lead.planInitialSeek(handoffBTrackMs = 12_000L, remainingBeforeDryB = 20_000L, priorShiftB = 0L)
+        assertEquals(0L, plan.targetMs)
+        assertTrue(plan.clamped)
+        lead.learnJump(-8_000L, clamped = plan.clamped)
+        assertEquals(before, lead.jumpMs)
+    }
 }

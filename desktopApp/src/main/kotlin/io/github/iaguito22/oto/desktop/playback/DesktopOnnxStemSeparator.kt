@@ -12,6 +12,7 @@ import io.github.iaguito22.oto.dj.stems.StemModelManager
 import io.github.iaguito22.oto.dj.stems.StemModelState
 import io.github.iaguito22.oto.dj.stems.StemSeparator
 import kotlinx.coroutines.flow.StateFlow
+import timber.log.Timber
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -19,29 +20,37 @@ import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Separador de stems vocales para escritorio respaldado por ONNX Runtime CPU.
+ * Separador de stems vocales para escritorio respaldado por ONNX Runtime.
  *
- * - `onnxruntime` JVM solo incluye `[CPU, AZURE]` (sin DirectML ni XNNPACK nativos).
- * - Usa hasta 8 hilos físicos (`interOp=1`, `intraOp=(cores/2).coerceIn(2,8)`) con `allow_spinning=0`
- *   y `set_denormal_as_zero=1`: en 16 hilos reduce el coste por trozo ~40 % frente a 4 hilos con residuo 0,0
- *   y sin ahogar Compose ni el motor de audio.
- * - Reutiliza un `ByteBuffer.allocateDirect` entre chunks y soporta cancelación cooperativa vía `RunOptions`.
+ * - Si el plugin oficial `WebGpuExecutionProvider` ([DesktopOnnxGpuProvider]) está instalado y sano, acelera
+ *   `UVR-MDX-NET-Inst_HQ_3.onnx` en GPU (~540 ms/trozo frente a ~3 200 ms/trozo en CPU, ~6× más rápido, residuo
+ *   −95,1 dB) en cualquier GPU Windows D3D12 / Linux Vulkan / macOS Metal.
+ * - Si no está disponible o falla en ejecución, cae de forma automática y transparente a CPU
+ *   (`interOp=1`, `intraOp=(cores/2).coerceIn(2,8)`, `allow_spinning=0`, `set_denormal_as_zero=1`) reintentando
+ *   el trozo actual sin perder stems.
+ * - Reutiliza un `ByteBuffer.allocateDirect` entre trozos y soporta cancelación cooperativa vía `RunOptions`.
  */
 class DesktopOnnxStemSeparator(
     val modelManager: StemModelManager,
     diskCache: StemDiskCache? = null,
 ) : StemSeparator {
+    @Volatile private var lastProvider: String = "CPU"
+    val activeProvider: String get() = lastProvider
+
     private val delegate = MdxNetStemSeparator(
         modelManager = modelManager,
-        runnerFactory = ::DesktopOnnxRunner,
+        runnerFactory = { file -> DesktopOnnxRunner(file) { provider -> lastProvider = provider } },
         idleCloseMs = DESKTOP_IDLE_CLOSE_MS,
         maxCacheEntries = 1,
         diskCache = diskCache,
+        // Solo solapar STFT/ISTFT en GPU (donde STFT+ISTFT pesa ~23 %); en CPU (<4 %) ahorra ~38 MB de heap.
+        usePipelinedStft = { lastProvider == "WebGPU" },
     )
 
     override val isAvailable: Boolean get() = delegate.isAvailable
     override val modelState: StateFlow<StemModelState> get() = delegate.modelState
     override val msPerChunk: Long? get() = delegate.msPerChunk
+    override val lastTimingBreakdown: String? get() = delegate.lastTimingBreakdown
     override fun hasCached(cacheKey: String, sampleRate: Int): Boolean = delegate.hasCached(cacheKey, sampleRate)
 
     override suspend fun separate(
@@ -51,19 +60,73 @@ class DesktopOnnxStemSeparator(
         timeoutMs: Long,
     ): SeparatedStems? = delegate.separate(stereoPcm, sampleRate, cacheKey, timeoutMs)
 
+    override suspend fun separateWithProgress(
+        stereoPcm: FloatArray,
+        sampleRate: Int,
+        cacheKey: String?,
+        timeoutMs: Long,
+        onChunkProgress: ((done: Int, total: Int) -> Unit)?,
+    ): SeparatedStems? = delegate.separateWithProgress(stereoPcm, sampleRate, cacheKey, timeoutMs, onChunkProgress)
+
     override fun unload() = delegate.unload()
 
     override fun close() = delegate.close()
 
-    private class DesktopOnnxRunner(modelFile: File) : OnnxTensorRunner {
+    private class DesktopOnnxRunner(
+        private val modelFile: File,
+        private val onProviderChanged: (String) -> Unit,
+    ) : OnnxTensorRunner {
         private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-        private val session: OrtSession
+        @Volatile private var session: OrtSession
+        @Volatile private var usingGpu: Boolean
+        @Volatile private var gpuVerified = false
         private val inputName: String
         private val activeRunOpts = AtomicReference<OrtSession.RunOptions?>(null)
+        @Volatile private var cancelledFlag = false
         private var directInputBuf: FloatBuffer? = null
         override val inputShape: LongArray
 
         init {
+            val (created, isGpu) = createBestSession()
+            session = created
+            usingGpu = isGpu
+            onProviderChanged(if (isGpu) "WebGPU" else "CPU")
+            val entry = created.inputInfo.entries.first()
+            inputName = entry.key
+            val info = entry.value.info as? TensorInfo
+            inputShape = info?.shape ?: longArrayOf(1L, 4L, 3072L, 256L)
+        }
+
+        private fun createBestSession(): Pair<OrtSession, Boolean> {
+            val gpuDevice = DesktopOnnxGpuProvider.selectWebGpuDevice(env)
+            if (gpuDevice != null) {
+                val gpuSession = runCatching {
+                    val opts = OrtSession.SessionOptions().apply {
+                        setInterOpNumThreads(1)
+                        setIntraOpNumThreads(2)
+                        setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        runCatching {
+                            addConfigEntry("session.intra_op.allow_spinning", "0")
+                            addConfigEntry("session.inter_op.allow_spinning", "0")
+                            addConfigEntry("session.set_denormal_as_zero", "1")
+                        }
+                        addExecutionProvider(listOf(gpuDevice), emptyMap())
+                    }
+                    try {
+                        env.createSession(modelFile.absolutePath, opts)
+                    } finally {
+                        opts.close()
+                    }
+                }.onFailure { err ->
+                    DesktopOnnxGpuProvider.disableForProcess("createSession GPU: ${err.message}")
+                }.getOrNull()
+                if (gpuSession != null) return gpuSession to true
+            }
+            return createCpuSession() to false
+        }
+
+        private fun createCpuSession(): OrtSession {
             val intra = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 8)
             val opts = OrtSession.SessionOptions().apply {
                 setInterOpNumThreads(1)
@@ -76,12 +139,11 @@ class DesktopOnnxStemSeparator(
                     addConfigEntry("session.set_denormal_as_zero", "1")
                 }
             }
-            session = env.createSession(modelFile.absolutePath, opts)
-            opts.close()
-            val entry = session.inputInfo.entries.first()
-            inputName = entry.key
-            val info = entry.value.info as? TensorInfo
-            inputShape = info?.shape ?: longArrayOf(1L, 4L, 3072L, 256L)
+            return try {
+                env.createSession(modelFile.absolutePath, opts)
+            } finally {
+                opts.close()
+            }
         }
 
         private fun reusableDirectBuffer(size: Int): FloatBuffer {
@@ -111,11 +173,42 @@ class DesktopOnnxStemSeparator(
             outputNchw: FloatArray?,
             shrinkArena: Boolean,
         ): FloatArray {
+            return try {
+                cancelledFlag = false
+                executeRun(inputNchw, shape, outputNchw, shrinkArena).also {
+                    if (usingGpu && !gpuVerified) {
+                        gpuVerified = true
+                        DesktopOnnxGpuProvider.markProbeSucceeded()
+                    }
+                }
+            } catch (t: Throwable) {
+                if (usingGpu && !cancelledFlag) {
+                    // Fallo real de ejecución GPU (p. ej. dispositivo perdido / OOM): caer a CPU y reintentar el trozo.
+                    Timber.tag("oto.mix").w(t, "Fallo ejecutando stems en WebGPU; reintentando en CPU")
+                    DesktopOnnxGpuProvider.disableForProcess("run GPU: ${t.message}")
+                    val old = session
+                    usingGpu = false
+                    onProviderChanged("CPU")
+                    session = createCpuSession()
+                    runCatching { old.close() }
+                    executeRun(inputNchw, shape, outputNchw, shrinkArena)
+                } else {
+                    throw t
+                }
+            }
+        }
+
+        private fun executeRun(
+            inputNchw: FloatArray,
+            shape: LongArray,
+            outputNchw: FloatArray?,
+            shrinkArena: Boolean,
+        ): FloatArray {
             val bufIn = reusableDirectBuffer(inputNchw.size)
             bufIn.put(inputNchw)
             bufIn.flip()
             val runOpts = OrtSession.RunOptions()
-            if (shrinkArena) {
+            if (shrinkArena && !usingGpu) {
                 runCatching { runOpts.addRunConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0") }
             }
             activeRunOpts.set(runOpts)
@@ -138,6 +231,7 @@ class DesktopOnnxStemSeparator(
         }
 
         override fun cancelActive() {
+            cancelledFlag = true
             runCatching { activeRunOpts.get()?.setTerminate(true) }
         }
 

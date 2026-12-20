@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -150,16 +149,16 @@ internal fun CustomMixStudio(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        HoverAction(MobileIcons.arrowBack, "Volver al DJ", onClick = {
+            controller.stopPreview()
+            onBack()
+        })
         // Cabecera + Barra de escucha EN VIVO SIEMPRE FIJA ARRIBA (nunca se pierde al hacer scroll)
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.05f)).padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            StudioIconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Volver al DJ", Color.White.copy(alpha = 0.08f), Color.White) {
-                controller.stopPreview()
-                onBack()
-            }
             Column(Modifier.weight(1f)) {
                 Text("Estudio de mezclas custom", style = OtoType.section, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(

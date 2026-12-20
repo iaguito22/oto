@@ -34,6 +34,8 @@ import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjCrossfadeFallback
 import io.github.iaguito22.oto.dj.DjBridgePlanner
 import io.github.iaguito22.oto.dj.DjDsp
+import io.github.iaguito22.oto.dj.MixPrepProgress
+import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.dj.RenderedDjBridge
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
 import io.github.iaguito22.oto.dj.stems.StemModelManager
@@ -41,6 +43,7 @@ import io.github.iaguito22.oto.dj.stems.StemModelState
 import io.github.iaguito22.oto.dj.stems.StemTiming
 import io.github.iaguito22.oto.playback.TransportFade
 import io.github.iaguito22.oto.dj.DjTransitionPlan
+import io.github.iaguito22.oto.dj.StemDeadline
 import io.github.iaguito22.oto.dj.DjTransitionPlanner
 import io.github.iaguito22.oto.dj.DjTransitionStyle
 import io.github.iaguito22.oto.dj.GenreStore
@@ -280,9 +283,9 @@ class DesktopPlayerConnection(
     @Volatile private var currentTrackStartOffsetMs = 0L
     @Volatile private var finishedAdhdTrackKey: String? = null
 
-    private val stemModelManager = StemModelManager(File(OtoDirs.filesDir, "stems"), deferDiskProbe = true).also { mgr ->
-        scope.launch(Dispatchers.IO) { mgr.refreshState() }
-    }
+    private val _stemMixMode = MutableStateFlow(StemMixMode.DjOnly)
+    val stemMixMode: StateFlow<StemMixMode> = _stemMixMode.asStateFlow()
+    private val stemModelManager = StemModelManager(File(OtoDirs.filesDir, "stems"), deferDiskProbe = true)
     private val stemSeparator = DesktopOnnxStemSeparator(
         modelManager = stemModelManager,
         diskCache = io.github.iaguito22.oto.dj.stems.StemDiskCache(
@@ -291,16 +294,25 @@ class DesktopPlayerConnection(
         ),
     )
     val stemModelState: StateFlow<StemModelState> get() = stemSeparator.modelState
-    private val _stemMixMode = MutableStateFlow(StemMixMode.DjOnly)
-    val stemMixMode: StateFlow<StemMixMode> = _stemMixMode.asStateFlow()
+
+    private fun maybeEnsureGpuStemsProvider() {
+        if (stemModelManager.isInstalled && !djDataSaver && !ramSaverEnabled && _stemMixMode.value != StemMixMode.Off) {
+            DesktopOnnxGpuProvider.ensureReadyAsync(scope) {
+                !djDataSaver && !ramSaverEnabled && _stemMixMode.value != StemMixMode.Off
+            }
+        }
+    }
 
     fun setStemMixMode(mode: StemMixMode) {
         _stemMixMode.value = mode
+        maybeEnsureGpuStemsProvider()
         scope.launch { prefs.setStemMixMode(mode) }
     }
 
     fun downloadStemModel() {
-        stemModelManager.startDownload(scope)
+        stemModelManager.startDownload(scope) {
+            maybeEnsureGpuStemsProvider()
+        }
     }
 
     fun cancelStemModelDownload() {
@@ -339,7 +351,7 @@ class DesktopPlayerConnection(
     private val activeDeck = MutableStateFlow<DesktopAudioEngine?>(null)
     private var engine: DesktopAudioEngine
         get() = requireNotNull(activeDeck.value)
-        set(value) { activeDeck.value = value }
+        set(value) { activeDeck.value = value; refreshMixing() }
 
     /** El audio ya descargado de lo que suena ahora (para el puente de visuales); null mientras se descarga. */
     fun currentAudioFile(): File? = activeDeck.value?.takeIf { it.state.value.bufferedFraction >= 1f }?.cachedAudioFile()
@@ -380,7 +392,27 @@ class DesktopPlayerConnection(
                             }
 
                             override fun onFinish(bassPulses: FloatArray, durationMs: Long) {
-                                val metrics = session.finish().let {
+                                val metrics = session.finish(
+                                    onBeatProgress = { done, total ->
+                                        val key = preparingKey
+                                        if (key != null && (key.first == trackId || key.second == trackId)) {
+                                            val stageFrac = if (total > 0) done.toFloat() / total else 0f
+                                            reportMixPrepProgress(
+                                                MixPrepProgress(
+                                                    nextId = key.second,
+                                                    stage = MixPrepStage.Analyzing,
+                                                    fraction = MixPrepProgress.globalFraction(
+                                                        MixPrepStage.Analyzing,
+                                                        stageFrac,
+                                                        withStems = stemSeparator.isAvailable && _stemMixMode.value.allows(dj != null),
+                                                    ),
+                                                    stepDone = done,
+                                                    stepTotal = total,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                ).let {
                                     if (durationMs > 0L && it.durationMs <= 0L) it.copy(durationMs = durationMs) else it
                                 }
                                 finishedMetrics = metrics
@@ -399,10 +431,12 @@ class DesktopPlayerConnection(
                 }
             }
         }
+        deck.onBridgePlaybackChanged = ::refreshMixing
         return deck
     }
 
-    private val decks = listOf(createDeck("audio"), createDeck("audio-crossfade"))
+    // Ambos decks comparten `audio/` (descargas en `.part` único + move atómico) para no duplicar canciones en disco.
+    private val decks = listOf(createDeck("audio"), createDeck("audio"))
     val supportsCrossfade: Boolean get() = decks.all { it.supportsCrossfade }
 
     private data class PreparedNext(
@@ -433,21 +467,77 @@ class DesktopPlayerConnection(
     @Volatile private var finishFadeJob: Job? = null
     @Volatile private var outgoing: DesktopAudioEngine? = null
     private val _mixing = MutableStateFlow(false)
-    /** `true` mientras hay un crossfade/transición en curso ([crossfadeActive]). */
+    /** `true` durante un fundido entre motores o un puente renderizado en el motor activo. */
     val mixing: StateFlow<Boolean> = _mixing.asStateFlow()
 
     /**
      * La próxima mezcla, para la cola y la barra de tiempo: mientras se prepara la siguiente (bajarla y analizarla)
-     * solo se sabe que se está preparando; lista, dónde empieza, dónde pasa a oírse la siguiente y con qué estilo.
+     * solo se sabe que se está preparando (con su [progress] real por fase); lista, dónde empieza, dónde pasa a oírse
+     * la siguiente y con qué estilo (`progress == null`).
      */
-    data class NextMix(val nextId: String, val startMs: Long?, val switchMs: Long?, val style: String?, val ready: Boolean)
+    data class NextMix(
+        val nextId: String,
+        val startMs: Long?,
+        val switchMs: Long?,
+        val style: String?,
+        val ready: Boolean,
+        val progress: io.github.iaguito22.oto.dj.MixPrepProgress? = null,
+    )
     private val _nextMix = MutableStateFlow<NextMix?>(null)
     val nextMix: StateFlow<NextMix?> = _nextMix.asStateFlow()
+    @Volatile private var activePrepProgress: MixPrepProgress? = null
+    private val crossfadeWakeup = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     internal val crossfadeActive: Boolean get() = outgoing != null
+
+    private fun isMixPrepBusy(): Boolean =
+        preparation?.isActive == true || bridgePrefetch?.job?.isActive == true || bridgeRenderJob?.isActive == true
+
+    private fun pauseScoutForMixPrep() {
+        scoutJob?.takeIf { it.isActive }?.cancel()
+    }
+
+    private fun resumeScoutAfterMixPrep() {
+        if (!isMixPrepBusy() && !ramSaverEnabled && (dj != null || radio != null)) {
+            scoutDjQueue()
+        }
+    }
+
+    private fun wakeCrossfadeWatcher() {
+        crossfadeWakeup.trySend(Unit)
+    }
+
+    private fun reportMixPrepProgress(progress: MixPrepProgress?) {
+        activePrepProgress = progress
+        val cur = _nextMix.value
+        if (progress == null) {
+            if (cur != null && cur.progress != null) {
+                _nextMix.value = cur.copy(progress = null)
+            }
+            return
+        }
+        if (cur != null && cur.nextId == progress.nextId && !cur.ready) {
+            if (cur.progress != progress) {
+                _nextMix.value = cur.copy(style = progress.style ?: cur.style, progress = progress)
+            }
+        } else if (cur == null && _state.value.playing && !crossfadeActive && !engine.isPlayingBridge) {
+            _nextMix.value = NextMix(
+                nextId = progress.nextId,
+                startMs = null,
+                switchMs = null,
+                style = progress.style,
+                ready = false,
+                progress = progress,
+            )
+        }
+    }
 
     private fun setOutgoing(deck: DesktopAudioEngine?) {
         outgoing = deck
-        _mixing.value = deck != null
+        refreshMixing()
+    }
+
+    private fun refreshMixing() {
+        _mixing.value = outgoing != null || activeDeck.value?.isPlayingBridge == true
     }
     @Volatile private var classicFadeSeconds = 0
     private val fadeSeconds: Int get() = if (_wholeTracks.value || ramSaverEnabled) 0 else if (smartMixEnabled) DEFAULT_SMART_MIX_SECONDS else classicFadeSeconds
@@ -460,7 +550,19 @@ class DesktopPlayerConnection(
         applyDeckGains()
     }
 
+    @Volatile private var djDataSaver = true
+
     init {
+        scope.launch(Dispatchers.IO) {
+            stemModelManager.refreshState()
+            maybeEnsureGpuStemsProvider()
+        }
+        scope.launch {
+            prefs.dataSaver.collect { saving ->
+                djDataSaver = saving
+                if (saving) scoutJob?.cancel() else maybeEnsureGpuStemsProvider()
+            }
+        }
         engine = decks.first()
         decks.forEach { it.setGain(volumeGain()) }
         scope.launch {
@@ -542,6 +644,7 @@ class DesktopPlayerConnection(
         scope.launch {
             prefs.stemMixMode.collect {
                 _stemMixMode.value = it
+                maybeEnsureGpuStemsProvider()
             }
         }
         scope.launch { prefs.djGenre.collect { savedGenre = it; _djGenre.value = it } }
@@ -571,12 +674,17 @@ class DesktopPlayerConnection(
             // La mezcla inteligente, si está activada, con su duración; si no, el fundido normal.
             kotlinx.coroutines.flow.combine(prefs.crossfade, prefs.ramSaver) { seconds, saving ->
                 ramSaverEnabled = saving
-                if (saving) stemSeparator.unload()
+                if (saving) {
+                    scoutJob?.cancel()
+                    stemSeparator.unload()
+                } else {
+                    maybeEnsureGpuStemsProvider()
+                }
                 if (saving) 0 else seconds
             }.collect {
                 classicFadeSeconds = it.coerceAtLeast(0)
                 updateListMixAvailability()
-                if (fadeSeconds == 0 && dj?.mode != DjMode.Adhd) cancelCrossfade()
+                if (ramSaverEnabled || (fadeSeconds == 0 && dj?.mode != DjMode.Adhd)) cancelCrossfade()
             }
         }
         scope.launch { watchCrossfade() }
@@ -597,6 +705,7 @@ class DesktopPlayerConnection(
         preparationGeneration.incrementAndGet()
         bridgeRenderJob?.cancel(); bridgeRenderJob = null
         bridgePrefetch?.job?.cancel(); bridgePrefetch = null
+        activePrepProgress = null
         armedBridgePair = null; armedBridgeInfo = null
         engine.clearArmedBridge()
         finishFadeJob?.cancel(); finishFadeJob = null
@@ -722,7 +831,8 @@ class DesktopPlayerConnection(
                         !ChorusSafety.allows(oldCandidate.plan, outSections, inSections))
                 ) {
                     lastChorusReplanKey = replanKey
-                    val updatedPlan = DjTransitionPlanner.plan(
+                    val stemsOkNow = stemSeparator.isAvailable && _stemMixMode.value.allows(dj != null)
+                    val updatedPlan = withStemDeadline(current.id, oldCandidate.next.id, stemsOkNow) { stems -> DjTransitionPlanner.plan(
                         outgoingDurationMs = state.durationMs,
                         incomingDurationMs = oldCandidate.deck.state.value.durationMs,
                         configuredFadeMs = length,
@@ -734,15 +844,16 @@ class DesktopPlayerConnection(
                         autoLength = true, djMode = dj?.mode ?: DjMode.Normal,
                         isDjSession = dj != null, incomingFromStart = !smartMixEnabled,
                         recentStyles = recentStylesSnapshot(),
-                        stemsAvailable = stemSeparator.isAvailable && _stemMixMode.value.allows(dj != null) && stemsInTime(),
+                        stemsAvailable = stems,
                         longClubFromMs = longClubFromMs(current.id, oldCandidate.next.id),
-                    )
+                    ) }
                     candidate = oldCandidate.copy(plan = updatedPlan)
                     if (preparedNext === oldCandidate) preparedNext = candidate
                 }
 
                 // Intenta armar un puente PCM pre-renderizado solo cuando falta <= 35 s para el preRoll
                 // (evita lanzar FFmpeg + ONNX en t=0 de canciones largas y evita `stat()` a 20 Hz).
+                val posMs = engine.currentPositionMs()
                 val nextIdxNow = nextMixIndex()
                 val pairKeyNow = next?.let { Triple(current.id, currentIndex, it.id) }
                 val specForBridge = DesktopTransitionPlanner.bridgeSpecFor(candidate?.plan, state.durationMs, outSections, inSections)
@@ -750,13 +861,13 @@ class DesktopPlayerConnection(
                     pairKeyNow != bridgeFailedPair && armedBridgePair != pairKeyNow &&
                     bridgeRenderJob?.isActive != true && !engine.hasArmedBridgeFor(current.id, next.id)
                 ) {
-                    maybePrefetchBridge(pairKeyNow, specForBridge, candidate, state.positionMs, state.durationMs)
+                    maybePrefetchBridge(pairKeyNow, specForBridge, candidate, posMs, state.durationMs)
                 }
                 if (smartMixEnabled && !ramSaverEnabled && pairKeyNow != null && specForBridge != null && candidate != null &&
                     pairKeyNow != bridgeFailedPair && armedBridgePair != pairKeyNow &&
                     bridgeRenderJob?.isActive != true && !engine.hasArmedBridgeFor(current.id, next.id)
                 ) {
-                    val leftToPreRoll = specForBridge.preRollStartMs - state.positionMs
+                    val leftToPreRoll = specForBridge.preRollStartMs - posMs
                     if (leftToPreRoll in 2_200L..BRIDGE_ARM_LEAD_MS &&
                         engine.cachedAudioFile()?.isFile == true &&
                         candidate.deck.cachedAudioFile()?.isFile == true
@@ -774,7 +885,7 @@ class DesktopPlayerConnection(
                 val bridgeArmed = pairKeyNow != null && engine.hasArmedBridgeFor(current.id, pairKeyNow.third)
 
                 val plannedAction = DesktopTransitionPlanner.evaluate(
-                    positionMs = state.positionMs,
+                    positionMs = posMs,
                     durationMs = state.durationMs,
                     playing = state.playing,
                     buffering = state.buffering,
@@ -790,7 +901,7 @@ class DesktopPlayerConnection(
                     state.durationMs, activeAdhd?.endMs ?: state.durationMs, length, outSections,
                 ) else null
                 val action = DesktopTransitionPlanner.withFallback(
-                    plannedAction, fallback, state.positionMs,
+                    plannedAction, fallback, posMs,
                     state.playing && !state.buffering && candidate?.deck?.state?.value?.buffering == false,
                     candidate?.plan,
                 )
@@ -834,13 +945,19 @@ class DesktopPlayerConnection(
                     current != null && it.first == Triple(current.id, currentIndex, next.id) &&
                         engine.hasArmedBridgeFor(current.id, next.id)
                 }?.second
+                val rendering = bridgeRenderJob?.isActive == true ||
+                    bridgePrefetch?.let { it.pairKey == Triple(current?.id, currentIndex, next.id) && it.job.isActive } == true
+                val prepBusy = preparation?.isActive == true && preparingKey == key
+                val liveProgress = activePrepProgress?.takeIf { it.nextId == next.id }
                 if (armedSummary != null) {
+                    if (activePrepProgress?.nextId == next.id) activePrepProgress = null
                     NextMix(
                         nextId = next.id,
                         startMs = armedSummary.spec.cueOutStartMs,
                         switchMs = armedSummary.spec.preRollStartMs + armedSummary.audibleSwitchMs,
                         style = armedSummary.spec.style.label,
                         ready = true,
+                        progress = null,
                     )
                 } else {
                     val window = ready?.let {
@@ -849,8 +966,26 @@ class DesktopPlayerConnection(
                             ?: DjCrossfadeFallback.window(state.durationMs, activeAdhd?.endMs ?: state.durationMs, length,
                                 current?.let { song -> sectionsOf(song.id) }.orEmpty())?.let { it.startMs to it.durationMs }
                     }
-                    nextMixState(next.id, prepared = ready != null, window = window, style = ready?.plan?.takeIf { it.fadeDurationMs > 0L && it.bridgeSpec?.style != DjBridgeStyle.OutroTail }?.label,
-                        preparing = preparingKey == key)
+                    val planned = nextMixState(
+                        nextId = next.id,
+                        prepared = ready != null && !prepBusy,
+                        window = window,
+                        style = ready?.plan?.takeIf { it.fadeDurationMs > 0L && it.bridgeSpec?.style != DjBridgeStyle.OutroTail }?.label,
+                        preparing = preparingKey == key || prepBusy,
+                    )
+                    // Conservar los tiempos previstos mientras se renderiza el puente.
+                    if (rendering || prepBusy) {
+                        val fallbackProg = liveProgress ?: MixPrepProgress(
+                            nextId = next.id,
+                            stage = if (rendering) MixPrepStage.RenderingBridge else MixPrepStage.LoadingNext,
+                            style = planned?.style,
+                        )
+                        (planned?.copy(ready = false, progress = fallbackProg)
+                            ?: NextMix(next.id, null, null, fallbackProg.style, false, fallbackProg))
+                    } else {
+                        if (activePrepProgress?.nextId == next.id) activePrepProgress = null
+                        planned?.copy(progress = null)
+                    }
                 }
             }
             if (_nextMix.value != mix) _nextMix.value = mix
@@ -863,7 +998,7 @@ class DesktopPlayerConnection(
                 farFromMix -> 1_000L
                 else -> 150L
             }
-            delay(waitMs)
+            withTimeoutOrNull(waitMs) { crossfadeWakeup.receive() }
         }
     }
 
@@ -875,6 +1010,15 @@ class DesktopPlayerConnection(
     private fun DesktopAudioEngine.EngineState.idOrNull(): String? = _state.value.id
 
     private suspend fun prepareNext(current: SongItem, next: SongItem, generation: Long) {
+        pauseScoutForMixPrep()
+        val withStemsLikely = stemSeparator.isAvailable && _stemMixMode.value.allows(dj != null)
+        reportMixPrepProgress(
+            MixPrepProgress(
+                nextId = next.id,
+                stage = MixPrepStage.LoadingNext,
+                fraction = MixPrepProgress.globalFraction(MixPrepStage.LoadingNext, 0f, withStemsLikely),
+            ),
+        )
         val deck = decks.first { it !== engine && it !== outgoing }
         preparingDeck = deck
         deck.stop()
@@ -922,7 +1066,22 @@ class DesktopPlayerConnection(
                     trackId = next.id,
                 )
             }
-            val ready = withTimeoutOrNull(90_000) { deck.state.first { !it.buffering && it.bufferedFraction >= 1f } } != null
+            val ready = withTimeoutOrNull(90_000) {
+                deck.state.first { st ->
+                    reportMixPrepProgress(
+                        MixPrepProgress(
+                            nextId = next.id,
+                            stage = MixPrepStage.LoadingNext,
+                            fraction = MixPrepProgress.globalFraction(
+                                MixPrepStage.LoadingNext,
+                                st.bufferedFraction.coerceIn(0f, 1f),
+                                withStemsLikely,
+                            ),
+                        ),
+                    )
+                    !st.buffering && st.bufferedFraction >= 1f
+                }
+            } != null
             if (!ready) return
             val provisional = PreparedNext(current.id, next, deck, quality, gain, nextSeg, null)
             withContext(scope.coroutineContext.minusKey(Job)) {
@@ -934,15 +1093,33 @@ class DesktopPlayerConnection(
             }
             if (!succeeded) return
 
-            // Garantizar análisis real del tema entrante antes de planificar la mezcla.
-            // Acepta cachés v5/v6 de inmediato (tienen respaldo de bombo en `DjTempoMatch`) y los sube a v7 en segundo plano.
+            // Garantizar análisis real de A (si está en curso y aún no tiene caché compatible) y del tema entrante B.
+            // Si B ya tiene caché v5-v7 compatible, no lanzamos re-análisis en paralelo mientras se preparan los stems
+            // (antes competían CPU + NeuralBeats.lock al mismo tiempo).
+            val curCachedAnalysis = analysisCache.get(current.id)
+            if (curCachedAnalysis == null || curCachedAnalysis.analysisVersion < io.github.iaguito22.oto.dj.AudioMetrics.MIN_COMPAT_VERSION) {
+                val curInFlight = inFlightAnalyses[current.id]
+                if (curInFlight != null) {
+                    reportMixPrepProgress(
+                        MixPrepProgress(
+                            nextId = next.id,
+                            stage = MixPrepStage.Analyzing,
+                            fraction = MixPrepProgress.globalFraction(MixPrepStage.Analyzing, 0f, withStemsLikely),
+                        ),
+                    )
+                    withTimeoutOrNull(25_000L) { curInFlight.await() }
+                }
+            }
             val nextCachedAnalysis = analysisCache.get(next.id)
             if (nextCachedAnalysis == null || nextCachedAnalysis.analysisVersion < io.github.iaguito22.oto.dj.AudioMetrics.MIN_COMPAT_VERSION) {
+                reportMixPrepProgress(
+                    MixPrepProgress(
+                        nextId = next.id,
+                        stage = MixPrepStage.Analyzing,
+                        fraction = MixPrepProgress.globalFraction(MixPrepStage.Analyzing, 0.1f, withStemsLikely),
+                    ),
+                )
                 deck.cachedAudioFile()?.let { cached -> deck.analyzeSync(cached, next.id) }
-            } else if (nextCachedAnalysis.analysisVersion < io.github.iaguito22.oto.dj.AudioMetrics.VERSION) {
-                deck.cachedAudioFile()?.let { cached ->
-                    scope.launch(Dispatchers.IO) { runCatching { deck.analyzeSync(cached, next.id) } }
-                }
             }
             val actualNextDur = deck.state.value.durationMs.takeIf { it > 0L } ?: duration
             if (activeDj?.mode == DjMode.Adhd && actualNextDur > 0L) {
@@ -960,13 +1137,21 @@ class DesktopPlayerConnection(
                 if (updatedSeg != null) nextSeg = updatedSeg
             }
 
+            reportMixPrepProgress(
+                MixPrepProgress(
+                    nextId = next.id,
+                    stage = MixPrepStage.Planning,
+                    fraction = MixPrepProgress.globalFraction(MixPrepStage.Planning, 0.5f, withStemsLikely),
+                ),
+            )
             val curDurMs = engine.state.value.durationMs
             val curAdhd = if (activeDj?.mode == DjMode.Adhd && fullOnceTrackId != current.id) _adhdSegment.value else null
             val configuredFadeMs = if (curAdhd != null) adhdFadeMs else fadeSeconds * 1000L
             val plan = if (activeDj != null && smartMixEnabled) {
                 djMutex.withLock {
                     if (dj === activeDj) {
-                        activeDj.transitionPlan(
+                        val stemsOkNow = stemSeparator.isAvailable && _stemMixMode.value.allows(true)
+                        withStemDeadline(current.id, next.id, stemsOkNow) { stems -> activeDj.transitionPlan(
                             outgoing = current.toTrack(),
                             incoming = next.toTrack(),
                             outgoingDurationMs = curDurMs,
@@ -981,13 +1166,14 @@ class DesktopPlayerConnection(
                             incomingDurationMs = actualNextDur,
                             autoLength = smartMixEnabled,
                             recentStyles = recentStylesSnapshot(),
-                            stemsAvailable = stemSeparator.isAvailable && _stemMixMode.value.allows(true) && stemsInTime(),
+                            stemsAvailable = stems,
                             longClubFromMs = longClubFromMs(current.id, next.id),
-                        )
+                        ) }
                     } else null
                 }
             } else if (smartMixEnabled) {
-                DjTransitionPlanner.plan(
+                val stemsOkNow = stemSeparator.isAvailable && _stemMixMode.value.allows(false)
+                withStemDeadline(current.id, next.id, stemsOkNow) { stems -> DjTransitionPlanner.plan(
                     outgoingDurationMs = curDurMs,
                     configuredFadeMs = configuredFadeMs,
                     outgoingAudio = analysisCache.get(current.id),
@@ -1002,8 +1188,8 @@ class DesktopPlayerConnection(
                     autoLength = true,
                     incomingFromStart = false,
                     recentStyles = recentStylesSnapshot(),
-                    stemsAvailable = stemSeparator.isAvailable && _stemMixMode.value.allows(false) && stemsInTime(),
-                )
+                    stemsAvailable = stems,
+                ) }
             } else null
 
             withContext(scope.coroutineContext.minusKey(Job)) {
@@ -1012,6 +1198,13 @@ class DesktopPlayerConnection(
                     if (activeDj?.mode == DjMode.Club && plan != null) {
                         activeDj.lockBridge(next.id)
                     }
+                    val hasActiveBridgePrefetch = plan?.bridgeSpec?.let { spec ->
+                        DjBridgeRenderer.wantsStems(spec) && stemSeparator.isAvailable && _stemMixMode.value.allows(activeDj != null)
+                    } == true
+                    if (!hasActiveBridgePrefetch) {
+                        reportMixPrepProgress(null)
+                    }
+                    wakeCrossfadeWatcher()
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1029,12 +1222,15 @@ class DesktopPlayerConnection(
                     failedPrepareKey = current.id to next.id
                     failedPrepareAtMs = System.currentTimeMillis()
                     if (preparingKey == (current.id to next.id)) preparingKey = null
+                    reportMixPrepProgress(null)
                 }
                 if (preparedNext?.deck !== deck && activeDeck.value !== deck && outgoing !== deck) {
                     deck.stop()
                     deck.setGain(volumeGain())
                 }
                 if (preparingDeck === deck) preparingDeck = null
+                wakeCrossfadeWatcher()
+                resumeScoutAfterMixPrep()
             }
         }
     }
@@ -1060,7 +1256,10 @@ class DesktopPlayerConnection(
         }
 
         bridgeRenderJob?.cancel()
+        pauseScoutForMixPrep()
         val longClub = DjBridgePlanner.isLongClub(spec)
+        val styleLabel = spec.style.label
+        val willUseStems = allowStems && DjBridgeRenderer.wantsStems(spec)
         bridgeRenderJob = scope.launch(Dispatchers.IO) {
             try {
                 // Lo preparado antes (tramos + stems, o el Club largo ya hecho) se espera como mucho hasta que haga falta
@@ -1079,6 +1278,14 @@ class DesktopPlayerConnection(
                         return@launch
                     }
                     bridgePrefetch = null
+                    reportMixPrepProgress(
+                        MixPrepProgress(
+                            nextId = candidate.next.id,
+                            stage = MixPrepStage.Arming,
+                            fraction = MixPrepProgress.globalFraction(MixPrepStage.Arming, 0.4f, withStems = true),
+                            style = styleLabel,
+                        ),
+                    )
                     val r = long.bridge
                     val pre12 = withContext(Dispatchers.Default) {
                         DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
@@ -1086,7 +1293,17 @@ class DesktopPlayerConnection(
                     ArmedRender(r, pre12, long.syncRef12k to long.syncRefOriginMs, usedStems = true)
                 } else {
                     val slices = inputs?.let { i -> i.sliceA?.let { a -> i.sliceB?.let { b -> a to b } } }
-                        ?: decodeBridgeSlices(spec, outFile, inFile, outgoingDurMs, inDurMs)
+                        ?: run {
+                            reportMixPrepProgress(
+                                MixPrepProgress(
+                                    nextId = candidate.next.id,
+                                    stage = MixPrepStage.DecodingSlices,
+                                    fraction = MixPrepProgress.globalFraction(MixPrepStage.DecodingSlices, 0.3f, willUseStems),
+                                    style = styleLabel,
+                                ),
+                            )
+                            decodeBridgeSlices(spec, outFile, inFile, outgoingDurMs, inDurMs)
+                        }
                     currentCoroutineContext().ensureActive()
                     if (slices == null) {
                         bridgeFailedPair = pairKey
@@ -1111,6 +1328,14 @@ class DesktopPlayerConnection(
                     }
                     bridgePrefetch = null
 
+                    reportMixPrepProgress(
+                        MixPrepProgress(
+                            nextId = candidate.next.id,
+                            stage = MixPrepStage.RenderingBridge,
+                            fraction = MixPrepProgress.globalFraction(MixPrepStage.RenderingBridge, 0.2f, willUseStems),
+                            style = styleLabel,
+                        ),
+                    )
                     val (rendered, preRoll12k, syncRefB) = withContext(Dispatchers.Default) {
                         val r = DjBridgeRenderer.renderSliceBridge(
                             spec = spec,
@@ -1122,6 +1347,14 @@ class DesktopPlayerConnection(
                             gainB = gainB,
                             stemsA = stemsA,
                             stemsB = stemsB,
+                        )
+                        reportMixPrepProgress(
+                            MixPrepProgress(
+                                nextId = candidate.next.id,
+                                stage = MixPrepStage.Arming,
+                                fraction = MixPrepProgress.globalFraction(MixPrepStage.Arming, 0.5f, willUseStems),
+                                style = styleLabel,
+                            ),
                         )
                         val pre12 = DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
                         Triple(r, pre12, bridgeSyncRef(r, sliceB))
@@ -1241,6 +1474,8 @@ class DesktopPlayerConnection(
                 )
                 armedBridgePair = pairKey
                 armedBridgeInfo = pairKey to rendered
+                reportMixPrepProgress(null)
+                wakeCrossfadeWatcher()
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (err: Exception) {
@@ -1248,6 +1483,10 @@ class DesktopPlayerConnection(
                 bridgeFailedPair = pairKey
                 armedBridgePair = null
                 armedBridgeInfo = null
+            } finally {
+                if (activePrepProgress?.nextId == candidate.next.id) reportMixPrepProgress(null)
+                wakeCrossfadeWatcher()
+                resumeScoutAfterMixPrep()
             }
         }
     }
@@ -1283,12 +1522,28 @@ class DesktopPlayerConnection(
         val job: Deferred<BridgeInputs?>,
     )
 
-    /** Si el plan puede contar con stems: lo que queda de A tiene que dar para separar la mezcla más larga. */
-    private fun stemsInTime(): Boolean {
-        val st = engine.state.value
-        val untilEnd = if (st.durationMs > 0L) st.durationMs - st.positionMs else Long.MAX_VALUE
-        val worst = if (dj?.mode == DjMode.Club) StemTiming.WORST_CASE_CHUNKS else StemTiming.NORMAL_WORST_CASE_CHUNKS
-        return StemTiming.canPlanStems(untilEnd, stemSeparator.msPerChunk, StemTiming.DESKTOP_FALLBACK_MS_PER_CHUNK, worst)
+    /**
+     * Con stems, el plan se queda con ellos si llegan a su propio pre-roll ([StemDeadline]), contando lo ya separado (caché
+     * en disco). Antes se exigía que lo que quedaba de A diese para la peor mezcla posible (`StemTiming.canPlanStems`).
+     * El Club largo tiene su propia salida ([blockLongClub]).
+     */
+    private fun withStemDeadline(outgoingId: String, incomingId: String, stemsOk: Boolean, plan: (Boolean) -> DjTransitionPlan): DjTransitionPlan {
+        val prefetch = bridgePrefetch
+        val inProgress = prefetch != null && prefetch.pairKey.first == outgoingId && prefetch.pairKey.third == incomingId &&
+            prefetch.spec.useStems && !prefetch.job.isCancelled
+        return StemDeadline.plan(
+            stemsOk = stemsOk,
+            stemWorkInProgress = inProgress,
+            positionMs = engine.state.value.positionMs,
+            msPerChunk = stemSeparator.msPerChunk,
+            fallbackMsPerChunk = StemTiming.DESKTOP_FALLBACK_MS_PER_CHUNK,
+            reserveMs = STEM_RENDER_RESERVE_MS,
+            estimateMs = { spec, perChunk ->
+                if (DjBridgePlanner.isLongClub(spec)) 0L
+                else DjBridgeRenderer.estimateTransitionStemsMs(spec, perChunk, stemSeparator, outgoingId, incomingId)
+            },
+            plan = plan,
+        )
     }
 
     /**
@@ -1329,6 +1584,7 @@ class DesktopPlayerConnection(
             return null to null
         }
         val t0 = System.nanoTime()
+        val styleLabel = spec.style.label
         val result = DjBridgeRenderer.separateTransitionStems(
             spec = spec,
             sliceA = sliceA.stereoPcm,
@@ -1341,10 +1597,23 @@ class DesktopPlayerConnection(
             timeoutMs = budgetMs,
             trackIdA = outgoingId,
             trackIdB = incomingId,
+            onProgress = { done, total ->
+                val stageFrac = if (total > 0) done.toFloat() / total else 0f
+                reportMixPrepProgress(
+                    MixPrepProgress(
+                        nextId = incomingId,
+                        stage = MixPrepStage.SeparatingStems,
+                        fraction = MixPrepProgress.globalFraction(MixPrepStage.SeparatingStems, stageFrac, withStems = true),
+                        stepDone = done,
+                        stepTotal = total,
+                        style = styleLabel,
+                    ),
+                )
+            },
         )
         Timber.tag("oto.mix").i(
-            "Stems %s -> %s (%s, %s): %s en %d ms (plazo %d ms, %s ms/trozo)",
-            outgoingId, incomingId, spec.style.label, moment,
+            "Stems %s -> %s (%s, %s, %s): %s en %d ms (plazo %d ms, %s ms/trozo)",
+            outgoingId, incomingId, spec.style.label, moment, stemSeparator.activeProvider,
             if (result.first != null) "listos" else "sin llegar", (System.nanoTime() - t0) / 1_000_000L, budgetMs,
             stemSeparator.msPerChunk?.toString() ?: "?",
         )
@@ -1392,28 +1661,72 @@ class DesktopPlayerConnection(
         }
         val gainA = currentLoudnessGain
         val gainB = candidate.gain
+        val styleLabel = spec.style.label
+        pauseScoutForMixPrep()
         bridgePrefetch = BridgePrefetch(
             pairKey,
             spec,
             scope.async(Dispatchers.IO) {
-                if (longClub) {
-                    val job = LongBridgeJob(
-                        spec = spec, outFile = outFile, inFile = inFile, outgoingDurMs = outgoingDurMs, inDurMs = inDurMs,
-                        gainA = gainA, gainB = gainB, cacheKeyBase = "${outgoingId}_${incomingId}_${spec.style.id}",
-                        stemsDir = stemModelManager.modelsDir, budgetMs = budget - LongBridgeWorker.OVERHEAD_MS / 2,
+                try {
+                    if (longClub) {
+                        reportMixPrepProgress(
+                            MixPrepProgress(
+                                nextId = incomingId,
+                                stage = MixPrepStage.DecodingSlices,
+                                fraction = MixPrepProgress.globalFraction(MixPrepStage.DecodingSlices, 0.2f, withStems = true),
+                                style = styleLabel,
+                            ),
+                        )
+                        val job = LongBridgeJob(
+                            spec = spec, outFile = outFile, inFile = inFile, outgoingDurMs = outgoingDurMs, inDurMs = inDurMs,
+                            gainA = gainA, gainB = gainB, cacheKeyBase = "${outgoingId}_${incomingId}_${spec.style.id}",
+                            stemsDir = stemModelManager.modelsDir,
+                            stemsCacheDir = File(OtoDirs.cacheDir, "stems-cache"),
+                            trackIdA = outgoingId,
+                            trackIdB = incomingId,
+                            budgetMs = budget - LongBridgeWorker.OVERHEAD_MS / 2,
+                        )
+                        val long = LongBridgeWorker.render(
+                            job = job,
+                            parent = File(OtoDirs.cacheDir, "club-largo"),
+                            onProgress = { stage, done, total ->
+                                val sf = if (done != null && total != null && total > 0) done.toFloat() / total else 0.5f
+                                reportMixPrepProgress(
+                                    MixPrepProgress(
+                                        nextId = incomingId,
+                                        stage = stage,
+                                        fraction = MixPrepProgress.globalFraction(stage, sf, withStems = true),
+                                        stepDone = done,
+                                        stepTotal = total,
+                                        style = styleLabel,
+                                    ),
+                                )
+                            },
+                        ) { why ->
+                            blockLongClub(pairKey, "falló aparte ($why)")
+                        } ?: return@async null
+                        Timber.tag("oto.mix").i(
+                            "Club largo %s -> %s: listo aparte en %d ms (stems %d ms, %s ms/trozo, máximo %d MB)",
+                            outgoingId, incomingId, long.totalMs, long.stemsMs, long.msPerChunk?.toString() ?: "?", long.maxHeapMb,
+                        )
+                        return@async BridgeInputs(null, null, null, null, long)
+                    }
+                    reportMixPrepProgress(
+                        MixPrepProgress(
+                            nextId = incomingId,
+                            stage = MixPrepStage.DecodingSlices,
+                            fraction = MixPrepProgress.globalFraction(MixPrepStage.DecodingSlices, 0.3f, withStems = true),
+                            style = styleLabel,
+                        ),
                     )
-                    val long = LongBridgeWorker.render(job, File(OtoDirs.cacheDir, "club-largo")) { why ->
-                        blockLongClub(pairKey, "falló aparte ($why)")
-                    } ?: return@async null
-                    Timber.tag("oto.mix").i(
-                        "Club largo %s -> %s: listo aparte en %d ms (stems %d ms, %s ms/trozo, máximo %d MB)",
-                        outgoingId, incomingId, long.totalMs, long.stemsMs, long.msPerChunk?.toString() ?: "?", long.maxHeapMb,
-                    )
-                    return@async BridgeInputs(null, null, null, null, long)
+                    val slices = decodeBridgeSlices(spec, outFile, inFile, outgoingDurMs, inDurMs) ?: return@async null
+                    val (sA, sB) = separateBridgeStems(spec, slices.first, slices.second, outgoingId, incomingId, budget, "adelantados")
+                    BridgeInputs(slices.first, slices.second, sA, sB)
+                } finally {
+                    if (activePrepProgress?.nextId == incomingId) reportMixPrepProgress(null)
+                    wakeCrossfadeWatcher()
+                    resumeScoutAfterMixPrep()
                 }
-                val slices = decodeBridgeSlices(spec, outFile, inFile, outgoingDurMs, inDurMs) ?: return@async null
-                val (sA, sB) = separateBridgeStems(spec, slices.first, slices.second, outgoingId, incomingId, budget, "adelantados")
-                BridgeInputs(slices.first, slices.second, sA, sB)
             },
         )
     }
@@ -2025,15 +2338,13 @@ class DesktopPlayerConnection(
         vetoDjNextUp(id)
     }
 
-    private var scoutJob: Job? = null
+    @Volatile private var scoutJob: Job? = null
     @Volatile private var scoutTrackId: String? = null
     @Volatile private var scoutsForTrack = 0
 
     /** DJ Club: las candidatas del selector ([Dj.selectionShortlist]) de la última revisión, para analizarlas por adelantado. */
     @Volatile private var djShortlist: List<String> = emptyList()
 
-    /** Ahorro de datos al revisar la cola (las candidatas que quizá no suenen solo se analizan si están descargadas). */
-    @Volatile private var djDataSaver = false
 
     /**
      * Analiza por adelantado una canción de la cola del DJ ([DjScout]): sin su tempo, tono y volumen el DJ elegía a
@@ -2047,7 +2358,7 @@ class DesktopPlayerConnection(
         val activeRadio = if (activeDj == null) radio else null
         if (activeDj == null && activeRadio == null) return
         if (!io.github.iaguito22.oto.desktop.RamSaverRules.scoutQueue(ramSaverEnabled)) return
-        if (scoutJob?.isActive == true || resolveFailuresInARow > 0 || !_state.value.playing) return
+        if (scoutJob?.isActive == true || resolveFailuresInARow > 0 || !_state.value.playing || isMixPrepBusy()) return
         val currentId = _state.value.id ?: return
         if (scoutTrackId != currentId) {
             scoutTrackId = currentId
@@ -2070,13 +2381,16 @@ class DesktopPlayerConnection(
             local = { downloads.localFile(it) != null },
             networkBudgetLeft = DjScout.budget(club, djDataSaver) - scoutsForTrack,
         ) ?: return
+        val pauseMs = if (target == upcoming.firstOrNull()) 1_500L else 3_000L
         scoutJob = scope.launch(Dispatchers.IO) {
             // Pequeño respiro entre scouts para no saturar varios núcleos justo al arrancar o encadenar pistas.
-            delay(1_500L)
+            delay(pauseMs)
+            if (ramSaverEnabled) return@launch
             val local = downloads.localFile(target)
             val temp = if (local == null) File(OtoDirs.cacheDir, "dj-scout/$target.audio") else null
             try {
                 val file = local ?: run {
+                    if (djDataSaver) return@launch
                     scoutsForTrack++
                     // Calidad baja: para medir tempo, tono y volumen basta, y son menos MB.
                     val stream = InnerTubeXPlayer.resolve(target, Tier.Low).getOrElse { err ->
@@ -2150,7 +2464,7 @@ class DesktopPlayerConnection(
                 val session = AudioAnalyzer.Session(trackId, 48_000, 2)
                 DesktopBeat.analyze(file = file, cancelled = { !isActive }, onChunk = { samples, count -> session.feedSamples(samples, count) })
                 if (!isActive) return@withContext null
-                result = session.finish().also { analysisCache.put(it, persist = true) }
+                result = session.finish(cancelled = { !isActive }).also { analysisCache.put(it, persist = true) }
                 result
             } finally {
                 inFlightAnalyses.remove(trackId, own)
@@ -2186,7 +2500,6 @@ class DesktopPlayerConnection(
         run {
             while (djTempoPending.getAndSet(false)) {
                 val club = activeDj.mode == DjMode.Club
-                if (club) djDataSaver = runCatching { prefs.dataSaver.first() }.getOrDefault(djDataSaver)
                 djMutex.withLock {
                     val gen = djGeneration.get()
                     if (dj !== activeDj) return@withLock

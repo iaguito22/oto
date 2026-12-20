@@ -16,6 +16,20 @@ fun interface BeatActivationModel {
     fun run(spect: FloatArray): BeatLogits
 }
 
+/** Modelo de pulsos capaz de encoger la arena nativa al acabar el último trozo de una canción. */
+interface ShrinkableBeatModel : BeatActivationModel {
+    fun run(spect: FloatArray, shrinkArena: Boolean): BeatLogits
+    override fun run(spect: FloatArray): BeatLogits = run(spect, shrinkArena = false)
+}
+
+/**
+ * Modelo de pulsos thread-safe capaz de evaluar varios trozos de 30 s en paralelo sobre la misma sesión ONNX
+ * (cero duplicación de pesos y salida bit a bit idéntica al recorrido secuencial).
+ */
+interface ParallelBeatModel : BeatActivationModel {
+    val maxConcurrency: Int
+}
+
 /**
  * La rejilla de la IA de una canción: cada pulso (ms) y cuáles son «1». Ya corregida: sin pulsos de más, con los
  * huecos de un número entero de pulsos rellenos y con los «1» puestos de cuatro en cuatro (salvo donde la canción
@@ -45,30 +59,100 @@ object NeuralBeatTracker {
     private const val MIN_BEATS = 16
     private const val FRAME_MS = 1000.0 / BeatLogMel.FPS
 
-    internal fun track(spec: BeatLogMel, model: BeatActivationModel, cancelled: () -> Boolean = { false }): NeuralBeatGrid? {
-        val l = logits(spec, model, cancelled) ?: return null
+    internal fun track(
+        spec: BeatLogMel,
+        model: BeatActivationModel,
+        cancelled: () -> Boolean = { false },
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): NeuralBeatGrid? {
+        val l = logits(spec, model, cancelled, onProgress) ?: return null
         val g = fromLogits(l.beat, l.downbeat) ?: return null
         return NeuralBeatGrid(g.beatsMs, g.downbeatsMs, g.bpm, g.coverage, NeuralDrums.analyze(spec, g.beatsMs))
     }
 
     /** Logits de la canción entera. Los trozos se escriben del último al primero: en lo solapado manda el primero. */
-    internal fun logits(spec: BeatLogMel, model: BeatActivationModel, cancelled: () -> Boolean = { false }): BeatLogits? {
+    internal fun logits(
+        spec: BeatLogMel,
+        model: BeatActivationModel,
+        cancelled: () -> Boolean = { false },
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): BeatLogits? {
         val n = spec.frameCount
         if (n == 0) return null
         val starts = chunkStarts(n)
+        val total = starts.size
         val beat = FloatArray(n) { -1000f }
         val down = FloatArray(n) { -1000f }
+        onProgress?.invoke(0, total)
+
+        val concurrency = (model as? ParallelBeatModel)?.maxConcurrency?.coerceAtMost(total) ?: 1
+        if (concurrency > 1 && total > 1) {
+            val chunkOuts = arrayOfNulls<BeatLogits>(total)
+            val nextIdx = java.util.concurrent.atomic.AtomicInteger(total - 1)
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val failed = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val workers = Array(concurrency) { w ->
+                Thread({
+                    val localInput = FloatArray(CHUNK * BeatLogMel.N_MELS)
+                    while (failed.get() == null && !cancelled()) {
+                        val idx = nextIdx.getAndDecrement()
+                        if (idx < 0) break
+                        try {
+                            spec.copyFrames(starts[idx], CHUNK, localInput)
+                            if (cancelled()) break
+                            chunkOuts[idx] = model.run(localInput)
+                            val done = doneCount.incrementAndGet()
+                            onProgress?.invoke(done, total)
+                        } catch (t: Throwable) {
+                            failed.compareAndSet(null, t)
+                            break
+                        }
+                    }
+                }, "oto-beat-w$w").apply {
+                    isDaemon = true
+                    priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+                    start()
+                }
+            }
+            for (t in workers) {
+                try {
+                    t.join()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+            }
+            failed.get()?.let { throw it }
+            if (cancelled()) return null
+            // Mezcla en el mismo orden exacto (`starts.asReversed()`) para garantizar resultado bit a bit idéntico.
+            for (idx in total - 1 downTo 0) {
+                val start = starts[idx]
+                val out = chunkOuts[idx] ?: return null
+                for (i in BORDER until CHUNK - BORDER) {
+                    val f = start + i
+                    if (f < 0 || f >= n) continue
+                    beat[f] = out.beat[i]
+                    down[f] = out.downbeat[i]
+                }
+            }
+            return BeatLogits(beat, down)
+        }
+
         val input = FloatArray(CHUNK * BeatLogMel.N_MELS)
+        var done = 0
         for (start in starts.asReversed()) {
             if (cancelled()) return null
             spec.copyFrames(start, CHUNK, input)
-            val out = model.run(input)
+            val isLast = done + 1 == total
+            val out = if (isLast && model is ShrinkableBeatModel) model.run(input, shrinkArena = true) else model.run(input)
             for (i in BORDER until CHUNK - BORDER) {
                 val f = start + i
                 if (f < 0 || f >= n) continue
                 beat[f] = out.beat[i]
                 down[f] = out.downbeat[i]
             }
+            done++
+            onProgress?.invoke(done, total)
         }
         return BeatLogits(beat, down)
     }

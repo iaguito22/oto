@@ -20,6 +20,26 @@ class StemDiskCacheTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    @Test fun changingToMeteredNetworkStopsTheModelAndRemovesPartialBytes() = runBlocking {
+        val dir = tmp.newFolder()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/model") { exchange ->
+            exchange.sendResponseHeaders(200, 4096L)
+            exchange.responseBody.use { it.write(ByteArray(4096)) }
+        }
+        server.start()
+        try {
+            var checks = 0
+            val manager = StemModelManager(dir, "http://127.0.0.1:${server.address.port}/model", allowDownload = { ++checks == 1 })
+            assertFalse(manager.downloadBlocking())
+            assertEquals(2, checks)
+            assertTrue(manager.state.value is StemModelState.Error)
+            assertTrue(dir.listFiles().orEmpty().isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun synthPcm(frames: Int, freq: Double = 220.0): FloatArray =
         FloatArray(frames * 2) { i ->
             val t = (i / 2).toDouble() / 48_000.0

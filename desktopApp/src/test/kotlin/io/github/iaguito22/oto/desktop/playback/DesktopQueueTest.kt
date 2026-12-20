@@ -27,6 +27,16 @@ class DesktopQueueTest {
     }
     private fun song(id: String) = Heard(id, id, "Prueba", null).toSong()
 
+    @Test fun mixingFollowsRenderedBridgeWithoutAnOutgoingDeck() = withPlayer { player ->
+        val engine = player.javaClass.getDeclaredMethod("getEngine").apply { isAccessible = true }
+            .invoke(player) as DesktopAudioEngine
+        assertFalse(player.mixing.value)
+        engine.isPlayingBridge = true
+        assertTrue(player.mixing.value)
+        engine.isPlayingBridge = false
+        assertFalse(player.mixing.value)
+    }
+
     @Test fun queueOptionsLastUntilAnotherPlaybackStarts() = withPlayer { player ->
         val list = LocalPlaylist("lista", "Prueba", listOf(Heard("a","A","Prueba",null), Heard("b","B","Prueba",null)))
         player.playLocal(list, 0, false)
