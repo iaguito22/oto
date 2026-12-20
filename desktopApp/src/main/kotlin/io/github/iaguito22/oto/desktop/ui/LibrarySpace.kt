@@ -123,6 +123,10 @@ private data class LibraryDestination(
 )
 
 private val EmbeddedLibrarySidePadding = 28.dp
+// En «Una ventana», la primera fila de cada panel queda centrada a 32 dp del borde, como «Tu biblioteca» y la cola.
+private val EmbeddedLibraryTopPadding = 14.dp
+// Hueco sobre la cuadrícula de «Tu música» para que la tarjeta que se eleva al pasar el ratón no se recorte.
+private val LibraryGridLift = 8.dp
 
 /** Biblioteca de escritorio: navegación lateral y un lienzo que cambia entre colección, búsqueda y escucha. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -502,10 +506,14 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                 val showRecents = screen.recents
                 val immersiveArtist = embedded && screen.key.startsWith("remote:") && page?.item is ArtistItem
                 val pagePadding = if (embedded) Modifier.padding(start=if(immersiveArtist)0.dp else EmbeddedLibrarySidePadding,
-                    end=if(immersiveArtist)0.dp else EmbeddedLibrarySidePadding, top=if(immersiveArtist)0.dp else 22.dp,bottom=12.dp) else Modifier
+                    end=if(immersiveArtist)0.dp else EmbeddedLibrarySidePadding, top=if(immersiveArtist)0.dp else EmbeddedLibraryTopPadding,bottom=12.dp) else Modifier
+                // Portada de «Tu música»: la cuadrícula ya deja LibraryGridLift arriba. En «Una ventana» el título va más pegado;
+                // en el modo modular el hueco total sigue siendo de 20 dp.
+                val libraryHome = preferencesPage==null && screen.section=="Tu música" && selected==null && page==null && state.query.isBlank() &&
+                    screen.folder==null && screen.smart==null && !screen.recap && !screen.dj && !showRecents
                 Column(Modifier.fillMaxSize().then(pagePadding).focusProperties {
                     onEnter = { if (screen.key != destination.key) cancelFocusChange() }
-                }.focusGroup(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                }.focusGroup(), verticalArrangement = Arrangement.spacedBy(if (!libraryHome) 20.dp else if (embedded) 4.dp else 12.dp)) {
                 val title=preferencesPage ?: when {
                     state.query.isNotBlank()->"Resultados";page!=null->page.item.title;selected!=null->selected.name
                     else->screen.folder ?: screen.section
@@ -688,7 +696,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 val grid = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                                 layout(constraints.constrainWidth(width), grid.height) { grid.placeRelative(0, 0) }
                             }
-                            LazyVerticalGrid(columns=GridCells.Adaptive(minCoverWidth),modifier=gridModifier,state=grid,verticalArrangement=Arrangement.spacedBy(18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current)) {
+                            LazyVerticalGrid(columns=GridCells.Adaptive(minCoverWidth),modifier=gridModifier,state=grid,verticalArrangement=Arrangement.spacedBy(18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(top=if(inFolder==null) LibraryGridLift else 0.dp,bottom=28.dp+LocalFloatingDockInset.current)) {
                                 if(inFolder==null) item(key="featured",span={GridItemSpan(maxLineSpan)}) {
                                     AdaptiveCovers(minCoverWidth, 16.dp) { widths ->
                                         LazyRow(state=pinnedRow,horizontalArrangement=Arrangement.spacedBy(16.dp)) {

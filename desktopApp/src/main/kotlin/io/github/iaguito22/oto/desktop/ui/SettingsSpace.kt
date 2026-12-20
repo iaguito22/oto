@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
@@ -56,6 +57,7 @@ import io.github.iaguito22.oto.desktop.playback.VisualsOutput
 import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.importer.ImportState
 import io.github.iaguito22.oto.playback.Tier
+import io.github.iaguito22.oto.report.BugReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,6 +86,8 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
     val nowId=np.id
     var stemExpanded by remember { mutableStateOf(false) }
     var extras by remember { mutableStateOf(false) }
+    var reportOpen by remember { mutableStateOf(false) }
+    if (reportOpen) DesktopReportDialog { reportOpen = false }
     // Extras (beta): las luces del laboratorio y el fondo de escritorio vivo
     // Las luces solo salen si este PC tiene el laboratorio, o si ya estaban encendidas (para poder apagarlas).
     val lights = remember { VisualsBridge.labDir() != null || VisualsBridge.enabled }
@@ -175,8 +179,13 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
         item { SettingsHeading("Oto") }
         settingsRow(first = true) { ExtrasLink(accent) { extras = true } }
         if(supportsDesktopShortcut) settingsRow { ShortcutSetting(shortcut,shortcutIssue,accent,onShortcut) }
-        settingsRow(last = true) {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
+        settingsRow(last = !BugReport.enabled) {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
             else "Espacio: reproducir o pausar · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: cambiar reproductor · Ctrl + B: guardar",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))}}
+        if (BugReport.enabled) settingsRow(last = true) {
+            SettingsLink(Icons.Rounded.BugReport, "Reportar un error", "Publica un reporte con tu cuenta de GitHub", accent) {
+                reportOpen = true
+            }
+        }
         item {
             Text("Oto $desktopVersion · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
                 Modifier.padding(16.dp,24.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.3f))

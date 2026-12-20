@@ -376,6 +376,16 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         val qualityLabel = quality?.let { q -> listOfNotNull(q.codec.uppercase(),q.bitrate?.let { "${(it+500)/1000} kbps" },q.sampleRate?.let { if(it%1000==0) "${it/1000} kHz" else "${it/1000f} kHz" }).joinToString(" · ") }
         val m = mirrored
         val playerFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        // Clic derecho en la carátula. En espejo, «Ir al origen» abre Dispositivos como el clic en el origen.
+        val coverSource = source
+        val coverMenu = rememberNowPlayingMenu(nowPlaying, player, prefs, isLiked, mirrored = m != null, djActive = djActive && m == null,
+            onSave = { openSave(it, "menú de la carátula") },
+            onArtist = { name, id -> jump=LibraryJump(jump.version+1,artistId=id.orEmpty(),artistName=name);menuOpen=true },
+            onSource = when {
+                m != null -> ({ devicesOpen=true })
+                coverSource?.item != null || coverSource?.local != null -> ({ jump=LibraryJump(jump.version+1,coverSource?.item,coverSource?.local);menuOpen=true })
+                else -> null
+            })
         PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null && !playerWindow.isMinimized && playerFocused,isLiked,showRemaining,
             ::playPause,::skipPrevious,::skipNext,::seek,menuOpen,lyricsOpen,queueOpen,
             {menuOpen=!menuOpen},{lyricsOpen=!lyricsOpen},{queueOpen=!queueOpen},::like,
@@ -409,6 +419,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 )
             },
             onPlayDjFullOnce = player::playDjFullOnce,
+            coverMenu = coverMenu,
             verticalPin =if(playerSolo && form==PlayerForm.Vertical) ({
                 HoverAction(pinIcon(pinned),if(pinned) "Desfijar" else "Fijar sobre otras ventanas",enabled=chrome,
                     onClick={pinned=!pinned;kv.putString("pinned",pinned.toString())},
@@ -452,6 +463,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             LocalWindowDrawing provides (!queueWindow.isMinimized && !windowsHidden),
         ) {
         Box(Modifier.fillMaxSize().padding(start=20.dp,end=20.dp,bottom=20.dp,top=4.dp)) {
+            val queueSongMenu = rememberSongMenuBasics(prefs, { openSave(it, "menú de la cola") },
+                { name, id -> jump=LibraryJump(jump.version+1,artistId=id.orEmpty(),artistName=name);menuOpen=true })
             if (mirrored != null) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     RemoteActions(devices.link, queueInitiallyExpanded = true, showTransport = false)
@@ -472,6 +485,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 onVetoDjNextUp = player::vetoDjNextUp,
                 nextMix = if (mirrored == null) nextMix else null,
                 onSelectDjMode = { player.setDjMode(it, temporary = true) },
+                songMenu = queueSongMenu,
             )
         }
         }

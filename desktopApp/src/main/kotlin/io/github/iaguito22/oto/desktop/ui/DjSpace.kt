@@ -73,7 +73,6 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
     val mode by player.djMode.collectAsState()
     val genre by player.djGenre.collectAsState()
     val tanda by player.djTanda.collectAsState()
-    val fullOnce by player.djFullOnce.collectAsState()
     val now by player.state.collectAsState()
     val shownTanda = djMoodPillLabel(tanda).takeIf { it != "Otro ambiente" }
     val genres by produceState(emptyList<DjGenre>()) { player.djGenres { value = it } }
@@ -127,9 +126,7 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
                             if (active) {
                                 DjButton("Volver a empezar DJ", MobileIcons.play, accent, filled = false, outlined = !embedded) { start(player.savedDjMode) }
                                 DjButton("Otro ambiente", MobileIcons.skipNext, accent, filled = false, outlined = !embedded) { player.skipDjTanda() }
-                                if (mode == DjMode.Adhd) DjButton(if (fullOnce) "Suena entera" else "Oír esta entera", MobileIcons.timer, accent, filled = fullOnce, outlined = !embedded) {
-                                    if (!fullOnce) player.playDjFullOnce()
-                                }
+                                // «Oír esta entera» vive en la cola del DJ (QueuePane), junto a «DJ rápido».
                             }
                             DjButton("Mezcla custom", MobileIcons.graphicEq, accent, filled = false, outlined = !embedded) { studioOpen = true }
                         }

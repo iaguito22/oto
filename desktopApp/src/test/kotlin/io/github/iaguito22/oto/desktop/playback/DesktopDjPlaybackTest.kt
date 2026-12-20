@@ -8,6 +8,7 @@ import io.github.iaguito22.oto.dj.DjTransitionPlan
 import io.github.iaguito22.oto.dj.DjTransitionStyle
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
+import io.github.iaguito22.oto.dj.SongSections
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,6 +76,24 @@ class DesktopDjPlaybackTest {
             adhdSegment = sampleSegment,
         )
         assertEquals(TransitionAction.StartCrossfade(6_000L), atFade)
+    }
+
+    @Test
+    fun adhdPastTheClipWithoutPlanUsesAShortFadeNotTheFullBlindOne() {
+        // Tras esperar al plan sin que llegue (registro 20/12, 23:42:12: Legacy de 10 s a ciegas).
+        val segment = sampleSegment.copy(mixOutDurationMs = 10_000L)
+        val late = DesktopTransitionPlanner.evaluate(
+            positionMs = 113_000L, durationMs = 210_000L, playing = true, buffering = false,
+            configuredFadeSeconds = 10, ramSaver = false, crossfadeSupported = true,
+            nextReady = true, adhdSegment = segment,
+        )
+        assertEquals(TransitionAction.StartCrossfade(DesktopTransitionPlanner.ADHD_LATE_FADE_MS), late)
+        val onTime = DesktopTransitionPlanner.evaluate(
+            positionMs = 99_000L, durationMs = 210_000L, playing = true, buffering = false,
+            configuredFadeSeconds = 10, ramSaver = false, crossfadeSupported = true,
+            nextReady = true, adhdSegment = segment,
+        )
+        assertEquals(TransitionAction.StartCrossfade(10_000L), onTime)
     }
 
     @Test
@@ -415,5 +434,65 @@ class DesktopDjPlaybackTest {
         assertEquals(spec, DesktopTransitionPlanner.bridgeSpecFor(plan, 180_000L, emptyList(), emptyList()))
         // Si A dura menos que lo planeado, el puente no cabe y queda el respaldo de siempre.
         assertEquals(null, DesktopTransitionPlanner.bridgeSpecFor(plan, 179_000L, emptyList(), emptyList()))
+    }
+
+    @Test
+    fun cachedStemsAreReadEvenWithNoTimeLeft() {
+        // Registro del 20/12: «adelantados: listos» y luego «al armar: sin llegar en 0 ms (plazo 0 ms)», stems=false.
+        assertEquals(CACHED_STEMS_MS, stemSeparationBudgetMs(estimateMs = 0L, budgetMs = 0L))
+        assertEquals(9_000L, stemSeparationBudgetMs(estimateMs = 0L, budgetMs = 9_000L))
+        // Sin caché, el plazo es el que hay (y si no hay, no hay stems).
+        assertEquals(0L, stemSeparationBudgetMs(estimateMs = 6_000L, budgetMs = 0L))
+        assertEquals(0L, stemSeparationBudgetMs(estimateMs = null, budgetMs = 0L))
+    }
+
+    @Test
+    fun rapidModeWaitsForThePendingPlanInsteadOfABlindFade() {
+        // 23:42:12 del 20/12: plan aún sin llegar al empezar la bajada del trozo → «Legacy» de 10 s a mitad de canción.
+        assertTrue(DesktopTransitionPlanner.waitsForAdhdPlan(99_000L, 210_000L, sampleSegment))
+        assertTrue(DesktopTransitionPlanner.waitsForAdhdPlan(112_900L, 210_000L, sampleSegment))
+        // Pasado lo que el plan podría salir tras el trozo, lo de siempre.
+        assertEquals(false, DesktopTransitionPlanner.waitsForAdhdPlan(113_000L, 210_000L, sampleSegment))
+        // Nunca pegado al final de la canción, ni fuera del DJ rápido.
+        assertEquals(false, DesktopTransitionPlanner.waitsForAdhdPlan(106_500L, 110_000L, sampleSegment))
+        assertEquals(false, DesktopTransitionPlanner.waitsForAdhdPlan(99_000L, 210_000L, null))
+    }
+
+    @Test
+    fun rapidNoMixInAChorusMovesTheExitPastItToMixThere() {
+        // 23:40:04 del 20/12: «Sin mezcla: proteger el estribillo completo» → el trozo seguía hasta el final del estribillo
+        // y salía con el fundido de respaldo de 3 s. Ahora la salida pasa a donde se iba a salir y se planea allí.
+        val noMix = DjTransitionPlan(DjTransitionStyle.SmoothEqualPower, 0L, outgoingFadeStartMs = 210_000L, incomingStartMs = 0L,
+            reason = "Sin mezcla: proteger el estribillo completo")
+        val chorus = listOf(SongSection(95_000L, 140_000L, 1.0))
+        val moved = DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, noMix, chorus, 210_000L, 60_000L, 6_000L)
+        requireNotNull(moved)
+        assertEquals(sampleSegment.startMs, moved.startMs)
+        assertTrue(moved.fadeOutStartMs >= 140_000L)
+        assertEquals(moved.fadeOutStartMs + 6_000L, moved.endMs)
+        assertEquals(moved.endMs - moved.startMs, moved.clipDurationMs)
+        assertEquals(false, SongSections.overlapsChorus(moved.fadeOutStartMs, moved.endMs, chorus))
+        // Y entonces el plan normal del DJ rápido decide; el respaldo abre ya tras el estribillo.
+        assertEquals(TransitionAction.None, DesktopTransitionPlanner.evaluate(
+            positionMs = 120_000L, durationMs = 210_000L, playing = true, buffering = false,
+            configuredFadeSeconds = 6, ramSaver = false, crossfadeSupported = true,
+            nextReady = true, adhdSegment = moved, plan = null, outgoingSections = chorus,
+        ))
+    }
+
+    @Test
+    fun rapidExitStaysWhenThePlanMixesOrThereIsNoTime() {
+        val noMix = DjTransitionPlan(DjTransitionStyle.SmoothEqualPower, 0L, outgoingFadeStartMs = 210_000L, incomingStartMs = 0L)
+        val mixes = DjTransitionPlan(DjTransitionStyle.SmoothEqualPower, 6_000L, outgoingFadeStartMs = 99_000L, incomingStartMs = 0L)
+        val chorus = listOf(SongSection(95_000L, 140_000L, 1.0))
+        assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, mixes, chorus, 210_000L, 60_000L, 6_000L))
+        assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, null, chorus, 210_000L, 60_000L, 6_000L))
+        // Sin estribillo en la salida, el «sin mezcla» es por otra cosa: no se toca.
+        assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, noMix, emptyList(), 210_000L, 60_000L, 6_000L))
+        // Sin tiempo para preparar la mezcla nueva.
+        assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, noMix, chorus, 210_000L, 135_000L, 6_000L))
+        // El estribillo llega al final de la canción: no hay salida tras él.
+        assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, noMix, listOf(SongSection(95_000L, 207_000L, 1.0)),
+            210_000L, 60_000L, 6_000L))
     }
 }

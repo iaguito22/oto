@@ -1,0 +1,45 @@
+package io.github.iaguito22.oto.desktop.playback
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class DesktopBridgeRefreshTest {
+    @Test fun rendersAsSoonAsStemsAreReadyEvenBeforeTheUsualWindow() {
+        assertTrue(shouldRenderBridge(172_354, prefetched = true))
+        assertFalse(shouldRenderBridge(172_354, prefetched = false))
+        assertTrue(shouldRenderBridge(35_000, prefetched = false))
+        assertFalse(shouldRenderBridge(1_000, prefetched = true))
+    }
+
+    @Test fun analysisWaitIsSharedAndLeavesTimeForPreparation() {
+        assertEquals(25_000L, analysisWaitMs(180_000, 0))
+        assertEquals(4_000L, analysisWaitMs(120_000, 21_000))
+        assertEquals(0L, analysisWaitMs(120_000, 25_100))
+        assertEquals(0L, analysisWaitMs(15_000, 0))
+    }
+
+    @Test fun onlyNewCompleteAnalysisTriggersReplanning() {
+        val partial = BridgeAnalysis(false, true)
+        assertTrue(BridgeAnalysis(true, true).improves(partial))
+        assertTrue(BridgeAnalysis(false, true).improves(BridgeAnalysis(false, false)))
+        assertFalse(partial.improves(partial))
+        assertFalse(partial.improves(BridgeAnalysis(true, true)))
+        assertFalse(BridgeAnalysis(true, false).improves(partial))
+    }
+
+    @Test fun preservesPreparedMixWhenReplacementIsLateOrLosesStems() {
+        assertTrue(canRefreshBridge(40_000, 30_000, 20_000, false, 0))
+        assertFalse(canRefreshBridge(5_999, 30_000, 0, false, 0))
+        assertFalse(canRefreshBridge(40_000, 5_999, 0, false, 0))
+        assertFalse(canRefreshBridge(40_000, 24_999, 20_000, false, 0))
+        assertFalse(canRefreshBridge(40_000, 30_000, 0, true, 0))
+        assertFalse(canRefreshBridge(40_000, 30_000, 0, false, 2))
+    }
+
+    @Test fun warmOnlyForUncachedStemsWithTimeToFinishInThisProcess() {
+        assertTrue(shouldWarmDesktopStems(5_000, 8_000, false))
+        assertFalse(shouldWarmDesktopStems(0, 8_000, false))
+        assertFalse(shouldWarmDesktopStems(9_000, 8_000, false))
+        assertFalse(shouldWarmDesktopStems(5_000, 8_000, true))
+    }
+}

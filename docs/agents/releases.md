@@ -7,6 +7,14 @@
 
 Índice en `AGENTS.md`. Estados de 03–05/11/2026; contrastar con `git log` y GitHub.
 
+## Release 2.4.0 (20/12/2026)
+
+- Publicada como última versión estable. Etiqueta `v2.4.0` en `4d591daf584246e0d4563f6eb1ff4aaac4a16472`. Incluye Setup, MSI, DEB, Arch, APK pública (Android 13+, versionCode 19, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.4.0)
+- SHA-256 verificados localmente y en GitHub. Setup `93594aef…20ae`, MSI `7fabab80…07cc`, DEB `6f2716d9…0ecf`, Arch `8a10ba11…9e07`, APK `afa76442…8bd0`. La primera compilación Linux carecía de los JAR. Se corrigió el directorio de entrada y se sustituyeron ambos paquetes en el borrador.
+- Pruebas locales. Core 655 (11 omitidas), escritorio 326 (25 omitidas), Android 179 (1 omitida), 0 fallos. Pasaron el arranque en ambos modos con el DEB y la instalación de Arch con pacman en contenedor. La CI general falló al extraer FFmpeg antes de ejecutar los tests. [DEB](https://github.com/iaguito22/oto/actions/runs/50684910115) · [Arch](https://github.com/iaguito22/oto/actions/runs/50683715122) · [Tests](https://github.com/iaguito22/oto/actions/runs/50682547212)
+- Versión comprobada en los metadatos de Windows y de la APK pública. Quedó pendiente la revisión visual en Ajustes de los paquetes publicados.
+
+
 ## Release 2.3.1 — 28/11/2026
 
 - https://github.com/iaguito22/oto/releases/tag/v2.3.1, etiqueta → `a71f418` en `main`. Setup, MSI (con CDS), DEB, Arch, APK pública (`io.github.iaguito22.oto`, firma 4043c8…, versionCode 18), Android 12 (`.android12`, misma firma; rama local `android12` rebasada, `bd9650b`) y SHA256SUMS. Sin APK phone.

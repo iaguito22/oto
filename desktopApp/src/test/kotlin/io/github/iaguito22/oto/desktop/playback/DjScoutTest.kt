@@ -63,4 +63,47 @@ class DjScoutTest {
         assertNull(DjScout.pick(listOf("a", "b"), skip = emptySet(), known = none, local = none, networkBudgetLeft = 0))
         assertEquals("b", DjScout.pick(listOf("a", "b"), skip = emptySet(), known = none, local = { it == "b" }, networkBudgetLeft = 0))
     }
+
+    /**
+     * 20/12, DJ rápido: tras analizar una, la ronda sigue con la siguiente de la cola sin esperar otro aviso, y al acabar
+     * la cola no repite ninguna aunque su análisis haya fallado (no hay bucle sobre un archivo que no se puede leer).
+     */
+    @Test
+    fun aRoundWalksTheWholeQueueOnceAndStops() {
+        val round = DjScout.Round()
+        round.forTrack("now")
+        val analyzed = HashSet<String>()
+        val local: (String) -> Boolean = { it == "c" }
+        val queue = listOf("next", "b", "c", "d")
+        val seen = ArrayList<String>()
+        while (true) {
+            val t = round.next(queue, skip = setOf("now", "next"), known = { it in analyzed }, local = local, budget = 3) ?: break
+            seen += t
+            if (!local(t)) round.downloaded()
+            // «c» está descargada pero su análisis falla: no se vuelve a intentar.
+            if (t != "c") analyzed += t
+        }
+        assertEquals(listOf("b", "c", "d"), seen)
+        assertEquals("solo las bajadas gastan", 2, round.networkUsed)
+    }
+
+    /** Las bajadas tienen tope por canción que suena; lo cortado por una mezcla se reintenta; otra canción, ronda nueva. */
+    @Test
+    fun theNetworkBudgetIsPerPlayingSong() {
+        val round = DjScout.Round()
+        round.forTrack("x")
+        val queue = listOf("a", "b", "c")
+        fun next() = round.next(queue, emptySet(), none, none, budget = 2)?.also { round.downloaded() }
+        assertEquals("a", next())
+        assertEquals("b", next())
+        assertNull("sin presupuesto", next())
+        round.forTrack("x")
+        assertNull("misma canción: misma ronda", next())
+        round.forTrack("y")
+        assertEquals("canción nueva: lo fallido se puede reintentar", "a", next())
+        // Cortada al empezar a prepararse una mezcla: vuelve a salir (sin bajada nueva, ya está contada).
+        round.interrupted("a")
+        assertEquals("a", round.next(queue, emptySet(), none, none, budget = 2))
+        assertEquals(1, round.networkUsed)
+    }
 }

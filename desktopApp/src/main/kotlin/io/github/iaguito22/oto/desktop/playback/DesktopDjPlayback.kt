@@ -15,6 +15,16 @@ internal sealed interface TransitionAction {
     data object FinishTrackNow : TransitionAction
 }
 
+/** Plazo para leer de la caché stems ya separados (es inmediato; el separador corta con menos de 1 s). */
+internal const val CACHED_STEMS_MS = 2_000L
+
+/**
+ * Plazo de la separación de stems de un puente. Con todas sus ventanas en caché ([estimateMs] 0) basta leerlas, aunque
+ * ya no quede plazo: antes se tiraban los stems adelantados al armar tarde (registro del 20/12, 3 de 3).
+ */
+internal fun stemSeparationBudgetMs(estimateMs: Long?, budgetMs: Long): Long =
+    if (estimateMs == 0L) maxOf(budgetMs, CACHED_STEMS_MS) else budgetMs
+
 /**
  * Planifica cuando arrancar la mezcla entre pistas (modo normal y DJ rapido ADHD)
  * y calcula el tiempo real escuchado dentro del segmento activo.
@@ -145,12 +155,15 @@ internal object DesktopTransitionPlanner {
             return TransitionAction.None
         }
         if (adhdSegment != null) {
-            val safeStart = SongSections.safeExitAt(adhdSegment.fadeOutStartMs, outgoingSections, durationMs, adhdSegment.mixOutDurationMs)
+            // Ya pasado el trozo (p. ej. tras esperar al plan sin que llegue): fundido corto, no 10 s a ciegas.
+            val mixMs = if (positionMs >= adhdSegment.endMs) minOf(adhdSegment.mixOutDurationMs, ADHD_LATE_FADE_MS)
+                else adhdSegment.mixOutDurationMs
+            val safeStart = SongSections.safeExitAt(adhdSegment.fadeOutStartMs, outgoingSections, durationMs, mixMs)
             val safeEnd = phraseSafeExit(adhdSegment, adhdSegment.endMs, outgoingSections, durationMs)
-            val canMix = crossfadeSupported && !ramSaver && nextReady && adhdSegment.mixOutDurationMs > 0L &&
-                safeStart + adhdSegment.mixOutDurationMs <= durationMs
-            if (canMix && positionMs >= safeStart && !SongSections.overlapsChorus(positionMs, positionMs + adhdSegment.mixOutDurationMs, outgoingSections)) {
-                return TransitionAction.StartCrossfade(adhdSegment.mixOutDurationMs)
+            val canMix = crossfadeSupported && !ramSaver && nextReady && mixMs > 0L &&
+                safeStart + mixMs <= durationMs
+            if (canMix && positionMs >= safeStart && !SongSections.overlapsChorus(positionMs, positionMs + mixMs, outgoingSections)) {
+                return TransitionAction.StartCrossfade(mixMs)
             }
             if (safeEnd < durationMs && forcedExitDue(adhdSegment, positionMs, outgoingSections, durationMs)) {
                 return TransitionAction.FinishTrackNow
@@ -162,6 +175,61 @@ internal object DesktopTransitionPlanner {
         if (durationMs < fadeMs * 3L) return TransitionAction.None
         if (durationMs - positionMs <= fadeMs) return TransitionAction.StartCrossfade(fadeMs)
         return TransitionAction.None
+    }
+
+    /** Lo que el plan del DJ rápido puede salir tras el final del trozo (`DjBridgePlanner.ADHD_OUT_LATE_MS`). */
+    const val ADHD_PLAN_WAIT_MS = 8_000L
+
+    /** Fundido sin plan una vez pasado el final del trozo del DJ rápido. */
+    const val ADHD_LATE_FADE_MS = 3_000L
+
+    /**
+     * DJ rápido: la siguiente ya está cargada pero su plan aún se calcula. Antes, al llegar la bajada del trozo, salía
+     * un fundido sin plan («Legacy», 10 s a ciegas: registro del 20/12, 23:42:12). Se espera al plan mientras el plan
+     * aún podría salir (hasta [ADHD_PLAN_WAIT_MS] tras el final del trozo y sin acercarse al final de la canción); luego,
+     * lo de siempre.
+     */
+    fun waitsForAdhdPlan(positionMs: Long, durationMs: Long, seg: AdhdSegment?): Boolean =
+        seg != null && positionMs < minOf(seg.endMs + ADHD_PLAN_WAIT_MS, durationMs - 4_000L)
+
+    /** Lo mínimo que tiene que faltar para la salida nueva para volver a preparar la mezcla con ella. */
+    const val ADHD_CHORUS_REPLAN_LEAD_MS = 12_000L
+
+    /** Como `AdhdPlanner.FALLBACK_END_MARGIN_MS` (interno de :core): la salida no se pega al final de la canción. */
+    private const val ADHD_END_MARGIN_MS = 2_000L
+
+    /**
+     * DJ rápido: el plan no mezcla porque la salida del trozo cae en un estribillo («Sin mezcla: proteger el estribillo
+     * completo»). Antes el trozo seguía igualmente hasta el final del estribillo y salía con el fundido de respaldo de
+     * 3 s (Legacy; registro del 20/12, 23:40:04: 54 s después del trozo). Ahora la salida del trozo pasa a donde de todos
+     * modos se iba a salir (tras el estribillo, [SongSections.safeExitAt]) y la mezcla se vuelve a planear allí.
+     * null si no procede: el plan mezcla, no hay estribillo en medio, no da tiempo a prepararla o no cabe antes del final.
+     */
+    fun adhdExitPastChorus(
+        seg: AdhdSegment,
+        plan: DjTransitionPlan?,
+        sections: List<SongSection>,
+        durationMs: Long,
+        positionMs: Long,
+        mixMs: Long,
+    ): AdhdSegment? {
+        if (plan == null || plan.fadeDurationMs > 0L || plan.bridgeSpec?.style == DjBridgeStyle.OutroTail) return null
+        val mix = seg.mixOutDurationMs.takeIf { it > 0L } ?: mixMs
+        if (mix <= 0L || durationMs <= 0L) return null
+        val exit = SongSections.safeExitAt(seg.fadeOutStartMs, sections, durationMs, mix)
+        val end = exit + mix
+        if (exit - seg.fadeOutStartMs < 2_000L || exit - positionMs < ADHD_CHORUS_REPLAN_LEAD_MS ||
+            end > durationMs - ADHD_END_MARGIN_MS
+        ) return null
+        return seg.copy(
+            endMs = end,
+            clipDurationMs = end - seg.startMs,
+            fadeOutStartMs = exit,
+            mixOutDurationMs = mix,
+            exitOnPhrase = false,
+            fallbackExit = false,
+            forcedPhraseCutMs = null,
+        )
     }
 
     /** El bucle de mezclas mira cada 100 ms: llegar hasta aquí de tarde no mueve la mezcla (el plan ya se comprobó desde su inicio). */

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.File
@@ -50,6 +51,63 @@ internal fun ffmpegPcmCommand(executable: String, input: File, offsetMs: Long): 
 internal const val BRIDGE_READ_FRAMES = 72_000 // 1,5 s a 48 kHz
 internal fun bridgeResumeSeekMs(bridge: RenderedDjBridge): Long =
     (bridge.endBTrackMs - 1_000L).coerceAtLeast(0L)
+
+/**
+ * Retiene los últimos [capacity] bytes antes de la línea mientras hay un puente armado. Al empalmar, esos bytes
+ * (A aún no sonado) se funden con el mismo instante del puente: antes se fundía una copia de lo ya escrito y
+ * se repetían 10 ms de A.
+ */
+internal class SpliceHoldback(val capacity: Int) {
+    private val buf = ByteArray(capacity)
+    private val scratch = ByteArray(capacity)
+    var fill: Int = 0
+        private set
+
+    /** Entrega a [sink] todo salvo los últimos [capacity] bytes de lo retenido más [data]. */
+    fun push(data: ByteArray, len: Int, sink: (ByteArray, Int) -> Unit) {
+        val total = fill + len
+        val keep = min(total, capacity)
+        val out = total - keep
+        val fromHold = min(fill, out)
+        if (fromHold > 0) sink(buf, fromHold)
+        val fromData = out - fromHold
+        if (fromData > 0) sink(data, fromData)
+        val oldRest = fill - fromHold
+        System.arraycopy(buf, fromHold, scratch, 0, oldRest)
+        System.arraycopy(data, fromData, scratch, oldRest, len - fromData)
+        System.arraycopy(scratch, 0, buf, 0, keep)
+        fill = keep
+    }
+
+    fun flush(sink: (ByteArray, Int) -> Unit) {
+        if (fill > 0) sink(buf, fill)
+        fill = 0
+    }
+
+    fun take(): ByteArray = buf.copyOf(fill).also { fill = 0 }
+}
+
+/** Primer frame del puente que se funde con lo retenido de A y cuántos frames dura el fundido de entrada. */
+internal data class BridgeEntry(val crossStartFrame: Int, val crossFrames: Int, val resumeFrame: Int)
+
+/**
+ * [liveEndSourceMs] es el final de A ya procesado (incluido lo retenido, [heldFrames]). El puente sigue en
+ * `liveEnd + shift`; lo retenido equivale a los [heldFrames] anteriores del puente.
+ */
+internal fun bridgeEntry(
+    liveEndSourceMs: Double,
+    shiftMs: Double,
+    preRollStartMs: Long,
+    sampleRate: Int,
+    totalFrames: Int,
+    heldFrames: Int,
+    maxCrossFrames: Int,
+): BridgeEntry {
+    val last = (totalFrames - maxCrossFrames - 1).coerceAtLeast(0)
+    val resume = (((liveEndSourceMs + shiftMs - preRollStartMs) * sampleRate) / 1000.0).roundToInt().coerceIn(0, last)
+    val cross = minOf(maxCrossFrames, heldFrames, resume)
+    return BridgeEntry(resume - cross, cross, resume)
+}
 
 internal fun canUseFfmpegPcm(
     ffmpegAvailable: Boolean = DesktopTools.find("ffmpeg") != null,
@@ -115,6 +173,8 @@ class DesktopAudioEngine(
             onBridgePlaybackChanged()
         }
     @Volatile private var lineTrackOriginFrames: Long = 0L
+    /** Puente que ya pasó su cambio audible: para la app suena B aunque el archivo activo siga siendo A. */
+    @Volatile private var switchedBridge: ArmedBridge? = null
 
     internal fun armBridge(bridge: ArmedBridge) {
         armedBridge = bridge
@@ -123,6 +183,18 @@ class DesktopAudioEngine(
     internal fun clearArmedBridge() {
         armedBridge = null
     }
+
+    /** Solo pruebas: deja el motor a mitad de puente, con A aún como archivo activo. */
+    internal fun enterBridgeForTest(armed: ArmedBridge, outgoingFile: File, outgoingDurationMs: Long, audibleSwitched: Boolean) {
+        activeFile = outgoingFile
+        activeTrackId = armed.outgoingTrackId
+        activeDurationMs = outgoingDurationMs
+        armedBridge = armed
+        switchedBridge = armed.takeIf { audibleSwitched }
+        isPlayingBridge = true
+    }
+
+    internal val activeTrackIdForTest: String? get() = activeTrackId
 
     internal fun hasArmedBridgeFor(outId: String, inId: String): Boolean =
         armedBridge?.let { it.outgoingTrackId == outId && it.incomingTrackId == inId } == true
@@ -517,8 +589,7 @@ class DesktopAudioEngine(
     private fun startPlaybackAt(file: File, offsetMs: Long) {
         analyzeBeat(file, activeTrackId)
         killDecodeProcess()
-        bandFilter.reset()
-        timeStretch.reset(targetTempo)
+        val retiring = retiringPlayJob
         clockFrames = -1L
         clockNanos = 0L
         val safeOffset = clampStartPosition(offsetMs, activeDurationMs)
@@ -534,12 +605,18 @@ class DesktopAudioEngine(
 
         playJob = scope.launch(Dispatchers.IO) {
             try {
+                // WSOLA y los filtros no son seguros entre hilos: tras una búsqueda, el trabajo anterior puede seguir
+                // dentro de processFloats unos ms. Se espera a que salga (su FFmpeg y su línea ya están cerrados).
+                if (retiring != null) withTimeoutOrNull(RETIRE_JOIN_TIMEOUT_MS) { retiring.join() }
+                currentCoroutineContext().ensureActive()
+                bandFilter.reset()
+                timeStretch.reset(targetTempo)
                 if (useFfmpegPcm) {
-                    playWithFfmpeg(file, startOffsetMs)
+                    playWithFfmpeg(file, safeOffset)
                 } else if (hasFfplay) {
-                    playWithFfplay(file, startOffsetMs)
+                    playWithFfplay(file, safeOffset)
                 } else {
-                    playWithJavaSound(file, startOffsetMs)
+                    playWithJavaSound(file, safeOffset)
                 }
             } catch (t: Throwable) {
                 if (isActive) {
@@ -660,9 +737,15 @@ class DesktopAudioEngine(
                 var ringFill = 0
                 var decSum = 0f
                 var decCount = 0
-                var tailBuf: ByteArray? = null
-                var tailPos = 0
-                var tailFill = 0
+                var holdback: SpliceHoldback? = null
+                val toLine: (ByteArray, Int) -> Unit = { bytes, len ->
+                    AudioTap.write(line, bytes, len)
+                    line.write(bytes, 0, len)
+                    emittedFrames += len / 4
+                }
+                fun flushHoldback() {
+                    holdback?.flush(toLine)
+                }
                 var liveEndSourceMs = curOffsetMs.toDouble()
                 var handedOffToBridge = false
                 var lastStateEmitNanos = 0L
@@ -694,7 +777,7 @@ class DesktopAudioEngine(
 
                 fun writeFloats(floats: FloatArray, frames: Int, sourceStartMs: Double) {
                     if (frames <= 0 || currentProcess !== proc || currentLine !== line) return
-                    val needSync = armedBridge != null
+                    val needSync = armedBridge?.let { sourceStartMs >= it.bridge.spec.preRollStartMs - 3_000L } == true
                     if (beats.isEmpty() && System.nanoTime() - lastBeatReadNanos <= 1_000_000_000L) {
                         for (f in 0 until frames) {
                             val fi = f * 2
@@ -711,18 +794,12 @@ class DesktopAudioEngine(
                     val outPcm = pcmOutScratch
                     processWithCuesFloat(floats, frames, outPcm, sourceStartMs)
                     if (needSync) {
-                        val tb = tailBuf ?: ByteArray(SPLICE_FADE_BYTES).also { tailBuf = it }
-                        val copy = min(outBytesLen, tb.size)
-                        val srcStart = outBytesLen - copy
-                        for (i in 0 until copy) {
-                            tb[tailPos] = outPcm[srcStart + i]
-                            tailPos = (tailPos + 1) % tb.size
-                        }
-                        tailFill = (tailFill + copy).coerceAtMost(tb.size)
+                        val hold = holdback ?: SpliceHoldback(SPLICE_FADE_BYTES).also { holdback = it }
+                        hold.push(outPcm, outBytesLen, toLine)
+                    } else {
+                        flushHoldback()
+                        toLine(outPcm, outBytesLen)
                     }
-                    AudioTap.write(line, outPcm, outBytesLen)
-                    line.write(outPcm, 0, outBytesLen)
-                    emittedFrames += frames
                     liveEndSourceMs = sourceStartMs + frames * 1000.0 / 48_000.0
                     decoded = true
                     if (!lineStarted) {
@@ -736,7 +813,7 @@ class DesktopAudioEngine(
                         }
                     } else {
                         val hwFrames = (line.longFramePosition - lineTrackOriginFrames).coerceAtLeast(0L)
-                        val queuedFrames = (emittedFrames - hwFrames).coerceAtLeast(0L)
+                        val queuedFrames = (emittedFrames - hwFrames).coerceAtLeast(0L) + (holdback?.fill ?: 0) / 4
                         val playedSourceFrames = (timeStretch.sourceFramesConsumed - queuedFrames).coerceAtLeast(0L)
                         val position = curOffsetMs + playedSourceFrames * 1000L / 48_000L
                         val clamped = if (activeDurationMs > 0L) position.coerceAtMost(activeDurationMs) else position
@@ -784,35 +861,41 @@ class DesktopAudioEngine(
                         maxShiftMs = 350,
                     )
                     val shiftMs = if (corr != null && corr.second >= 0.25) corr.first else 0.0
-                    val bridgeStartFrame = (((liveEndSourceMs + shiftMs - preSpec.preRollStartMs) * bridge.sampleRate) / 1000.0)
-                        .roundToInt().coerceIn(0, (bridge.totalFrames - SPLICE_FADE_FRAMES - 1).coerceAtLeast(0))
+                    val held = holdback?.take() ?: ByteArray(0)
+                    val entry = bridgeEntry(
+                        liveEndSourceMs = liveEndSourceMs,
+                        shiftMs = shiftMs,
+                        preRollStartMs = preSpec.preRollStartMs,
+                        sampleRate = bridge.sampleRate,
+                        totalFrames = bridge.totalFrames,
+                        heldFrames = held.size / 4,
+                        maxCrossFrames = SPLICE_FADE_FRAMES,
+                    )
 
                     // Parar decodificación viva de A y pasar a emitir el puente pre-renderizado.
                     isPlayingBridge = true
                     runCatching { proc.destroyForcibly() }
                     currentProcess = null
-                    val crossFrames = min(SPLICE_FADE_FRAMES, min(tailFill / 4, bridge.totalFrames - bridgeStartFrame))
+                    val crossFrames = entry.crossFrames
                     val bridgeStartOut = bridge.stereoPcm
-                    var bFrame = bridgeStartFrame
+                    // Lo retenido que no entra en el fundido suena tal cual: ni se repite ni se pierde.
+                    val plainHeldBytes = held.size - crossFrames * 4
+                    if (plainHeldBytes > 0) toLine(held, plainHeldBytes)
+                    var bFrame = entry.resumeFrame
                     if (crossFrames > 0) {
-                        val tailOrdered = tailBuf?.let { orderedTail(it, tailPos, tailFill) } ?: ByteArray(0)
-                        val tailOffsetFrames = (tailOrdered.size / 4) - crossFrames
                         val scaleNow = armed.volumeScale()
                         val splicePcm = ByteArray(crossFrames * 4)
                         for (f in 0 until crossFrames) {
-                            val bi = (tailOffsetFrames + f) * 4
-                            val tL = ((tailOrdered[bi + 1].toInt() shl 8) or (tailOrdered[bi].toInt() and 0xFF)).toShort().toFloat() / 32767f
-                            val tR = ((tailOrdered[bi + 3].toInt() shl 8) or (tailOrdered[bi + 2].toInt() and 0xFF)).toShort().toFloat() / 32767f
-                            val brIdx = (bFrame + f) * 2
+                            val bi = plainHeldBytes + f * 4
+                            val tL = ((held[bi + 1].toInt() shl 8) or (held[bi].toInt() and 0xFF)).toShort().toFloat() / 32767f
+                            val tR = ((held[bi + 3].toInt() shl 8) or (held[bi + 2].toInt() and 0xFF)).toShort().toFloat() / 32767f
+                            val brIdx = (entry.crossStartFrame + f) * 2
                             val bL = bridgeStartOut[brIdx] * scaleNow
                             val bR = bridgeStartOut[brIdx + 1] * scaleNow
                             val q = (f + 1).toFloat() / crossFrames.toFloat()
                             writeSamplePair(splicePcm, f * 4, tL * (1f - q) + bL * q, tR * (1f - q) + bR * q, bridgeDither)
                         }
-                        AudioTap.write(line, splicePcm, splicePcm.size)
-                        line.write(splicePcm, 0, splicePcm.size)
-                        emittedFrames += crossFrames
-                        bFrame += crossFrames
+                        toLine(splicePcm, splicePcm.size)
                     }
 
                     var switchFired = false
@@ -822,8 +905,15 @@ class DesktopAudioEngine(
                         val floats: FloatArray,
                         val frames: Int,
                         val bShiftMs: Double,
+                        val confidence: Double?,
                     )
                     var prefetchJob: kotlinx.coroutines.Deferred<PrefetchedHandoff?>? = null
+                    // El FFmpeg de B vive fuera de este trabajo: si se cancela, nadie lee su tubería y se queda colgado.
+                    val prefetchProc = java.util.concurrent.atomic.AtomicReference<Process?>(null)
+                    fun abandonPrefetch() {
+                        prefetchJob?.cancel()
+                        prefetchProc.getAndSet(null)?.let { runCatching { it.destroyForcibly() } }
+                    }
                     val handoffCrossFrames = SPLICE_FADE_FRAMES
                     val stopBridgeAt = (bridge.totalFrames - handoffCrossFrames).coerceAtLeast(bFrame)
                     // Lanza el prefetch de B (spawn FFmpeg + 1,5 s PCM + correlación 12 kHz) en paralelo ~1,8 s antes
@@ -835,6 +925,7 @@ class DesktopAudioEngine(
                         while (currentCoroutineContext().isActive && currentLine === line && bFrame < stopBridgeAt) {
                             if (!switchFired && bFrame >= switchFrame) {
                                 switchFired = true
+                                switchedBridge = armed
                                 armed.onAudibleSwitch()
                             }
                             if (prefetchJob == null && bFrame >= handoffSpawnAtFrame && armed.nextFile.isFile) {
@@ -845,10 +936,16 @@ class DesktopAudioEngine(
                                         ProcessBuilder(ffmpegPcmCommand(DesktopTools.require("ffmpeg"), armed.nextFile, bSeekMs))
                                             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
                                     }.getOrNull() ?: return@async null
+                                    prefetchProc.set(startedProc)
+                                    if (!isActive) {
+                                        runCatching { startedProc.destroyForcibly() }
+                                        return@async null
+                                    }
                                     try {
                                         val bFloats = preReadFloats(startedProc.inputStream, targetFrames = BRIDGE_READ_FRAMES)
                                         val framesRead = bFloats.size / 2
                                         var bShift = 0.0
+                                        var confidence: Double? = null
                                         if (framesRead > handoffCrossFrames + 480) {
                                             val mono12 = FloatArray(framesRead / 4)
                                             for (k in mono12.indices) {
@@ -871,9 +968,10 @@ class DesktopAudioEngine(
                                                 windowMs = 340L,
                                                 maxShiftMs = 450,
                                             )
+                                            confidence = bCorr?.second
                                             if (bCorr != null && bCorr.second >= 0.25) bShift = bCorr.first
                                         }
-                                        PrefetchedHandoff(startedProc, bFloats, framesRead, bShift)
+                                        PrefetchedHandoff(startedProc, bFloats, framesRead, bShift, confidence)
                                     } catch (t: Throwable) {
                                         runCatching { startedProc.destroyForcibly() }
                                         if (t is CancellationException) throw t
@@ -916,18 +1014,61 @@ class DesktopAudioEngine(
                                 _state.value = _state.value.copy(buffering = false, positionMs = bridgePosMs)
                             }
                         }
-                    } catch (c: CancellationException) {
-                        prefetchJob?.cancel()
-                        runCatching { if (prefetchJob?.isCompleted == true) prefetchJob?.getCompleted()?.proc?.destroyForcibly() }
-                        throw c
+                    } catch (t: Throwable) {
+                        abandonPrefetch()
+                        throw t
                     }
 
-                    if (!switchFired) armed.onAudibleSwitch()
-                    val prefetched = runCatching { prefetchJob?.await() }.getOrNull()
+                    // Cancelado (pausa, búsqueda, salto) o línea cerrada: ni avisar a la cola ni dejar FFmpeg vivo.
+                    if (!currentCoroutineContext().isActive || currentLine !== line) {
+                        abandonPrefetch()
+                        currentCoroutineContext().ensureActive()
+                        return false
+                    }
+                    if (!switchFired) {
+                        switchedBridge = armed
+                        armed.onAudibleSwitch()
+                    }
+                    val waitStartNs = System.nanoTime()
+                    val prefetched = try {
+                        prefetchJob?.await()
+                    } catch (c: CancellationException) {
+                        abandonPrefetch()
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
+                    val waitMs = (System.nanoTime() - waitStartNs) / 1_000_000L
+                    if (!currentCoroutineContext().isActive || currentLine !== line) {
+                        abandonPrefetch()
+                        currentCoroutineContext().ensureActive()
+                        return false
+                    }
                     val bFloats = prefetched?.floats
                     val bProc = prefetched?.proc
                     val nextPrefetchFrames = prefetched?.frames ?: 0
-                    if (bProc != null && bFloats != null && nextPrefetchFrames > handoffCrossFrames + 480 && currentLine === line) {
+                    fun adoptIncoming(resumedAtMs: Long, gain: Float) {
+                        lineTrackOriginFrames += emittedFrames
+                        clockFrames = -1L
+                        clockNanos = 0L
+                        activeFile = armed.nextFile
+                        activeTrackId = armed.incomingTrackId
+                        activeDurationMs = armed.nextDurationMs
+                        gainLinear = gain
+                        curFile = armed.nextFile
+                        curOffsetMs = resumedAtMs
+                        startOffsetMs = resumedAtMs
+                        bandFilter.reset()
+                        cues = emptyList()
+                        mixBands = MixBands.NEUTRAL
+                        timeStretch.reset(targetTempo)
+                        armedBridge = null
+                        switchedBridge = null
+                        isPlayingBridge = false
+                        analyzeBeat(armed.nextFile, armed.incomingTrackId)
+                        armed.onBridgeComplete()
+                    }
+                    if (bProc != null && bFloats != null && nextPrefetchFrames > handoffCrossFrames + 480) {
+                        prefetchProc.set(null) // Pasa a ser el proceso de B.
                         val bGainNow = armed.nextGainLinear()
                         val bShiftMs = prefetched.bShiftMs
                         val targetBFrame = (((bridge.endBTrackMs - handoffCrossFrames * 1000.0 / bridge.sampleRate - bShiftMs - preSpawnOffsetMs) * 48_000.0) / 1000.0)
@@ -945,40 +1086,28 @@ class DesktopAudioEngine(
                             val q = (f + 1).toFloat() / handoffCrossFrames.toFloat()
                             writeSamplePair(spliceEnd, f * 4, brL * (1f - q) + rawL * q, brR * (1f - q) + rawR * q, bridgeDither)
                         }
-                        AudioTap.write(line, spliceEnd, spliceEnd.size)
-                        line.write(spliceEnd, 0, spliceEnd.size)
-                        emittedFrames += handoffCrossFrames
+                        toLine(spliceEnd, spliceEnd.size)
 
                         // Guarda el remanente Float32 sin cuantizar para continuar el bucle WSOLA/EQ en doble precisión.
                         val remFrameStart = targetBFrame + handoffCrossFrames
+                        Timber.tag("oto.mix").i(
+                            "Empalme %s → %s: ajuste A=%.2f ms (corr %.3f), B=%.2f ms (corr %.3f), espera=%d ms, PCM=%d",
+                            armed.outgoingTrackId, armed.incomingTrackId, shiftMs, corr?.second ?: -1.0,
+                            bShiftMs, prefetched.confidence ?: -1.0, waitMs, nextPrefetchFrames,
+                        )
                         val remFrames = nextPrefetchFrames - remFrameStart
                         val remFloats = bFloats.copyOfRange(remFrameStart * 2, nextPrefetchFrames * 2)
-
-                        lineTrackOriginFrames += emittedFrames
-                        clockFrames = -1L
-                        clockNanos = 0L
-                        activeFile = armed.nextFile
-                        activeTrackId = armed.incomingTrackId
-                        activeDurationMs = armed.nextDurationMs
-                        gainLinear = bGainNow
-                        curFile = armed.nextFile
-                        val resumedAtMs = preSpawnOffsetMs + (remFrameStart * 1000L / 48_000L)
-                        curOffsetMs = resumedAtMs
-                        startOffsetMs = resumedAtMs
-                        bandFilter.reset()
-                        cues = emptyList()
-                        mixBands = MixBands.NEUTRAL
-                        timeStretch.reset(targetTempo)
+                        adoptIncoming(preSpawnOffsetMs + (remFrameStart * 1000L / 48_000L), bGainNow)
                         preProcess = bProc
                         preFloats = remFloats
                         preFloatFrames = remFrames
-                        armedBridge = null
-                        isPlayingBridge = false
-                        analyzeBeat(armed.nextFile, armed.incomingTrackId)
-                        armed.onBridgeComplete()
                         return true
                     } else {
-                        // Sin bytes suficientes de B: emitimos las muestras finales restantes del puente y avisamos fin.
+                        // Sin PCM de B a tiempo: acaba el puente y sigue B desde su final con un FFmpeg nuevo en la
+                        // misma línea. Antes se avisaba el fin y el motor salía sin onEnded: silencio con «sonando».
+                        abandonPrefetch()
+                        Timber.tag("oto.mix").i("Empalme sin continuidad %s → %s: espera=%d ms, PCM=%d",
+                            armed.outgoingTrackId, armed.incomingTrackId, waitMs, nextPrefetchFrames)
                         val restFrames = (bridge.totalFrames - bFrame).coerceAtLeast(0)
                         if (restFrames > 0) {
                             val restOut = ByteArray(restFrames * 4)
@@ -987,11 +1116,19 @@ class DesktopAudioEngine(
                                 val brIdx = (bFrame + f) * 2
                                 writeSamplePair(restOut, f * 4, bridgeStartOut[brIdx] * volScale, bridgeStartOut[brIdx + 1] * volScale, bridgeDither)
                             }
-                            AudioTap.write(line, restOut, restOut.size)
-                            line.write(restOut, 0, restOut.size)
+                            toLine(restOut, restOut.size)
                         }
-                        runCatching { bProc?.destroyForcibly() }
+                        currentCoroutineContext().ensureActive()
+                        if (currentLine !== line) return false
+                        if (armed.nextFile.isFile) {
+                            adoptIncoming(bridge.endBTrackMs, armed.nextGainLinear())
+                            preProcess = null
+                            preFloats = null
+                            preFloatFrames = 0
+                            return true
+                        }
                         armedBridge = null
+                        switchedBridge = null
                         isPlayingBridge = false
                         armed.onBridgeComplete()
                         return false
@@ -1008,13 +1145,18 @@ class DesktopAudioEngine(
                     while (currentCoroutineContext().isActive && currentProcess === proc && currentLine === line) {
                         val armed = armedBridge
                         if (armed != null && armed.outgoingTrackId == activeTrackId &&
-                            liveEndSourceMs >= armed.bridge.spec.preRollStartMs + BRIDGE_SPLICE_MARGIN_MS
+                            liveEndSourceMs >= armed.bridge.spec.preRollStartMs + BRIDGE_SPLICE_MARGIN_MS &&
+                            ringFill >= DjDsp.SYNC_TAP_SAMPLE_RATE * 600 / 1000
                         ) {
                             val ok = runCatching { runArmedBridge(armed) }.getOrElse { err ->
+                                currentCoroutineContext().ensureActive()
                                 Timber.w(err, "Fallo ejecutando puente pre-renderizado; sigue reproducción normal")
                                 isPlayingBridge = false
                                 armedBridge = null
+                                switchedBridge = null
                                 armed.onBridgeFailed()
+                                // Si A ya estaba parado no hay nada que seguir: mejor un error visible que silencio «sonando».
+                                if (currentProcess !== proc) throw err
                                 false
                             }
                             if (ok) {
@@ -1070,6 +1212,8 @@ class DesktopAudioEngine(
                 currentCoroutineContext().ensureActive()
                 if (currentProcess !== proc || currentLine !== line) return
                 timeStretch.flushFloats { outFloats, outFrames -> writeChunkFloats(outFloats, outFrames) }
+                // Lo retenido para un empalme que no llegó a hacerse también tiene que sonar.
+                flushHoldback()
                 if (!lineStarted && decoded) {
                     line.start()
                     lineStarted = true
@@ -1085,8 +1229,12 @@ class DesktopAudioEngine(
             }
         } finally {
             runCatching { Thread.currentThread().priority = prevPriority }
-            isPlayingBridge = false
-            armedBridge = null
+            // Una búsqueda reinicia FFmpeg. El proceso saliente no debe borrar el puente de la nueva lectura.
+            if (currentCoroutineContext().isActive && currentLine === line) {
+                isPlayingBridge = false
+                armedBridge = null
+                switchedBridge = null
+            }
             runCatching { preProcess?.destroyForcibly() }
             if (currentProcess === process) currentProcess = null
             if (currentLine === line) currentLine = null
@@ -1101,14 +1249,6 @@ class DesktopAudioEngine(
         if (fill == 0) return out
         val start = if (fill < ring.size) 0 else pos
         for (i in 0 until fill) out[i] = ring[(start + i) % ring.size]
-        return out
-    }
-
-    private fun orderedTail(tail: ByteArray, pos: Int, fill: Int): ByteArray {
-        val out = ByteArray(fill)
-        if (fill == 0) return out
-        val start = if (fill < tail.size) 0 else pos
-        for (i in 0 until fill) out[i] = tail[(start + i) % tail.size]
         return out
     }
 
@@ -1215,12 +1355,16 @@ class DesktopAudioEngine(
     }
 
     fun pause() {
+        val switched = switchedBridge?.takeIf { isPlayingBridge }
         clearArmedBridge()
+        isPlayingBridge = false
         if (!_state.value.playing) return
+        // Tras el cambio audible la posición del puente ya está en B: al reanudar tiene que sonar B, no A.
         pausedPositionMs = currentPositionMs()
         livePositionMs = pausedPositionMs
         _state.value = _state.value.copy(playing = false, positionMs = pausedPositionMs)
         killDecodeProcess()
+        adoptSwitchedBridge(switched)
     }
 
     fun resume() {
@@ -1234,7 +1378,14 @@ class DesktopAudioEngine(
     }
 
     fun seekTo(ms: Long) {
-        clearArmedBridge()
+        val switched = switchedBridge?.takeIf { isPlayingBridge }
+        if (isPlayingBridge || armedBridge?.bridge?.spec?.canJoinAfterSeek(ms) == false) clearArmedBridge()
+        isPlayingBridge = false
+        if (switched != null) {
+            // La barra ya muestra B: buscar en A a esa posición sonaba la canción anterior.
+            killDecodeProcess()
+            adoptSwitchedBridge(switched)
+        }
         val clamped = if (activeDurationMs > 0L) ms.coerceIn(0L, activeDurationMs) else ms.coerceAtLeast(0L)
         pausedPositionMs = clamped
         livePositionMs = clamped
@@ -1253,8 +1404,23 @@ class DesktopAudioEngine(
         _state.value = EngineState()
     }
 
+    /** Hace de B la pista activa cuando el puente se interrumpe tras su cambio audible. */
+    private fun adoptSwitchedBridge(switched: ArmedBridge?) {
+        if (switched == null || switchedBridge !== switched) return
+        switchedBridge = null
+        activeFile = switched.nextFile
+        activeTrackId = switched.incomingTrackId
+        activeDurationMs = switched.nextDurationMs
+        gainLinear = switched.nextGainLinear()
+        cues = emptyList()
+        mixBands = MixBands.NEUTRAL
+        _state.value = _state.value.copy(durationMs = activeDurationMs)
+        switched.onBridgeComplete()
+    }
+
     private fun stopInternal() {
         clearArmedBridge()
+        switchedBridge = null
         isPlayingBridge = false
         livePositionMs = 0L
         liveBeatActive = false
@@ -1271,8 +1437,13 @@ class DesktopAudioEngine(
         killDecodeProcess()
     }
 
+    @Volatile private var retiringPlayJob: Job? = null
+
     private fun killDecodeProcess() {
-        playJob?.cancel()
+        playJob?.let {
+            it.cancel()
+            retiringPlayJob = it
+        }
         playJob = null
         currentProcess?.let {
             currentProcess = null
@@ -1302,6 +1473,7 @@ class DesktopAudioEngine(
         private const val SPLICE_FADE_FRAMES = 480 // 10 ms de micro-fundido en el empalme con el puente
         private const val SPLICE_FADE_BYTES = SPLICE_FADE_FRAMES * 4
         private const val BRIDGE_SPLICE_MARGIN_MS = 600.0
+        private const val RETIRE_JOIN_TIMEOUT_MS = 750L
         /** Trozos de 10,7 ms que mira [beat]: ~32 ms, algo más que lo que tarda la carátula entre lecturas. */
         private const val BEAT_WINDOW = 3
         /** Hilo único compartido entre ambos decks a prioridad mínima: evita dos FFmpeg+ONNX en paralelo. */

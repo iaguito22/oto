@@ -4222,7 +4222,10 @@ internal fun QueuePane(
     onArtist: ((String, String?) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     panelHeader: (@Composable () -> Unit)? = null,
+    /** Opciones comunes de una canción para el clic derecho (guardar, descargar, artista, enlace); null: sin menú. */
+    songMenu: ((Heard) -> List<androidx.compose.foundation.ContextMenuItem>)? = null,
 ) {
+    val currentSongMenu by rememberUpdatedState(songMenu)
     val nextUpIds = remember(djActive, djNextUp) {
         if (djActive) djNextUp.mapTo(HashSet()) { it.track.id } else emptySet()
     }
@@ -4261,7 +4264,8 @@ internal fun QueuePane(
         commitMove(fromIdx, toIdx)
     }
     val dragging = reorderState.isAnyItemDragging
-    val canPlayFull = compactDj && djMode == DjMode.Adhd && onPlayDjFullOnce != null
+    // «Oír esta entera» está en la cola (no en el panel DJ) y a la vista en ambos modos, junto a «DJ rápido».
+    val canPlayFull = djActive && djMode == DjMode.Adhd && onPlayDjFullOnce != null
     @Composable fun MixControl() {
         if (!djActive && onWholeTracks != null) {
             MenuTabPill(if (wholeTracks) "Temas completos" else "Mezclas", wholeTracks, palette.primary) {
@@ -4270,19 +4274,14 @@ internal fun QueuePane(
         }
     }
     @Composable fun QueueOptions() {
-        if (!refined || (queue.size <= 1 && !canPlayFull)) return
+        if (!refined || queue.size <= 1) return
         var options by remember { mutableStateOf(false) }
         Box(contentAlignment = Alignment.Center) {
             Box(Modifier.size(30.dp).trackLink({ options = true }, "Opciones de la cola"), contentAlignment = Alignment.Center) {
                 Icon(MobileIcons.moreHoriz, null, Modifier.size(18.dp), tint = Color.White.copy(.75f))
             }
             DropdownMenu(options, { options = false }, shape = RoundedCornerShape(16.dp)) {
-                if (canPlayFull) DropdownMenuItem(
-                    text = { Text(if (djFullOnce) "Esta suena entera" else "Oír esta entera") },
-                    enabled = !djFullOnce,
-                    onClick = { options = false; onPlayDjFullOnce() },
-                )
-                if (queue.size > 1) DropdownMenuItem(text = { Text("Vaciar cola") },
+                DropdownMenuItem(text = { Text("Vaciar cola") },
                     onClick = { options = false; onClearQueue() })
             }
         }
@@ -4358,7 +4357,7 @@ internal fun QueuePane(
                         },
                     )
                 }
-                if (djActive && !compactDj && djMode == DjMode.Adhd && onPlayDjFullOnce != null) {
+                if (canPlayFull && onPlayDjFullOnce != null) {
                     MenuTabPill(
                         label = if (djFullOnce) "Esta suena entera" else "Oír esta entera",
                         selected = djFullOnce,
@@ -4451,6 +4450,20 @@ internal fun QueuePane(
                 ReorderableItem(reorderState, key, enabled = movable) { dragging ->
                     // Se mueve pulsando la fila y arrastrando (ratón o trackpad), sin esperar ni botones.
                     Column(rowPadding.then(if (movable) Modifier.draggableHandle() else Modifier)) {
+                        val isCurrent = if (currentIndex != null) origIdx == currentIndex else entry.id == currentMediaId
+                        // Clic derecho: lo propio de la cola (saltar, subir, quitar) y lo común de la canción.
+                        SongContextMenu({
+                            val common = currentSongMenu ?: return@SongContextMenu emptyList()
+                            queueSongMenu(
+                                isCurrent = isCurrent,
+                                canPlayNext = origIdx > upcomingFrom,
+                                onPlayNow = { onSkipTo(origIdx) },
+                                onPlayNext = { onMove(origIdx, upcomingFrom) },
+                                onRemove = { onRemove(origIdx) },
+                                onVeto = null,
+                                common = common(Heard(entry.id, entry.title, entry.artist, entry.artwork, entry.artistId)),
+                            )
+                        }) {
                         QueueRowDesktop(
                             refined = refined,
                             index = origIdx + 1,
@@ -4458,12 +4471,13 @@ internal fun QueuePane(
                             subtitle = entry.artist,
                             onArtist = onArtist?.let { open -> { open(entry.artist, entry.artistId) } },
                             artwork = entry.artwork,
-                            isCurrent = if (currentIndex != null) origIdx == currentIndex else entry.id == currentMediaId,
+                            isCurrent = isCurrent,
                             accent = palette.primary,
                             isDragging = dragging,
                             onClick = { onSkipTo(origIdx) },
                             onRemove = { onRemove(origIdx) },
                         )
+                        }
                         if (nextMix != null && nextMix.ready && curIdx != null && origIdx == curIdx + 1 && nextMix.nextId == entry.id) {
                             MixBadgeDesktop(nextMix, palette.primary, Modifier.padding(start = 52.dp, top = 2.dp, bottom = 4.dp))
                         }
@@ -4515,7 +4529,20 @@ internal fun QueuePane(
                             qIdx > (curIdx ?: -1) && e.id == info.track.id
                         }?.index
                         val mix = nextMix?.takeIf { i == 0 && it.ready && it.nextId == info.track.id }
-                        Box(rowPadding.animateItem()) {
+                        // Clic derecho en un puesto del DJ: reproducirlo ya (si está en cola), cambiarlo por otro y lo común.
+                        SongContextMenu({
+                            val common = currentSongMenu ?: return@SongContextMenu emptyList()
+                            val t = info.track
+                            queueSongMenu(
+                                isCurrent = t.id == currentMediaId,
+                                canPlayNext = false,
+                                onPlayNow = skipIdx?.let { { onSkipTo(it) } },
+                                onPlayNext = {},
+                                onRemove = null,
+                                onVeto = onVetoDjNextUp?.takeIf { t.id != currentMediaId }?.let { veto -> { veto(t.id) } },
+                                common = common(Heard(t.id, t.title, t.artists.joinToString(", "), t.artwork, t.artistId)),
+                            )
+                        }, rowPadding.animateItem()) {
                             DjSlotRowDesktop(
                                 position = i,
                                 info = info,

@@ -91,13 +91,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
 import androidx.compose.ui.zIndex
@@ -475,6 +469,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         lyricsOpen = false
         saving = track
     }
+    // Clic derecho en las carátulas de lo que suena (panel, dock y mini) y en las filas de la cola.
+    val coverMenu = rememberNowPlayingMenu(now, player, prefs, isLiked, mirrored = mirrored != null, djActive = djActive && mirrored == null,
+        onSave = { openSave(it) }, onArtist = { name, id -> openArtist(name, id) }, onSource = (::openSource).takeIf { canOpenSource })
+    val queueSongMenu = rememberSongMenuBasics(prefs, { openSave(it) }, { name, id -> openArtist(name, id) })
     fun closePanel(): Boolean = when {
         devicesOpen -> { devicesOpen = false; true }
         saving != null -> { saving = null; true }
@@ -1051,7 +1049,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     onToggle = {
                                         rightOpen = !rightShown
                                         saveRight()
-                                    }) { listState, nowPlayingHeader ->
+                                    }, coverMenu = coverMenu) { listState, nowPlayingHeader ->
                                     if (mirrored != null) {
                                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
                                             contentPadding = PaddingValues(bottom = 16.dp + FloatingScrollEnd)) {
@@ -1072,7 +1070,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         onVetoDjNextUp = player::vetoDjNextUp, nextMix = nextMix,
                                         onSelectDjMode = { player.setDjMode(it, temporary = true) },
                                         refined = true, bottomInset = 16.dp + FloatingScrollEnd, onSkipDjTanda = player::skipDjTanda, onArtist = ::openArtist,
-                                        listState = listState, panelHeader = nowPlayingHeader)
+                                        listState = listState, panelHeader = nowPlayingHeader, songMenu = queueSongMenu)
                                 }
                             }
                             }
@@ -1094,7 +1092,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 onClose = { window.dispatchEvent(WindowEvent(window, WindowEvent.WINDOW_CLOSING)) },
                                 onDragWindow = { if (nativeFrame) beginSystemMove(window) },
                                 onCover = (::openSource).takeIf { canOpenSource }, onArtist = ::openArtist,
-                                pinned = miniPinned, onPin = { miniPinned = !miniPinned; kv.putString("mini_pin", miniPinned.toString()) })
+                                pinned = miniPinned, onPin = { miniPinned = !miniPinned; kv.putString("mini_pin", miniPinned.toString()) },
+                                coverMenu = coverMenu)
 
                         if (devicesOpen) SingleSheet("Dispositivos", { devicesOpen = false }, fitContent = true) {
                             DevicesPane(devices) {
@@ -1227,10 +1226,12 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
     context: String?, pulsing: Boolean, coverBeat: Boolean, player: DesktopPlayerConnection,
     quality: String?, mixState: MixPrepUiState, remoteWhere: String?,
     onSource: (() -> Unit)?, onTrack: () -> Unit, onArtist: (String, String?) -> Unit,
-    onToggle: () -> Unit, queue: @Composable (LazyListState, @Composable () -> Unit) -> Unit) {
+    onToggle: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
+    queue: @Composable (LazyListState, @Composable () -> Unit) -> Unit) {
     BoxWithConstraints(modifier.island()) {
         if (!wide) {
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
+            // Mismo eje que la cabecera de «Tu biblioteca» (centro a 32 dp del borde).
+            Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = Alignment.TopCenter) {
                 TopButton(Icons.Rounded.FirstPage, "Desplegar Ahora suena", onClick = onToggle)
             }
             return@BoxWithConstraints
@@ -1238,25 +1239,26 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
         val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
         val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
-        val coverSize = minOf(maxWidth - 36.dp, (maxHeight - 180.dp).coerceAtLeast(92.dp)).coerceAtLeast(0.dp)
+        val coverSize = minOf(maxWidth - 36.dp, (maxHeight - 188.dp).coerceAtLeast(92.dp)).coerceAtLeast(0.dp)
         val showDetails = maxHeight >= 333.dp
         queue(listState) {
             val pulse = rememberCoverPulse(pulsing, coverBeat, player::beat)
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 10.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                // 8 + 48/2 = 32 dp: el título queda a la altura de «Tu biblioteca» y de la página central.
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).padding(start = 10.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                     TopButton(Icons.Rounded.LastPage, "Plegar Ahora suena", onClick = onToggle)
                     Text(context?.takeIf { it.isNotBlank() && now.id != null }.orEmpty(), style = OtoType.rowTitle.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).trackLink(onSource).padding(start = 4.dp))
                 }
                 if (now.id != null) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    SongContextMenu(coverMenu, Modifier.fillMaxWidth()) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Box(Modifier.size(coverSize).graphicsLayer {
                             val scale = 1f + .012f * pulse.value
                             scaleX = scale; scaleY = scale
                         }.clip(RoundedCornerShape(19.dp)).background(Color.White.copy(.05f)).border(1.dp, PanelRim, RoundedCornerShape(19.dp)).trackLink(onTrack)) {
                             LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
                         }
-                    }
+                    } }
                     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 10.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(now.title, style = OtoType.title,
@@ -1401,26 +1403,6 @@ internal fun Modifier.trackLink(action: (() -> Unit)?, label: String? = null): M
             .clickable(source, null, onClickLabel = label, onClick = action)
             .subtleHoverScale(source)
     }
-
-@Composable
-private fun TrackArtists(now: io.github.iaguito22.oto.playback.NowPlaying, color: Color, onArtist: (String, String?) -> Unit) {
-    val artists = now.artists.ifEmpty { listOf(now.artist to null) }.filter { it.first.isNotBlank() }
-    if (artists.isEmpty()) return
-    val currentOpen by rememberUpdatedState(onArtist)
-    val links = remember(artists) {
-        buildAnnotatedString {
-            artists.forEachIndexed { index, (name, id) ->
-                if (index > 0) append(", ")
-                withLink(LinkAnnotation.Clickable(
-                    tag = id ?: "artist:$name",
-                    styles = TextLinkStyles(hoveredStyle = SpanStyle(color = Color.White, textDecoration = TextDecoration.Underline)),
-                    linkInteractionListener = { currentOpen(name, id) },
-                )) { append(name) }
-            }
-        }
-    }
-    Text(links, style = OtoType.rowSub, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
 
 internal enum class MiniCoverAction { Toggle, Previous, Next, None }
 
@@ -1573,7 +1555,7 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
     volume: Float, onVolume: (Float) -> Unit, onMute: () -> Unit, onMini: () -> Unit,
     onMinimize: () -> Unit, onClose: () -> Unit, onDragWindow: () -> Unit,
     onCover: (() -> Unit)?, onArtist: (String, String?) -> Unit,
-    pinned: Boolean, onPin: () -> Unit) {
+    pinned: Boolean, onPin: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() }) {
     val dim = Color.White.copy(.68f)
     val shape = RoundedCornerShape(if (mini) MiniRadius else DockRadius)
     val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .42f)
@@ -1654,7 +1636,8 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
             Row(Modifier.align(Alignment.TopStart).padding(start = if (coverOnly) (DockHeight - 50.dp) / 2 else ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2)
                 .width((playCenter - groupWidth / 2 - 15.dp).coerceAtLeast(60.dp)),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                MiniArtwork(now.artwork, if (coverOnly) 50.dp else 60.dp, onToggle, onSwipePrev, onNext)
+                // En el mini el menú sale en ventana propia: la del mini es demasiado baja para un desplegable.
+                SongContextMenu(coverMenu, floating = true) { MiniArtwork(now.artwork, if (coverOnly) 50.dp else 60.dp, onToggle, onSwipePrev, onNext) }
                 if (showMiniText) Column(Modifier.weight(1f)) {
                     Text(now.title.ifBlank { "Oto" }, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val miniMix = remember(nextMix) { MixPrepStateMachine.resolve(nextMix, mixing = false) }
@@ -1691,8 +1674,10 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
             }
         } else Row(Modifier.fillMaxWidth().padding(start = ArtInset, end = ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(minOf(DockHeight - ArtInset * 2, side)).clip(RoundedCornerShape(DockRadius - ArtInset)).background(Color.White.copy(.07f)).trackLink(onCover, "Abrir origen de la reproducción")) {
-                    LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
+                SongContextMenu(coverMenu) {
+                    Box(Modifier.size(minOf(DockHeight - ArtInset * 2, side)).clip(RoundedCornerShape(DockRadius - ArtInset)).background(Color.White.copy(.07f)).trackLink(onCover, "Abrir origen de la reproducción")) {
+                        LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
+                    }
                 }
                 if (showText) Column(Modifier.weight(1f, fill = false)) {
                     Text(now.title.ifBlank { "Oto" }, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)

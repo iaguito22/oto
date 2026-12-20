@@ -139,7 +139,11 @@ class DesktopBridgePlaybackTest {
             )
             assertTrue(engine.hasArmedBridgeFor("trackA", "trackB"))
             assertFalse(engine.hasArmedBridgeFor("trackA", "trackC"))
-            engine.clearArmedBridge()
+            engine.seekTo(8_000L)
+            assertTrue(engine.hasArmedBridgeFor("trackA", "trackB"))
+            engine.seekTo(10_001L)
+            assertTrue(engine.hasArmedBridgeFor("trackA", "trackB"))
+            engine.seekTo(16_900L)
             assertFalse(engine.hasArmedBridgeFor("trackA", "trackB"))
         } finally {
             cacheDir.deleteRecursively()

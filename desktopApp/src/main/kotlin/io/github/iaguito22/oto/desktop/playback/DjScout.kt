@@ -56,4 +56,56 @@ internal object DjScout {
      */
     fun known(analysisVersion: Int?, hasTempoProfile: Boolean): Boolean =
         if (analysisVersion != null) analysisVersion >= AudioMetrics.VERSION else hasTempoProfile
+
+    /**
+     * Las rondas de análisis por adelantado de la canción que suena. Cada análisis encadena el siguiente (en todos los
+     * modos, no solo en la radio o el Club): el 20/12, en DJ rápido, tras el primero no se analizaba nada más hasta otro
+     * aviso, porque la revisión por tempo pedía el siguiente con este trabajo aún activo. En seis minutos se analizó una
+     * sola canción; el resto de la cola llegaba sin tempo y la mezcla acababa en «tempo lejos», corte o fundido.
+     *
+     * Para que encadenar no sea un bucle, cada canción se intenta una vez por canción que suena (aunque falle su análisis
+     * o sea un archivo descargado, que no gasta presupuesto), y las bajadas de red tienen tope ([budget]). Se usa desde
+     * varios hilos (el trabajo del análisis y quien lo pide).
+     */
+    class Round {
+        private var trackId: String? = null
+        private val tried = HashSet<String>()
+
+        /** Descargas de red usadas con la canción que suena. */
+        @Volatile var networkUsed = 0
+            private set
+
+        /** Empieza otra ronda si cambió la canción que suena. */
+        @Synchronized fun forTrack(currentId: String) {
+            if (trackId == currentId) return
+            trackId = currentId
+            tried.clear()
+            networkUsed = 0
+        }
+
+        /**
+         * La siguiente por analizar ([pick]) sin repetir las ya intentadas en esta ronda; la apunta como intentada.
+         * null: nada que hacer hasta otra canción o una cola nueva.
+         */
+        @Synchronized fun next(
+            upcoming: List<String>,
+            skip: Set<String>,
+            known: (String) -> Boolean,
+            local: (String) -> Boolean,
+            budget: Int,
+        ): String? = pick(upcoming, skip + tried, known, local, budget - networkUsed)?.also { tried += it }
+
+        /** Se pidió de verdad a YouTube: gasta una bajada (las descargadas y lo abortado por Ahorro de datos, no). */
+        @Synchronized fun downloaded() {
+            networkUsed++
+        }
+
+        /**
+         * Cortada antes de acabar (empieza a prepararse una mezcla, [pick] la vuelve a dar): se podrá intentar otra vez
+         * en esta ronda. Un fallo de verdad no se suelta: no hay bucle sobre algo que no se puede analizar.
+         */
+        @Synchronized fun interrupted(id: String) {
+            tried -= id
+        }
+    }
 }

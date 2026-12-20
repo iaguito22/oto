@@ -3,6 +3,7 @@ package io.github.iaguito22.oto.desktop.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,6 +12,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import io.github.iaguito22.oto.playback.Source
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -189,7 +194,8 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     djActive:Boolean=false, djMode:DjMode=DjMode.Club, djTanda:String?=null,
     djFullOnce:Boolean=false, mixing:Boolean=false, preparingMix:Boolean=false, mix:MixMark?=null,
     nextMix:io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix?=null,
-    onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null) {
+    onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null,
+    coverMenu:()->List<ContextMenuItem> = { emptyList() }) {
     val mixUiState = remember(nextMix, mixing, preparingMix) {
         if (nextMix != null) MixPrepStateMachine.resolve(nextMix, mixing = mixing)
         else when {
@@ -212,13 +218,14 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
         PlayerForm.Vertical -> 13.dp
         PlayerForm.Full -> 20.dp
     })
-    @Composable fun Cover(modifier:Modifier) {
+    // Clic derecho en la carátula: opciones de lo que suena. En el reproductor horizontal o vertical sale en ventana propia.
+    @Composable fun Cover(modifier:Modifier) = SongContextMenu(coverMenu, modifier, floating = form != PlayerForm.Full) {
         AnimatedContent(artwork, transitionSpec={
             val d=direction
             (slideInHorizontally(Motion.slide()) { d*it } + fadeIn(tween(160))) togetherWith
                 (slideOutHorizontally(tween(320,easing=Motion.Standard)) { -d*it } +
                     scaleOut(tween(320,easing=Motion.Standard),targetScale=.9f) + fadeOut(tween(280)))
-        },label="artwork",modifier=modifier.clipToBounds()) { image ->
+        },label="artwork",modifier=Modifier.fillMaxSize().clipToBounds()) { image ->
             Box(Modifier.fillMaxSize(), contentAlignment=Alignment.Center) {
             Box(Modifier.fillMaxSize(.975f).graphicsLayer { val s=1f+.022f*pulse.value;scaleX=s;scaleY=s }.clip(coverShape).background(Color.White.copy(.045f)).border(1.dp, Color.White.copy(.095f), coverShape).combinedClickable(onDoubleClick=onLike,onClick=onPlay),contentAlignment=Alignment.Center) {
                 if(image!=null)Image(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Text("音",style=OtoType.display,color=Color.White.copy(alpha=.2f))
@@ -287,7 +294,9 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val verticalArtLimit=(maxHeight-150.dp).coerceAtLeast(0.dp)
+    val hasArtists = np.id != null &&
+        (np.artist.isNotBlank() || np.artists.any { it.first.isNotBlank() })
+    val verticalArtLimit = (maxHeight - if (hasArtists) 184.dp else 150.dp).coerceAtLeast(0.dp)
     val coverSize = minOf(maxWidth-40.dp, (maxHeight-310.dp).coerceAtLeast(0.dp))
     AnimatedContent(form, transitionSpec={ (fadeIn(tween(220))+scaleIn(tween(220),initialScale=.98f)) togetherWith fadeOut(tween(100)) },label="playerForm") { view ->
     when(view) {
@@ -321,19 +330,16 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 },label="songInfo") { song ->
                     val d=remember { direction }
                     Column {Text(song.title.ifBlank{"Elige tu música"},style=OtoType.title,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        // El artista llega un instante después que el título, con el mismo sentido.
-                        // Sin id también se puede clicar: se busca por nombre (onArtist con id vacío).
-                        Text(buildAnnotatedString {
-                            val shown = song.artists.ifEmpty { if(song.artist.isBlank() || song.id == null) emptyList() else listOf(song.artist to null) }
-                            if(shown.isEmpty()) append(song.artist) else shown.forEachIndexed { i,(name,id) ->
-                                if(i>0) append(", ")
-                                val link = name.isNotBlank() && song.id != null
-                                if(link) pushLink(LinkAnnotation.Clickable(id ?: "name:$name") { onArtist(id.orEmpty(),name) })
-                                append(name); if(link) pop()
-                            }
-                        },Modifier.animateEnterExit(
-                            enter=slideInHorizontally(tween(420,delayMillis=70,easing=Motion.EmphasizedDecelerate)){d*it/5}+fadeIn(tween(260,delayMillis=90)),
-                            exit=ExitTransition.None),style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1)}
+                        TrackArtists(
+                            song, Color.White.copy(alpha = .5f),
+                            { name, id -> onArtist(id.orEmpty(), name) },
+                            Modifier.animateEnterExit(
+                                enter = slideInHorizontally(tween(420, delayMillis = 70, easing = Motion.EmphasizedDecelerate)) { d * it / 5 } +
+                                    fadeIn(tween(260, delayMillis = 90)),
+                                exit = ExitTransition.None,
+                            ),
+                        )
+                    }
                 }
                 Saved()
             }
@@ -370,10 +376,8 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 Cover(Modifier.size(if (narrow) 54.dp else 60.dp))
                 Column(Modifier.weight(1f)) {
                     Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Box(Modifier.height(30.dp)) {
-                        Text(np.artist,Modifier.graphicsLayer { alpha = 1f - controls.value },style=OtoType.rowSub,color=Color.White.copy(alpha=.66f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Modules()
-                    }
+                    TrackArtists(np, Color.White.copy(alpha = .66f), { name, id -> onArtist(id.orEmpty(), name) })
+                    Modules()
                 }
                 Transport(reveal=true, compact=narrow)
             }
@@ -388,6 +392,9 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 is MixPrepUiState.Mixing -> Text("Mezclando",style=OtoType.rowTitle.copy(fontSize=13.sp),color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
                 else -> Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
+            if (hasArtists && mixUiState is MixPrepUiState.Idle) {
+                TrackArtists(np, Color.White.copy(alpha = .66f), { name, id -> onArtist(id.orEmpty(), name) }, maxLines = 2)
+            }
             Transport(reveal=true,compact=true)
             VerticalModules()
             Spacer(Modifier.weight(1f))
@@ -396,6 +403,33 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     }
     if(form==PlayerForm.Vertical && verticalPin!=null) Box(Modifier.align(Alignment.BottomStart).padding(start=3.dp,bottom=3.dp).graphicsLayer { alpha=controls.value }) { verticalPin() }
     }
+}
+
+@Composable
+internal fun TrackArtists(
+    now: NowPlaying,
+    color: Color,
+    onArtist: (String, String?) -> Unit,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+) {
+    if (now.id == null) return
+    val artists = now.artists.ifEmpty { listOf(now.artist to null) }.filter { it.first.isNotBlank() }
+    if (artists.isEmpty()) return
+    val currentOpen by rememberUpdatedState(onArtist)
+    val links = remember(artists) {
+        buildAnnotatedString {
+            artists.forEachIndexed { index, (name, id) ->
+                if (index > 0) append(", ")
+                withLink(LinkAnnotation.Clickable(
+                    tag = id ?: "artist:$name",
+                    styles = TextLinkStyles(hoveredStyle = SpanStyle(color = Color.White, textDecoration = TextDecoration.Underline)),
+                    linkInteractionListener = { currentOpen(name, id) },
+                )) { append(name) }
+            }
+        }
+    }
+    Text(links, modifier = modifier, style = OtoType.rowSub, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 /** Solo el progreso observa el reloj de audio; portada y controles conservan su composición. */
