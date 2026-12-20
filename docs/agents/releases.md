@@ -1,5 +1,10 @@
 # Releases e instalaciones
 
+- Linux, stems (20/12). El DEB (`postrm`) y el paquete de Arch (`.INSTALL`, `post_remove`) borran al desinstalar el modelo, el parcial y la caché de stems de cada usuario con `desktopApp/packaging/linux/remove-ai.sh`, ejecutado como ese usuario; al actualizar no tocan nada. Solo rutas por defecto (`~/.local/share/oto/stems`, `~/.cache/oto/stems-cache`). Lo comprueba el workflow «Comprobar paquetes Linux».
+- Windows, misma versión (18/12): jpackage no trata una 2.3.1 nueva como actualización de otra 2.3.1 y deja dos entradas. Para reinstalar con la misma versión, copiar antes `%APPDATA%\oto\stems` y `%LOCALAPPDATA%\Oto\Cache\stems-cache` (desinstalar los borra), desinstalar las dos, instalar y devolverlos. `package-windows.ps1` necesita `WIX_TOOLSET_DIR`: vale el `build/wix311` que baja Gradle.
+- Windows, stems (17/12). Usar el MSI de `desktopApp/package-windows.ps1` con `packaging/windows/main.wxs`. La desinstalación completa del usuario elimina el modelo MDX-Net, el parcial y las entradas de stems de su caché. Las actualizaciones conservan esos archivos mediante `NOT UPGRADINGPRODUCTCODE`. El MSI genérico de Compose no incluye estas reglas. Android guarda el modelo en filesDir y las entradas en cacheDir, privados de la app.
+
+
 Índice en `AGENTS.md`. Estados de 03–05/11/2026; contrastar con `git log` y GitHub.
 
 ## Release 2.3.1 — 28/11/2026

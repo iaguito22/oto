@@ -1,6 +1,6 @@
 # Oto
 
-Reproductor de música (YouTube Music) para Android, Windows y Linux. Un solo repositorio y una sola rama canónica: `main`. No mantener versiones distintas por sistema operativo. Única excepción: la variante Android 12 (rama local `android12`, worktree `../oto-android12`), un commit encima de `main` que se rebasa en cada release.
+Reproductor de música (YouTube Music) para Android, Windows y Linux. Un solo repositorio y una sola rama canónica: `main`. No mantener versiones distintas por sistema operativo. La variante Android 12 (rama local `android12`, worktree `../oto-android12`) se quedó en la 2.3.1 y ya no se actualiza (Iago, 20/12/2026).
 
 - `:core` (JVM puro): preferencias, cuenta, listas, letras, DJ y enlace entre dispositivos. **Cambiarlo afecta a Android y al escritorio.**
 - `:desktopApp`: Compose Desktop y motor de audio (FFmpeg → PCM).

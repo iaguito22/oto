@@ -18,7 +18,7 @@ Solo con petición explícita de Iago. Una autorización anterior no vale para e
 - Windows: `desktopApp/package-windows.ps1` → `Oto-<v>-Setup.exe` y MSI en `desktopApp/build/dist`. `--no-configuration-cache`.
 - Linux: `desktopApp/package-linux.sh` o `tools/package-linux-portable.py` → `.deb` y `.pkg.tar.zst` (verificar el hash del JRE).
 - Android pública: `:app:assembleRelease` → `io.github.iaguito22.oto`, firma 4043c8… (clave en `local.properties`). **No** subir la APK `phone` salvo petición.
-- Android 12: en `../oto-android12`, `git rebase main` y `:app:assembleRelease` → `io.github.iaguito22.oto.android12`, misma firma pública. Rama local, sin subir.
+- Android 12: ya no se publica (se quedó en la 2.3.1; Iago, 20/12/2026). No rebasar `android12`.
 - El empaquetado de Windows entrena CDS abriendo Oto en un perfil temporal (`packaging/windows/prepare-cds.ps1`): si cambia el título de la ventana principal, actualizar ese script.
 - `SHA256SUMS.txt` de todo lo adjunto.
 - **Comprobar la versión en Ajustes** del paquete generado (no desde `gradlew run`, que muestra solo «Oto»): el instalado de Windows o Linux y la APK deben decir la versión nueva. Si no, falta subir uno de los números del paso 2.
