@@ -26,11 +26,17 @@ private const val BACKDROP_DIM = 120
 // Misma suavidad visual que 3 pasadas de box blur (r=9,9,10) sobre 240x240 (sigma ~9.8px -> 4.9px en 120x120),
 // ejecutado en Skia C++ SIMD sin copias AWT BufferedImage.
 private const val BACKDROP_SIGMA = 5.0f
-private val BACKDROP_SATURATION = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.4f) })
 private val BACKDROP_VEIL = Brush.verticalGradient(0f to Color(0x8C080808), .55f to Color(0x6B080808), 1f to Color(0xCC080808))
 
-/** Mismo desenfoque y velo que el fondo de la pantalla del móvil, acelerado con Skia nativo. */
-internal suspend fun blurredBackdrop(image: ImageBitmap): ImageBitmap = withContext(Dispatchers.Default) {
+/**
+ * Mismo desenfoque y ajuste de color que el fondo del móvil, horneados una sola vez en Skia nativo (120×120)
+ * para evitar aplicar un shader `ColorMatrix` a pantalla completa en cada fotograma.
+ */
+internal suspend fun blurredBackdrop(
+    image: ImageBitmap,
+    saturation: Float = 1.4f,
+    brightness: Float = 1f,
+): ImageBitmap = withContext(Dispatchers.Default) {
     val srcSkia = SkiaImage.makeFromBitmap(image.asSkiaBitmap())
     try {
         Surface.makeRasterN32Premul(BACKDROP_DIM, BACKDROP_DIM).use { surface ->
@@ -39,7 +45,26 @@ internal suspend fun blurredBackdrop(image: ImageBitmap): ImageBitmap = withCont
             SkiaPaint().use { paint ->
                 ImageFilter.makeBlur(BACKDROP_SIGMA, BACKDROP_SIGMA, FilterTileMode.CLAMP).use { blur ->
                     paint.imageFilter = blur
-                    surface.canvas.drawImageRect(srcSkia, src, dst, SamplingMode.LINEAR, paint, true)
+                    val cf = if (saturation != 1f || brightness != 1f) {
+                        val cm = ColorMatrix().apply {
+                            setToSaturation(saturation)
+                            if (brightness != 1f) {
+                                timesAssign(ColorMatrix(floatArrayOf(
+                                    brightness, 0f, 0f, 0f, 0f,
+                                    0f, brightness, 0f, 0f, 0f,
+                                    0f, 0f, brightness, 0f, 0f,
+                                    0f, 0f, 0f, 1f, 0f,
+                                )))
+                            }
+                        }
+                        org.jetbrains.skia.ColorFilter.makeMatrix(org.jetbrains.skia.ColorMatrix(*cm.values))
+                    } else null
+                    try {
+                        if (cf != null) paint.colorFilter = cf
+                        surface.canvas.drawImageRect(srcSkia, src, dst, SamplingMode.LINEAR, paint, true)
+                    } finally {
+                        cf?.close()
+                    }
                 }
             }
             surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
@@ -60,13 +85,13 @@ internal fun PlayerBackdrop(image: ImageBitmap, opacity: Float = 1f, extended: B
                         bmp, null,
                         Modifier.offset(x = maxHeight * index).size(maxHeight)
                             .graphicsLayer { scaleX = if (abs(index) % 2 == 1) -1f else 1f },
-                        contentScale = ContentScale.FillBounds, colorFilter = BACKDROP_SATURATION,
+                        contentScale = ContentScale.FillBounds,
                     )
                 }
             } else Image(
                 bmp, null,
                 Modifier.fillMaxSize().graphicsLayer { scaleX = 1.35f; scaleY = 1.35f },
-                contentScale = ContentScale.Crop, colorFilter = BACKDROP_SATURATION,
+                contentScale = ContentScale.Crop,
             )
         }
         Box(Modifier.fillMaxSize().background(BACKDROP_VEIL))

@@ -151,23 +151,26 @@ internal fun rememberCoverPulse(playing: Boolean, enabled: Boolean, beat: () -> 
     val pulse = remember { mutableFloatStateOf(0f) }
     val currentBeat by rememberUpdatedState(beat)
     LaunchedEffect(playing, enabled) {
-        var last = 0L
+        var last = System.nanoTime()
         while (playing && enabled || pulse.floatValue > .001f) {
-            var active = false
-            withFrameNanos { now ->
-                val dt = if (last == 0L) 1f / 30f else ((now - last) / 1e9f).coerceIn(0f, .1f)
-                last = now
-                val target = if (playing && enabled) currentBeat() else 0f
-                val current = pulse.floatValue
-                val next = if (target > current) current + (target - current) * min(1f, dt / .025f) else current * exp(-dt / .16f)
-                val snapped = if (target == 0f && next < .004f) 0f else next
-                active = target > 0f || snapped > 0f
-                if (kotlin.math.abs(snapped - current) >= .002f || (snapped == 0f && current != 0f)) {
-                    pulse.floatValue = snapped
-                }
+            val now = System.nanoTime()
+            val dt = ((now - last) / 1e9f).coerceIn(0f, .1f)
+            last = now
+            val target = if (playing && enabled) currentBeat() else 0f
+            val current = pulse.floatValue
+            if (target == 0f && current == 0f) {
+                // En silencio o sin golpes: dormir fuera del EDT (sin crear javax.swing.Timer ni despertar Skiko/D3D12).
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(160L) }
+                continue
             }
-            // Sin despertar Skiko a 120 Hz por un pulso suave: ~30 fps activos, ~15 fps en silencio.
-            delay(if (active) 28 else 64)
+            val next = if (target > current) current + (target - current) * min(1f, dt / .025f) else current * exp(-dt / .11f)
+            val snapped = if (target == 0f && next < .04f) 0f else next
+            if (kotlin.math.abs(snapped - current) >= .055f || (snapped == 0f && current != 0f)) {
+                pulse.floatValue = snapped
+            }
+            // Cadencia moderada (~16 Hz solo durante el golpe y asentamiento limpio a 0 entre bombos) fuera del EDT.
+            val waitMs = if (target > 0f || snapped > 0f) 60L else 140L
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(waitMs) }
         }
         if (!playing || !enabled) pulse.floatValue = 0f
     }
@@ -184,8 +187,17 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     shuffle:Boolean=false, loopMode:io.github.iaguito22.oto.LoopMode=io.github.iaguito22.oto.LoopMode.Off,
     onShuffle:(()->Unit)?=null, onLoop:(()->Unit)?=null,
     djActive:Boolean=false, djMode:DjMode=DjMode.Club, djTanda:String?=null,
-    djFullOnce:Boolean=false, mixing:Boolean=false, mix:MixMark?=null,
+    djFullOnce:Boolean=false, mixing:Boolean=false, preparingMix:Boolean=false, mix:MixMark?=null,
+    nextMix:io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix?=null,
     onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null) {
+    val mixUiState = remember(nextMix, mixing, preparingMix) {
+        if (nextMix != null) MixPrepStateMachine.resolve(nextMix, mixing = mixing)
+        else when {
+            mixing -> MixPrepUiState.Mixing(null)
+            preparingMix -> MixPrepUiState.Preparing("", null, null, null, null, null)
+            else -> MixPrepUiState.Idle
+        }
+    }
     val pulse = rememberCoverPulse(np.playing,beatEnabled,beat)
     val controls = animateFloatAsState(if(chrome)1f else 0f,tween(180),label="playerChrome")
     // Sentido del último salto: «Anterior» desliza hacia la derecha; el resto, hacia la izquierda.
@@ -332,12 +344,12 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             val notice=if(np.error != null) "No se pudo reproducir · reintentar" else if(slowBuffering) "Preparando canción…" else null
             Box {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible=mixing && notice==null,
+                    visible=(mixUiState is MixPrepUiState.Mixing || mixUiState is MixPrepUiState.Preparing) && notice==null,
                     modifier=Modifier.align(Alignment.TopCenter).offset(y=(-6).dp),
                     enter=fadeIn(tween(200)),
                     exit=fadeOut(tween(180)),
                 ) {
-                    Text("Mezclando",style=OtoType.rowSub.copy(fontSize=11.sp),color=MaterialTheme.colorScheme.primary.copy(alpha=.92f),maxLines=1)
+                    MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary, compact = true)
                 }
                 PlayerProgress(np.id,position,np.durationMs,showRemaining,onSeek,mix=mix)
                 androidx.compose.animation.AnimatedVisibility(notice!=null,Modifier.align(Alignment.BottomCenter),enter=fadeIn(tween(200)),exit=fadeOut(tween(160))) {
@@ -365,13 +377,17 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 }
                 Transport(reveal=true, compact=narrow)
             }
-            PlayerProgress(np.id,position,np.durationMs,showRemaining,onSeek,Modifier.align(Alignment.BottomCenter),compact=true,mixing=mixing,mix=mix)
+            PlayerProgress(np.id,position,np.durationMs,showRemaining,onSeek,Modifier.align(Alignment.BottomCenter),compact=true,mixing=mixing,preparingMix=preparingMix,mix=mix,mixUiState=mixUiState)
         }
         PlayerForm.Vertical -> Column(Modifier.fillMaxSize().padding(start=8.dp,end=8.dp,top=34.dp,bottom=8.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
                 Cover(Modifier.sizeIn(maxWidth=verticalArtLimit,maxHeight=verticalArtLimit).fillMaxWidth().aspectRatio(1f))
             }
-            Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            when (mixUiState) {
+                is MixPrepUiState.Preparing -> MixPrepVerticalStatus(mixUiState, MaterialTheme.colorScheme.primary)
+                is MixPrepUiState.Mixing -> Text("Mezclando",style=OtoType.rowTitle.copy(fontSize=13.sp),color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
+                else -> Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
             Transport(reveal=true,compact=true)
             VerticalModules()
             Spacer(Modifier.weight(1f))
@@ -386,7 +402,12 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun PlayerProgress(id:String?,position:StateFlow<Long>,duration:Long,showRemaining:Boolean,onSeek:(Long)->Unit,
-    modifier:Modifier=Modifier,compact:Boolean=false,mixing:Boolean=false,mix:MixMark?=null) {
+    modifier:Modifier=Modifier,compact:Boolean=false,mixing:Boolean=false, preparingMix:Boolean=false,mix:MixMark?=null,
+    mixUiState:MixPrepUiState = when {
+        mixing -> MixPrepUiState.Mixing(null)
+        preparingMix -> MixPrepUiState.Preparing("", null, null, null, null, null)
+        else -> MixPrepUiState.Idle
+    }) {
     val elapsed by position.collectAsState()
     var seek by remember(id) { mutableStateOf<Float?>(null) }
     val fraction=seek ?: (elapsed.toFloat()/duration.coerceAtLeast(1)).coerceIn(0f,1f)
@@ -397,12 +418,12 @@ private fun PlayerProgress(id:String?,position:StateFlow<Long>,duration:Long,sho
         Box(modifier.fillMaxWidth().height(30.dp).onPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Enter) { hovered=true }
             .onPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Exit) { hovered=false }) {
             androidx.compose.animation.AnimatedVisibility(
-                visible=mixing && !hovered && seek==null,
+                visible=(mixUiState is MixPrepUiState.Mixing || mixUiState is MixPrepUiState.Preparing) && !hovered && seek==null,
                 modifier=Modifier.align(Alignment.TopCenter),
                 enter=fadeIn(tween(200)),
                 exit=fadeOut(tween(160)),
             ) {
-                Text("Mezclando",style=OtoType.rowSub.copy(fontSize=11.sp),color=MaterialTheme.colorScheme.primary.copy(alpha=.92f),maxLines=1)
+                MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary, compact = true)
             }
             ProgressTimes((if(seek!=null) (fraction*duration).toLong() else elapsed)/1000*1000,duration,false,
                 Modifier.align(Alignment.TopCenter).graphicsLayer { this.alpha=alpha },.75f)

@@ -78,7 +78,7 @@ data class ArtworkPalette(
  * y el acento dinámico (sin depender de `androidx.palette` de Android).
  */
 object ArtworkLoader {
-    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(24L shl 20, 64) {
+    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(12L shl 20, 48) {
         it.first.width.toLong()*it.first.height*4L
     }
     // Single-flight por clave exacta: las portadas distintas descargan en paralelo sin bloquearse entre sí,
@@ -94,7 +94,7 @@ object ArtworkLoader {
             .build()
     }
     fun setRamSaver(enabled: Boolean) {
-        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(24L shl 20, 64)
+        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(12L shl 20, 48)
     }
 
     /** Suelta todas las carátulas guardadas; las vistas abiertas conservan sus propias referencias. */

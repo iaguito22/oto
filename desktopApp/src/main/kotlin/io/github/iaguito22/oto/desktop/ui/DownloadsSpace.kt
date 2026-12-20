@@ -8,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -59,45 +58,31 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingDockInset.current),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item(key = "head") {
-                val shape = RoundedCornerShape(22.dp)
-                Column(Modifier.fillMaxWidth().clip(shape)
-                    .background(Brush.linearGradient(listOf(accent.copy(alpha = .115f), colors.bgCard)))
-                    .border(1.dp, colors.border, shape)) {
-                    if (lists.isNotEmpty() || songs.isNotEmpty()) {
-                        BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
-                            val summary: @Composable () -> Unit = {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("${songCount(all.size)} sin conexión", style = OtoType.section)
-                                    val info = buildList {
-                                        if (totalBytes > 0) add(formatBytes(totalBytes))
-                                        if (pending > 0) add("$pending en curso")
-                                        if (failed > 0) add(if (failed == 1) "1 error" else "$failed errores")
-                                    }
-                                    if (info.isNotEmpty()) Text(info.joinToString("  ·  "), style = OtoType.rowSub, color = colors.textMuted)
-                                }
-                            }
-                            val actions: @Composable () -> Unit = {
-                                if (all.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Button(onClick = { player.playLocal(LocalPlaylist(DOWNLOADS_ID, "Tus descargas", all), null, false) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = colors.onAccent),
-                                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 9.dp)) {
-                                        Icon(MobileIcons.play, null, Modifier.size(19.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Reproducir todo", style = OtoType.rowTitle)
-                                    }
-                                    HoverAction(MobileIcons.shuffle, if (shuffle) "Desactivar aleatorio" else "Activar aleatorio",
-                                        onClick = { player.setShuffle(!shuffle, DOWNLOADS_ID) }, tint = if (shuffle) accent else colors.textMuted)
-                                }
-                            }
-                            if (maxWidth >= 440.dp) Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.weight(1f)) { summary() }
-                                actions()
-                            } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { summary(); actions() }
-                        }
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.border)
+                if (lists.isNotEmpty() || songs.isNotEmpty()) {
+                    val info = buildList {
+                        add(songCount(all.size))
+                        if (totalBytes > 0) add(formatBytes(totalBytes))
+                        if (pending > 0) add("$pending en curso")
+                        if (failed > 0) add(if (failed == 1) "1 error" else "$failed errores")
+                        if (pending == 0 && failed == 0) add("Disponible sin conexión")
                     }
-                    Mp3ExportControls(downloads)
-                }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(info.joinToString(" · "), style = OtoType.body, color = colors.textMuted)
+                        Mp3ExportControls(downloads) {
+                            if (all.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(onClick = { player.playLocal(LocalPlaylist(DOWNLOADS_ID, "Tus descargas", all), null, false) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = colors.onAccent),
+                                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 9.dp)) {
+                                    Icon(MobileIcons.play, null, Modifier.size(19.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reproducir todo", style = OtoType.rowTitle)
+                                }
+                                HoverAction(MobileIcons.shuffle, if (shuffle) "Desactivar aleatorio" else "Activar aleatorio",
+                                    onClick = { player.setShuffle(!shuffle, DOWNLOADS_ID) }, tint = if (shuffle) accent else colors.textMuted)
+                            }
+                        }
+                    }
+                } else Mp3ExportControls(downloads)
             }
             if (lists.isEmpty() && songs.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 42.dp, horizontal = 16.dp),
@@ -132,7 +117,7 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
                     HoverAction(MobileIcons.close, "Quitar descarga de ${list.name}", onClick = { removeList(list) }, tint = colors.textMuted)
                 }
             }
-            if (songs.isNotEmpty()) item(key = "songsTitle") { DownloadHeading("Canciones", songs.size) }
+            if (lists.isNotEmpty() && songs.isNotEmpty()) item(key = "songsTitle") { DownloadHeading("Canciones", songs.size) }
             items(songs, key = { "s:${it.id}" }) { song ->
                 val entry = entries[song.id]
                 PlaylistContextMenu(songActions(song, null)) {

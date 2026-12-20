@@ -158,7 +158,10 @@ import io.github.iaguito22.oto.desktop.playback.DesktopDownloads
 import io.github.iaguito22.oto.account.Cloud
 import io.github.iaguito22.oto.account.CloudState
 import io.github.iaguito22.oto.account.Session
+import androidx.compose.runtime.produceState
+import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.importer.ImportState
+import io.github.iaguito22.oto.importer.Matcher
 import io.github.iaguito22.oto.importer.Spotify
 import io.github.iaguito22.oto.importer.YouTubeImport
 import io.github.iaguito22.oto.importer.Importer
@@ -1233,34 +1236,20 @@ private fun MenuSearchBar(
 
 @Composable
 private fun MiniEqualizerBars(accent: Color) {
-    val transition = rememberInfiniteTransition(label = "miniEq")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 1.00f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eqBar1",
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eqBar2",
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 510, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eqBar3",
-    )
+    val active = LocalWindowDrawing.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        val t0 = System.nanoTime()
+        while (true) {
+            phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
+            delay(50L)
+        }
+    }
+    val t = phase.floatValue
+    val bar1 = if (active) 0.30f + 0.70f * (0.5f - 0.5f * kotlin.math.cos(t * (2f * kotlin.math.PI.toFloat() / 0.84f))) else 0.55f
+    val bar2 = if (active) 0.25f + 0.70f * (0.5f + 0.5f * kotlin.math.cos(t * (2f * kotlin.math.PI.toFloat() / 0.68f))) else 0.82f
+    val bar3 = if (active) 0.45f + 0.47f * (0.5f - 0.5f * kotlin.math.cos(t * (2f * kotlin.math.PI.toFloat() / 1.02f))) else 0.65f
 
     Row(
         modifier = Modifier.height(12.dp),
@@ -4475,7 +4464,7 @@ internal fun QueuePane(
                             onClick = { onSkipTo(origIdx) },
                             onRemove = { onRemove(origIdx) },
                         )
-                        if (nextMix != null && curIdx != null && origIdx == curIdx + 1 && nextMix.nextId == entry.id) {
+                        if (nextMix != null && nextMix.ready && curIdx != null && origIdx == curIdx + 1 && nextMix.nextId == entry.id) {
                             MixBadgeDesktop(nextMix, palette.primary, Modifier.padding(start = 52.dp, top = 2.dp, bottom = 4.dp))
                         }
                     }
@@ -4525,7 +4514,7 @@ internal fun QueuePane(
                         val skipIdx = queue.withIndex().firstOrNull { (qIdx, e) ->
                             qIdx > (curIdx ?: -1) && e.id == info.track.id
                         }?.index
-                        val mix = nextMix?.takeIf { i == 0 && it.nextId == info.track.id }
+                        val mix = nextMix?.takeIf { i == 0 && it.ready && it.nextId == info.track.id }
                         Box(rowPadding.animateItem()) {
                             DjSlotRowDesktop(
                                 position = i,
@@ -4547,8 +4536,8 @@ internal fun QueuePane(
 }
 
 /**
- * Cómo entra la siguiente: mientras se prepara (bajarla y analizarla), «Preparando la mezcla» con un punto que late;
- * lista, su estilo y «lista».
+ * Cómo entra la siguiente: mientras se prepara muestra estado «pensando» con frase viva, porcentaje y barra
+ * suave (coste cero cuando la ventana está oculta o lista); lista, su estilo y «lista».
  */
 @Composable
 private fun MixBadgeDesktop(
@@ -4556,37 +4545,7 @@ private fun MixBadgeDesktop(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    val label = if (mix.ready) "${mix.style ?: "Mezcla"} · lista" else "Preparando la mezcla"
-    val fg by animateColorAsState(if (mix.ready) accent else Color.White.copy(alpha = 0.62f), tween(220), label = "mixBadgeFg")
-    val bg by animateColorAsState(if (mix.ready) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f), tween(220), label = "mixBadgeBg")
-    Row(
-        modifier
-            .clip(CircleShape)
-            .background(bg)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-            .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 500f)),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        if (!mix.ready) {
-            val active = LocalWindowDrawing.current
-            // Pulso suave a ~20 Hz (en vez de rememberInfiniteTransition a 120 Hz para un punto de 6 dp).
-            val dotAlpha = remember { androidx.compose.runtime.mutableFloatStateOf(0.65f) }
-            LaunchedEffect(active) {
-                if (!active) { dotAlpha.floatValue = 0.65f; return@LaunchedEffect }
-                val t0 = System.nanoTime()
-                while (true) {
-                    val t = (System.nanoTime() - t0) / 1_000_000_000.0
-                    dotAlpha.floatValue = (0.625 - 0.375 * kotlin.math.cos(t * kotlin.math.PI / 0.7)).toFloat()
-                    kotlinx.coroutines.delay(50L)
-                }
-            }
-            Box(Modifier.size(6.dp).graphicsLayer { alpha = dotAlpha.floatValue }.clip(CircleShape).background(accent))
-        } else {
-            Icon(MobileIcons.graphicEq, null, tint = fg, modifier = Modifier.size(11.dp))
-        }
-        Text(label, style = OtoType.label.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
-    }
+    MixPrepQueueBadge(mix = mix, accent = accent, modifier = modifier)
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -5147,8 +5106,8 @@ internal fun SettingsAndAccountPane(
                     MenuTabPill("Limpiar caché", false, palette.secondary) {
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                             runCatching {
-                                OtoDirs.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                                cacheSizeBytes = 0L
+                                io.github.iaguito22.oto.desktop.DesktopCache.clearUserCache()
+                                cacheSizeBytes = io.github.iaguito22.oto.desktop.DesktopCache.clearableBytes()
                             }
                         }
                     }
@@ -5298,7 +5257,7 @@ private fun humanBytes(n: Long): String =
 private fun importSummary(s: ImportState): String = when (s) {
     ImportState.Idle -> "Trae tus listas públicas, privadas y «Canciones que te gustan» desde Spotify."
     is ImportState.Running -> "Importando: ${if (s.total > 0) (s.done * 100 / s.total) else 0}% · lista ${s.index + 1} de ${s.lists} (${s.list})"
-    is ImportState.Done -> if (s.stopped) "Parado a medias: ${s.songs} canciones guardadas" else "Hecho: ${s.lists} listas y ${s.songs} canciones importadas"
+    is ImportState.Done -> if (s.stopped) "Parado a medias: ${s.songs} canciones guardadas" else if (s.failed.isNotEmpty()) "Sin importar: ${s.failed.size} listas" else "Hecho: ${s.lists} listas y ${s.songs} canciones importadas"
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -5322,6 +5281,34 @@ internal fun ImportPane(
     var error by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf(false) }
     var linkText by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<List<SourceList>?>(null) }
+    fun begin(selection: List<SourceList>, merge: Boolean) {
+        pending = null
+        importer.start(selection, merge = merge)
+        loaded = null
+    }
+    fun requestImport(selection: List<SourceList>) {
+        if (selection.any { !it.liked && it.id in importedFromIds }) pending = selection
+        else begin(selection, merge = true)
+    }
+    pending?.let { selection ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("¿Cómo quieres actualizar tus listas?") },
+            text = {
+                Text("Combinar conserva tus cambios y añade las canciones nuevas sin repetirlas. " +
+                    "Reemplazar sustituye el nombre y las canciones de las listas que ya tenías. Se perderán tus cambios locales.")
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { begin(selection, merge = true) }) { Text("Combinar") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pending = null }) { Text("Cancelar") }
+                androidx.compose.material3.TextButton(onClick = { begin(selection, merge = false) }) { Text("Reemplazar") }
+            },
+        )
+    }
+
     val readLink: suspend (String) -> Result<SourceList> =
         if (youtube) { link -> YouTubeImport.fromLink(link) } else { link -> Spotify.fromLink(link) }
 
@@ -5358,7 +5345,8 @@ internal fun ImportPane(
                                     reading = true
                                     error = null
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        YouTubeImport.account()
+                                        val ownCloud = YouTubeImport.knownCloudIds(prefs.cloud())
+                                        YouTubeImport.account(excludeIds = ownCloud)
                                             .onSuccess { lists ->
                                                 if (lists.isEmpty()) error = "No hay listas en tu cuenta de YouTube Music"
                                                 else {
@@ -5498,18 +5486,36 @@ internal fun ImportPane(
             1 -> {
                 // PASO 1: ELEGIR QUÉ LISTAS TRAER (PICK)
                 val lists = loaded.orEmpty()
-                val chosen = lists.filter { it.id in picked }
-                val uniqueCount = remember(lists, picked) {
-                    picked.flatMap { id ->
-                        lists.firstOrNull { it.id == id }?.tracks?.map { "${it.title}|${it.artists.firstOrNull()}" } ?: emptyList()
-                    }.toSet().size
+                val chosen = remember(lists, picked) { lists.filter { it.id in picked } }
+                val allYouTube = remember(chosen) { chosen.isNotEmpty() && chosen.all { it.isYouTube } }
+                val keysByList by produceState<Map<String, Set<String>>?>(null, lists) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        lists.associate { l ->
+                            l.id to l.tracks.mapTo(HashSet()) { Matcher.norm(it.title) + "|" + Matcher.norm(it.artists.firstOrNull().orEmpty()) }
+                        }
+                    }
                 }
-                // Lo de YouTube Music ya trae sus canciones: no hay nada que buscar.
-                val instant = remember(chosen) { chosen.all { l -> l.tracks.all { it.song != null } } }
-                val estMinutes = remember(uniqueCount, instant) {
-                    if (instant) return@remember "al momento"
-                    val m = (uniqueCount / 9 / 60) + 1
-                    if (m <= 1) "menos de 1 min" else "unos $m min"
+                val uniqueCount by produceState<Int?>(null, keysByList, picked, allYouTube) {
+                    if (allYouTube) {
+                        value = chosen.sumOf { it.displayCount }
+                        return@produceState
+                    }
+                    val k = keysByList ?: return@produceState
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        picked.flatMapTo(HashSet()) { k[it].orEmpty() }.size
+                    }
+                }
+                val estMinutes = remember(uniqueCount, chosen, allYouTube) {
+                    if (allYouTube) {
+                        return@remember if (chosen.any { it.pendingYouTubeId != null }) "en segundos" else "al momento"
+                    }
+                    val n = uniqueCount ?: return@remember ""
+                    val secs = (n / 24.0).roundToInt()
+                    when {
+                        secs <= 15 -> "unos segundos"
+                        secs < 60 -> "menos de 1 min"
+                        else -> "unos ${(secs + 30) / 60} min"
+                    }
                 }
 
                 Column(Modifier.fillMaxSize()) {
@@ -5572,8 +5578,13 @@ internal fun ImportPane(
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color.White,
                                     )
+                                    val countLabel = when {
+                                        l.pendingYouTubeId != null && l.trackCount != null -> "~${l.trackCount} canciones"
+                                        l.pendingYouTubeId != null -> "En YouTube Music"
+                                        else -> "${l.tracks.size} canciones"
+                                    }
                                     val subParts = listOfNotNull(
-                                        "${l.tracks.size} canciones",
+                                        countLabel,
                                         "a Me gusta".takeIf { l.liked },
                                         "la sigues".takeIf { !l.own && !l.liked },
                                         "ya importada".takeIf { l.id in importedFromIds },
@@ -5594,8 +5605,18 @@ internal fun ImportPane(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("$uniqueCount canciones distintas", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text(estMinutes, fontSize = 12.sp, color = Color.White.copy(alpha = 0.62f))
+                            val pendingYt = allYouTube && chosen.any { it.pendingYouTubeId != null }
+                            val countText = when {
+                                chosen.isEmpty() -> "Marca alguna lista"
+                                allYouTube && (uniqueCount ?: 0) == 0 -> "${chosen.size} listas de YouTube Music"
+                                allYouTube -> "${if (pendingYt) "~" else ""}${uniqueCount ?: 0} canciones"
+                                uniqueCount != null -> "$uniqueCount canciones distintas"
+                                else -> "Contando…"
+                            }
+                            Text(countText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            if (estMinutes.isNotEmpty() && chosen.isNotEmpty()) {
+                                Text(estMinutes, fontSize = 12.sp, color = Color.White.copy(alpha = 0.62f))
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             MenuTabPill("Atrás", false, palette.secondary) {
@@ -5607,8 +5628,7 @@ internal fun ImportPane(
                                 palette.primary,
                             ) {
                                 if (chosen.isNotEmpty()) {
-                                    importer.start(chosen)
-                                    loaded = null
+                                    requestImport(chosen)
                                 }
                             }
                         }
@@ -5620,14 +5640,42 @@ internal fun ImportPane(
                 // PASO 2: PROGRESO EN VIVO (RUNNING)
                 val s = importState as? ImportState.Running
                 if (s != null) {
-                    val progressFrac = if (s.total > 0) s.done.toFloat() / s.total.toFloat() else 0f
+                    val targetFrac = when {
+                        s.total > 0 -> (s.done.toFloat() / s.total.toFloat()).coerceIn(0f, 1f)
+                        s.lists > 0 -> ((s.index + 1).toFloat() / s.lists.toFloat()).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                    val progressFrac by animateFloatAsState(
+                        targetValue = targetFrac,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 120f),
+                        label = "desktopImportProgress",
+                    )
+                    val eta = run {
+                        if (s.startedAtMs <= 0L || s.done < 4 || s.total <= s.done) null
+                        else {
+                            val elapsedMs = System.currentTimeMillis() - s.startedAtMs
+                            if (elapsedMs < 600L) null
+                            else {
+                                val rate = s.done.toDouble() / (elapsedMs / 1000.0)
+                                if (rate <= 0.1) null
+                                else {
+                                    val rem = ((s.total - s.done) / rate).roundToInt()
+                                    when {
+                                        rem <= 3 -> "casi listo"
+                                        rem < 60 -> "~$rem s restantes"
+                                        else -> "~${(rem + 30) / 60} min restantes"
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            "Lista ${s.index + 1} de ${s.lists}",
+                            (if (s.source == ImportSource.YouTube) "Leyendo de YouTube Music · " else "") + "Lista ${s.index + 1} de ${s.lists}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.primary,
@@ -5646,7 +5694,7 @@ internal fun ImportPane(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
+                                .height(6.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.12f)),
                         ) {
@@ -5658,18 +5706,34 @@ internal fun ImportPane(
                                     .background(palette.primary),
                             )
                         }
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("${s.done} de ${s.total} canciones", fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f))
-                            Text("${(progressFrac * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.primary)
+                            val left = if (s.total > 0) "${s.done} de ${s.total} canciones" else "${s.done} canciones leídas"
+                            Text(left, fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f))
+                            val right = listOfNotNull(
+                                if (s.total > 0) "${(targetFrac * 100).roundToInt()}%" else null,
+                                eta,
+                            ).joinToString(" · ")
+                            Text(right, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.primary)
                         }
                         if (s.missing > 0) {
+                            Spacer(Modifier.height(4.dp))
                             Text("${s.missing} sin encontrar en YouTube Music", fontSize = 12.sp, color = palette.secondary)
                         }
-                        Spacer(Modifier.height(28.dp))
+                        if (s.savedLists > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "${s.savedLists} ${if (s.savedLists == 1) "lista ya guardada" else "listas ya guardadas"} en Tus listas — puedes empezar a escucharlas",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
                         Text(
                             "Cada lista se guarda en cuanto acaba. Puedes cerrar el Menú y seguir oyendo música mientras tanto.",
                             fontSize = 12.5.sp,
@@ -5677,8 +5741,13 @@ internal fun ImportPane(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(20.dp))
-                        MenuTabPill("Parar importación", false, palette.secondary) {
-                            importer.stop()
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (s.savedLists > 0) {
+                                MenuTabPill("Ver Tus listas", true, palette.primary) { onLists() }
+                            }
+                            MenuTabPill("Parar importación", false, palette.secondary) {
+                                importer.stop()
+                            }
                         }
                     }
                 }
@@ -5688,6 +5757,12 @@ internal fun ImportPane(
                 // PASO 3: RESUMEN FINAL (DONE)
                 val s = importState as? ImportState.Done
                 if (s != null) {
+                    val elapsed = when {
+                        s.elapsedMs <= 0L -> null
+                        s.elapsedMs < 1000L -> "al momento"
+                        s.elapsedMs < 60_000L -> "en ${(s.elapsedMs / 1000L).coerceAtLeast(1)} s"
+                        else -> "en ${s.elapsedMs / 60_000L} min ${(s.elapsedMs % 60_000L) / 1000L} s"
+                    }
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         item {
                             Column(
@@ -5700,18 +5775,22 @@ internal fun ImportPane(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    if (s.stopped) "Importación detenida" else "Todo listo",
+                                    if (s.stopped) "Importación detenida" else if (s.failed.isNotEmpty()) "Importación incompleta" else "Todo listo",
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                 )
                                 Text(
-                                    "${s.lists} listas y ${s.songs} canciones guardadas en Tus listas." +
-                                        if (s.missing.isEmpty()) " No faltó ninguna canción."
+                                    "${s.lists} listas y ${s.songs} canciones guardadas en Tus listas${elapsed?.let { " ($it)" }.orEmpty()}." +
+                                        if (s.failed.isNotEmpty() || s.stopped) "" else if (s.missing.isEmpty()) " No faltó ninguna canción."
                                         else " ${s.missing.size} canciones no se encontraron en YouTube Music.",
                                     fontSize = 13.sp,
                                     color = Color.White.copy(alpha = 0.62f),
                                 )
+                                if (s.failed.isNotEmpty()) {
+                                    Text("No se pudieron importar: " + s.failed.joinToString { it.name }, color = Color.White)
+                                    MenuTabPill("Reintentar las fallidas", true, palette.primary) { requestImport(s.retryLists()) }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     MenuTabPill("Ir a tu música", true, palette.primary) {
                                         importer.dismiss()

@@ -72,10 +72,27 @@
     <!-- Standard required root -->
     <Directory Id="TARGETDIR" Name="SourceDir"/>
 
+    <!-- El modelo es opcional y vive fuera de INSTALLDIR. Sin estas propiedades
+         RemoveFiles no tiene destino durante una actualización o reparación. -->
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="OtoStemCleanup" Guid="BD2E16CC-5D46-4829-A792-68B7B6DC909C">
+        <RegistryValue Root="HKCU" Key="Software\Oto" Name="StemCleanup" Type="integer" Value="1" KeyPath="yes"/>
+        <RemoveFile Id="OtoStemModel" Property="OtoModelDir" Name="UVR-MDX-NET-Inst_HQ_3.onnx" On="uninstall"/>
+        <RemoveFile Id="OtoStemPartial" Property="OtoModelDir" Name="UVR-MDX-NET-Inst_HQ_3.onnx.part" On="uninstall"/>
+        <RemoveFile Id="OtoStemSlices" Property="OtoStemsCache" Name="*.stem" On="uninstall"/>
+        <RemoveFile Id="OtoStemTemps" Property="OtoStemsCache" Name="*.tmp" On="uninstall"/>
+        <RemoveFolder Id="OtoStemFolder" Property="OtoModelDir" On="uninstall"/>
+        <RemoveFolder Id="OtoStemCacheFolder" Property="OtoStemsCache" On="uninstall"/>
+      </Component>
+    </DirectoryRef>
+    <CustomAction Id="SetOtoModelDir" Property="OtoModelDir" Value="[AppDataFolder]Oto\stems\"/>
+    <CustomAction Id="SetOtoStemsCache" Property="OtoStemsCache" Value="[LocalAppDataFolder]Oto\Cache\stems-cache\"/>
+
     <Feature Id="DefaultFeature" Title="!(loc.MainFeatureTitle)" Level="1">
       <ComponentGroupRef Id="Shortcuts"/>
       <ComponentGroupRef Id="Files"/>
       <ComponentGroupRef Id="FileAssociations"/>
+      <ComponentRef Id="OtoStemCleanup"/>
     </Feature>
 
     <CustomAction Id="JpSetARPINSTALLLOCATION" Property="ARPINSTALLLOCATION" Value="[INSTALLDIR]" />
@@ -106,6 +123,8 @@
     <UIRef Id="JpUI"/>
 
     <InstallExecuteSequence>
+      <Custom Action="SetOtoModelDir" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SetOtoStemsCache" Before="SetOtoModelDir">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="JpSetARPINSTALLLOCATION" After="CostFinalize">Not Installed</Custom>
       <Custom Action="JpSetARPCOMMENTS" After="CostFinalize">Not Installed</Custom>
       <Custom Action="JpSetARPCONTACT" After="CostFinalize">Not Installed</Custom>

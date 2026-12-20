@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.platform.Font
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -13,12 +14,15 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 /** Rubik variable, la misma del móvil y del shell de Caelestia. */
+private fun rubik(weight: FontWeight) = Font(
+    resource = "fonts/rubik.ttf",
+    weight = weight,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+)
+
 val OtoFontFamily = FontFamily(
-    Font(resource = "fonts/rubik.ttf", weight = FontWeight.Normal),
-    Font(resource = "fonts/rubik.ttf", weight = FontWeight.Medium),
-    Font(resource = "fonts/rubik.ttf", weight = FontWeight.SemiBold),
-    Font(resource = "fonts/rubik.ttf", weight = FontWeight.Bold),
-    Font(resource = "fonts/rubik.ttf", weight = FontWeight.ExtraBold),
+    rubik(FontWeight.Normal), rubik(FontWeight.Medium), rubik(FontWeight.SemiBold),
+    rubik(FontWeight.Bold), rubik(FontWeight.ExtraBold),
 )
 
 /** La escala exacta de `OtoType` del móvil (v1.2.2). */

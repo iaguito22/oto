@@ -56,20 +56,20 @@ internal fun CollectionPlayIcon(playing: Boolean, size: Dp, tint: Color = Color.
 private val barTimings = listOf(520, 680, 440, 600)
 
 @Composable
-private fun SoundBars(size: Dp, tint: Color) {
-    val active = LocalWindowDrawing.current
-    // Ticker ligero (~25 Hz) en lugar de rememberInfiniteTransition (120 Hz): 5× menos despertares de Skiko
-    // para 4 barritas de ~3 px, y 0 Hz cuando el panel está oculto (mini, tras letra o minimizado).
+internal fun SoundBars(size: Dp, tint: Color, decorative: Boolean = false) {
+    val active = LocalWindowDrawing.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    // Ticker ligero (~20 Hz) en lugar de rememberInfiniteTransition (120 Hz): 6× menos despertares de Skiko
+    // para 4 barritas de ~3 px, y 0 Hz cuando el panel está oculto o la ventana no tiene foco.
     val phase = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     androidx.compose.runtime.LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
         val t0 = System.nanoTime()
         while (true) {
             phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
-            kotlinx.coroutines.delay(40L)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(65L) }
         }
     }
-    Canvas(Modifier.size(size).semantics { contentDescription = "Sonando" }) {
+    Canvas(Modifier.size(size).semantics { if (!decorative) contentDescription = "Sonando" }) {
         val t = phase.floatValue
         val bar = this.size.width * .13f
         val gap = this.size.width * .08f

@@ -53,6 +53,7 @@ import io.github.iaguito22.oto.desktop.DesktopPreferences
 import io.github.iaguito22.oto.desktop.LocalDesktopShortcutCapture
 import io.github.iaguito22.oto.desktop.playback.VisualsBridge
 import io.github.iaguito22.oto.desktop.playback.VisualsOutput
+import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.importer.ImportState
 import io.github.iaguito22.oto.playback.Tier
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,7 @@ import java.io.File
 
 /** Ajustes con el aspecto y los textos del móvil; lo exclusivo del ordenador (atajo, fondo, RAM) en su sitio. */
 @Composable
-internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:ArtworkPalette,session:Session?,importState:ImportState,artworkBackground:Boolean,onArtworkBackground:(Boolean)->Unit,backdropOpacity:Float,onBackdropOpacity:(Float)->Unit,shortcut:String,shortcutIssue:String?,onShortcut:(String)->Unit,onAccount:()->Unit,onImport:()->Unit,onDevices:()->Unit,onQuit:(()->Unit)?=null,onImportYouTube:()->Unit={}) {
+internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:ArtworkPalette,session:Session?,importState:ImportState,artworkBackground:Boolean,onArtworkBackground:(Boolean)->Unit,backdropOpacity:Float,onBackdropOpacity:(Float)->Unit,shortcut:String,shortcutIssue:String?,onShortcut:(String)->Unit,onAccount:()->Unit,onImport:()->Unit,onQuit:(()->Unit)?=null,onImportYouTube:()->Unit={}) {
     val scope=rememberCoroutineScope()
     val accent=palette.primary
     val quality by prefs.quality.collectAsState(initial=QualityMode.Auto)
@@ -76,8 +77,6 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
     val beat by prefs.coverBeat.collectAsState(initial=true)
     val remaining by prefs.showRemaining.collectAsState(initial=false)
     val romanize by prefs.romanize.collectAsState(initial=true)
-    val crossfadeSupported = remember(player) { player.supportsCrossfade }
-    val mixMode by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
     val stemMixMode by player.stemMixMode.collectAsState()
     val stemState by player.stemModelState.collectAsState()
     val crossfade by prefs.crossfade.collectAsState(initial = DEFAULT_CROSSFADE)
@@ -89,15 +88,27 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
     // Las luces solo salen si este PC tiene el laboratorio, o si ya estaban encendidas (para poder apagarlas).
     val lights = remember { VisualsBridge.labDir() != null || VisualsBridge.enabled }
     if (extras) { ExtrasSpace(accent, onBack = { extras = false }) { if (lights) item { LightsExtrasSettings(accent) } }; return }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=32.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-        item { InterfaceSetting(accent, onQuit) }
-        item { SettingsHeading("Cuenta y conexión", accent) }
-        item {SettingsLink(MobileIcons.accountCircle,"Cuenta de YouTube Music",session?.let { listOfNotNull(it.name.ifEmpty { null },it.email?.ifEmpty { null }).joinToString(" · ").ifEmpty { "Has entrado" } } ?: "Sin cuenta: recomendaciones de visitante",accent,onAccount)}
-        item {SettingsLink(MobileIcons.playlistAdd,"Importar de Spotify",when(importState){is ImportState.Running->"Importando ${importState.done} de ${importState.total}";is ImportState.Done->"Importación terminada";else->"Tus listas y tus Me gusta"},accent,onImport)}
-        item {SettingsLink(MobileIcons.playlistAdd,"Importar de YouTube Music","Tus listas, tus Me gusta o una lista por su enlace",accent,onImportYouTube)}
-        item {SettingsLink(Icons.Rounded.Devices,"Dispositivos","Conectar con Oto móvil en la red local",accent,onDevices)}
-        item { SettingsHeading("Audio", accent) }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=32.dp+LocalFloatingDockInset.current)) {
+        item { SettingsHeading("Interfaz") }
         item {
+            SettingsGroup {
+                InterfaceSetting(accent, onQuit)
+                SettingsDivider()
+                SettingsToggle(Icons.Rounded.SystemUpdateAlt,"Buscar actualizaciones","Avisa cuando hay una versión nueva de Oto.",checkUpdates,accent){scope.launch{prefs.setCheckUpdates(!checkUpdates)}}
+            }
+        }
+        item { SettingsHeading("Cuenta y conexión") }
+        item {
+            SettingsGroup {
+                SettingsLink(MobileIcons.accountCircle,"Cuenta de YouTube Music",session?.let { listOfNotNull(it.name.ifEmpty { null },it.email?.ifEmpty { null }).joinToString(" · ").ifEmpty { "Has entrado" } } ?: "Sin cuenta: recomendaciones de visitante",accent,onAccount)
+                SettingsDivider()
+                SettingsLink(MobileIcons.playlistAdd,"Importar de Spotify",when(val st=importState){is ImportState.Running->if(st.source==ImportSource.Spotify) "Importando ${st.done} de ${st.total}" else "Tus listas y tus Me gusta";is ImportState.Done->if(st.source==ImportSource.Spotify) "Importación terminada" else "Tus listas y tus Me gusta";else->"Tus listas y tus Me gusta"},accent,onImport)
+                SettingsDivider()
+                SettingsLink(MobileIcons.playlistAdd,"Importar de YouTube Music",when(val st=importState){is ImportState.Running->if(st.source==ImportSource.YouTube) { if(st.total>0) "Importando ${st.done} de ${st.total}" else "Leyendo lista ${st.index+1} de ${st.lists}" } else "Tus listas, tus Me gusta o una lista por su enlace";is ImportState.Done->if(st.source==ImportSource.YouTube) "Importación terminada" else "Tus listas, tus Me gusta o una lista por su enlace";else->"Tus listas, tus Me gusta o una lista por su enlace"},accent,onImportYouTube)
+            }
+        }
+        item { SettingsHeading("Audio") }
+        settingsRow(first = true) {
             SettingFrame(MobileIcons.highQuality,accent) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Text("Calidad del audio",style=OtoType.rowTitle,modifier=Modifier.weight(1f))
@@ -107,24 +118,12 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
                     else "Siempre la mejor calidad. Si la conexión va justa, la canción tarda más en empezar, pero la calidad no baja.")
             }
         }
-        item {SettingsToggle(MobileIcons.dataSaver,"Ahorro de datos","Las canciones suenan en calidad baja (unos 48 kbps), salvo con la calidad en Máxima.",saver,accent){scope.launch{prefs.setDataSaver(!saver)}}}
-        item { SettingsHeading("Reproducción", accent) }
-        item {
-            SettingFrame(MobileIcons.graphicEq, accent) {
-                Text("Mezcla inteligente", style = OtoType.rowTitle)
-                FadingText(when {
-                    !crossfadeSupported -> "Disponible cuando FFmpeg y la salida de audio PCM están disponibles."
-                    ramSaver -> "Se aplicará al desactivar el ahorro de RAM."
-                    else -> "Transiciones al ritmo con filtros y cruce de graves."
-                })
-                BoxWithConstraints {
-                    ChoiceSelector(SmartMixMode.entries.map { it.label }, mixMode.ordinal, minOf(108.dp, maxWidth / SmartMixMode.entries.size), accent) { index ->
-                        scope.launch { prefs.setSmartMixMode(SmartMixMode.entries[index]) }
-                    }
-                }
-            }
+        settingsRow(last = true) {SettingsToggle(MobileIcons.dataSaver,"Ahorro de datos","Usa unos 48 kbps salvo en calidad Máxima. El DJ y la radio solo analizan por adelantado canciones descargadas.",saver,accent){scope.launch{prefs.setDataSaver(!saver)}}}
+        item { SettingsHeading("Reproducción") }
+        settingsRow(first = true) {
+            SmartMixSettings(player, prefs, accent)
         }
-        item {
+        settingsRow {
             SettingFrame(MobileIcons.timer, accent) {
                 Text("Fundido entre canciones", style = OtoType.rowTitle)
                 FadingText("Se usa al final de una canción cuando no se aplica la mezcla inteligente.")
@@ -134,7 +133,7 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
                 }
             }
         }
-        item {
+        settingsRow {
             val status = when (stemState) {
                 StemModelState.NotInstalled -> "Sin descargar"
                 is StemModelState.Ready -> "Instalado"
@@ -151,105 +150,32 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
                 Icon(MobileIcons.chevronRight, null, Modifier.size(18.dp).graphicsLayer { rotationZ = angle }, tint = accent)
             }
         }
-        if (stemExpanded) item {
-            SettingFrame(MobileIcons.graphicEq, accent) {
-                Text("Separación vocal (IA local)", style = OtoType.rowTitle)
-                FadingText(when (stemMixMode) {
-                    StemMixMode.Off -> "Desactivada: mezclas clásicas con ecualizador, eco y filtros."
-                    StemMixMode.DjOnly -> "Aísla voz e instrumental en este equipo solo en sesiones DJ; si el modelo no está descargado, mezcla normal."
-                    StemMixMode.Always -> "Aísla voz e instrumental en el DJ y en listas con mezcla inteligente."
-                })
-                BoxWithConstraints {
-                    ChoiceSelector(StemMixMode.entries.map { it.label }, stemMixMode.ordinal, minOf(108.dp, maxWidth / StemMixMode.entries.size), accent) { index ->
-                        player.setStemMixMode(StemMixMode.entries[index])
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                when (val s = stemState) {
-                    StemModelState.NotInstalled -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Modelo MDX-Net (~${StemModelManager.APPROX_SIZE_MB} MB)", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
-                        Text(
-                            "Descargar",
-                            style = OtoType.rowSub,
-                            color = accent,
-                            modifier = Modifier.clip(CircleShape).background(accent.copy(alpha = 0.16f))
-                                .clickable { player.downloadStemModel() }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
-                    }
-                    is StemModelState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Descargando modelo IA… ${(s.progress * 100f).toInt()} %",
-                                style = OtoType.rowSub,
-                                color = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                "Cancelar",
-                                style = OtoType.rowSub,
-                                color = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
-                                    .clickable { player.cancelStemModelDownload() }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { s.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                            color = accent,
-                            trackColor = Color.White.copy(alpha = 0.12f),
-                        )
-                    }
-                    is StemModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Modelo instalado (${formatSize(s.sizeBytes)})", style = OtoType.rowSub, color = accent, modifier = Modifier.weight(1f))
-                        Text(
-                            "Eliminar",
-                            style = OtoType.rowSub,
-                            color = Danger,
-                            modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.06f))
-                                .clickable { player.deleteStemModel() }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                    is StemModelState.Error -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(s.message, style = OtoType.rowSub, color = Danger, modifier = Modifier.weight(1f))
-                        Text(
-                            "Reintentar",
-                            style = OtoType.rowSub,
-                            color = accent,
-                            modifier = Modifier.clip(CircleShape).background(accent.copy(alpha = 0.16f))
-                                .clickable { player.downloadStemModel() }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            }
+        if (stemExpanded) settingsRow {
+            StemSettings(player, prefs, accent)
         }
-        item {SettingsToggle(MobileIcons.shuffle,"Aleatorio","Las listas nuevas empiezan mezcladas. Cada una recuerda cómo la dejaste.",shuffle,accent){scope.launch{prefs.setShuffle(!shuffle)}}}
-        item {SettingsToggle(MobileIcons.repeat,"Repetir la lista",if(loop) "Al acabar una lista nueva, vuelve a empezar." else "Al acabar una lista nueva, siguen canciones parecidas.",loop,accent){scope.launch{prefs.setLoop(!loop)}}}
-        item { SettingsHeading("Apariencia", accent) }
-        item {SettingsToggle(MobileIcons.graphicEq,"Carátula al ritmo","La carátula late un poco con los graves de lo que suena. Usa CPU y GPU mientras suena.",beat,accent){scope.launch{prefs.setCoverBeat(!beat)}}}
-        item {SettingsToggle(MobileIcons.timer,"Tiempo que falta",if(remaining) "A la derecha de la barra, lo que falta (-1:23)." else "A la derecha de la barra, lo que dura (3:45).",remaining,accent){scope.launch{prefs.setShowRemaining(!remaining)}}}
-        item {
+        settingsRow {SettingsToggle(MobileIcons.shuffle,"Aleatorio","Las listas nuevas empiezan mezcladas. Cada una recuerda cómo la dejaste.",shuffle,accent){scope.launch{prefs.setShuffle(!shuffle)}}}
+        settingsRow(last = true) {SettingsToggle(MobileIcons.repeat,"Repetir la lista",if(loop) "Al acabar una lista nueva, vuelve a empezar." else "Al acabar una lista nueva, siguen canciones parecidas.",loop,accent){scope.launch{prefs.setLoop(!loop)}}}
+        item { SettingsHeading("Apariencia") }
+        settingsRow(first = true) {SettingsToggle(MobileIcons.graphicEq,"Carátula al ritmo","La carátula late un poco con los graves de lo que suena. Usa CPU y GPU mientras suena.",beat,accent){scope.launch{prefs.setCoverBeat(!beat)}}}
+        settingsRow {SettingsToggle(MobileIcons.timer,"Tiempo que falta",if(remaining) "A la derecha de la barra, lo que falta (-1:23)." else "A la derecha de la barra, lo que dura (3:45).",remaining,accent){scope.launch{prefs.setShowRemaining(!remaining)}}}
+        settingsRow {
             val show = DesktopPreferences.showVolumePercentage
             SettingsToggle(Icons.AutoMirrored.Rounded.VolumeUp, "Mostrar porcentaje del volumen",
                 "Muestra el nivel junto a la barra de volumen.", show, accent) {
                 DesktopPreferences.updateVolumePercentage(!show)
             }
         }
-        item {SettingsToggle(MobileIcons.translate,"Romanización","La letra en japonés, coreano o chino lleva debajo cómo se lee. También manteniendo pulsada la letra.",romanize,accent){scope.launch{prefs.setRomanize(!romanize)}}}
-        item {SettingsToggle(MobileIcons.libraryMusic,"Fondo con la carátula","La carátula de lo que suena, de fondo. Usa GPU al dibujarlo y algo de CPU y RAM al cambiar de canción.",artworkBackground,accent){onArtworkBackground(!artworkBackground)}}
-        if(artworkBackground) item {SettingFrame(MobileIcons.libraryMusic,accent) { Text("Intensidad del fondo · ${(backdropOpacity*100).toInt()} %",style=OtoType.rowTitle); Slider(backdropOpacity,onBackdropOpacity,colors=SliderDefaults.colors(thumbColor=accent,activeTrackColor=accent)) }}
-        item { SettingsHeading("Rendimiento y almacenamiento", accent) }
-        item {SettingsToggle(MobileIcons.hardDrive,"Ahorro de RAM","Modo agresivo: casi sin caché de carátulas ni de dibujo, devuelve al sistema la memoria que no usa y, con las ventanas ocultas, suelta todo lo posible. No prepara ni analiza las siguientes canciones y quita el fundido. El fondo vivo de Extras gasta aparte. Las portadas y el cambio de canción pueden tardar un poco más.",ramSaver,accent){scope.launch{prefs.setRamSaver(!ramSaver)}}}
-        if(isWindowsDesktop) item { DedicatedGpuSetting(accent) }
-        item { SpaceRow(nowId,accent) }
-        item { SettingsHeading("Oto", accent) }
-        item {SettingsToggle(Icons.Rounded.SystemUpdateAlt,"Buscar actualizaciones","Avisa cuando hay una versión nueva de Oto.",checkUpdates,accent){scope.launch{prefs.setCheckUpdates(!checkUpdates)}}}
-        item { ExtrasLink(accent) { extras = true } }
-        if(supportsDesktopShortcut) item { ShortcutSetting(shortcut,shortcutIssue,accent,onShortcut) }
-        item {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
+        settingsRow {SettingsToggle(MobileIcons.translate,"Romanización","La letra en japonés, coreano o chino lleva debajo cómo se lee. También manteniendo pulsada la letra.",romanize,accent){scope.launch{prefs.setRomanize(!romanize)}}}
+        settingsRow(last = !artworkBackground) {SettingsToggle(MobileIcons.libraryMusic,"Fondo con la carátula","La carátula de lo que suena, de fondo. Usa GPU al dibujarlo y algo de CPU y RAM al cambiar de canción.",artworkBackground,accent){onArtworkBackground(!artworkBackground)}}
+        if(artworkBackground) settingsRow(last = true) {SettingFrame(MobileIcons.libraryMusic,accent) { Text("Intensidad del fondo · ${(backdropOpacity*100).toInt()} %",style=OtoType.rowTitle); Slider(backdropOpacity,onBackdropOpacity,colors=SliderDefaults.colors(thumbColor=accent,activeTrackColor=accent)) }}
+        item { SettingsHeading("Rendimiento y almacenamiento") }
+        settingsRow(first = true) {SettingsToggle(MobileIcons.hardDrive,"Ahorro de RAM","Modo agresivo: casi sin caché de carátulas ni de dibujo, devuelve al sistema la memoria que no usa y, con las ventanas ocultas, suelta todo lo posible. Pausa los análisis anticipados, los stems y los fundidos. El fondo vivo de Extras gasta aparte. Las portadas y el cambio de canción pueden tardar un poco más.",ramSaver,accent){scope.launch{prefs.setRamSaver(!ramSaver)}}}
+        if(isWindowsDesktop) settingsRow { DedicatedGpuSetting(accent) }
+        settingsRow(last = true) { SpaceRow(nowId,accent) }
+        item { SettingsHeading("Oto") }
+        settingsRow(first = true) { ExtrasLink(accent) { extras = true } }
+        if(supportsDesktopShortcut) settingsRow { ShortcutSetting(shortcut,shortcutIssue,accent,onShortcut) }
+        settingsRow(last = true) {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
             else "Espacio: reproducir o pausar · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: cambiar reproductor · Ctrl + B: guardar",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))}}
         item {
             Text("Oto $desktopVersion · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
@@ -268,7 +194,7 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
     var clearing by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(confirm){if(confirm){delay(3000);confirm=false}}
-    LaunchedEffect(clearing){ if(!clearing) used=withContext(Dispatchers.IO){ OtoDirs.cacheDir.walkTopDown().filter{it.isFile}.sumOf{it.length()} } }
+    LaunchedEffect(clearing){ if(!clearing) used=withContext(Dispatchers.IO){ io.github.iaguito22.oto.desktop.DesktopCache.clearableBytes() } }
     SettingFrame(MobileIcons.hardDrive,accent) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("Espacio en el ordenador",style=OtoType.rowTitle,modifier=Modifier.weight(1f))
@@ -279,19 +205,10 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
                     .clickable(enabled=enabled) {
                         if(!confirm){confirm=true;return@clickable}
                         confirm=false;clearing=true
-                        scope.launch { withContext(Dispatchers.IO){ clearCache(playingId) };clearing=false }
+                        scope.launch { withContext(Dispatchers.IO){ io.github.iaguito22.oto.desktop.DesktopCache.clearUserCache(playingId = playingId) };clearing=false }
                     }.padding(horizontal=14.dp,vertical=8.dp))
         }
-        Text(when { clearing->"Vaciando…"; used==null->"Midiendo…"; else->"${formatSize(used!!)} de caché. Lo descargado no cuenta ni se toca." },style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
-    }
-}
-
-/** Borra la caché salvo lo de la canción que suena y lo que se está escribiendo ahora mismo. */
-private fun clearCache(playingId:String?) {
-    val keep=playingId?.let { id -> Tier.entries.map { it.key(id) } }.orEmpty()
-    OtoDirs.cacheDir.walkBottomUp().filter { it.isFile }.forEach { f ->
-        if(f.name.endsWith(".part") || keep.any { f.name.startsWith("$it.") }) return@forEach
-        runCatching { f.delete() }
+        Text(when { clearing->"Vaciando…"; used==null->"Midiendo…"; else->"${formatSize(used!!)} de caché. Descargas, letras y análisis del DJ no se tocan." },style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
     }
 }
 
@@ -310,13 +227,13 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
             if (maxWidth < 490.dp) {
                 val optionWidth = maxWidth / 2
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Interfaz", style = OtoType.rowTitle)
-                    ChoiceSelector(options, selected, optionWidth, accent, choose)
+                    Text("Ventanas", style = OtoType.rowTitle)
+                    ChoiceSelector(options, selected, optionWidth, accent, onSelect = choose)
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Interfaz", style = OtoType.rowTitle, modifier = Modifier.weight(1f))
-                    ChoiceSelector(options, selected, 200.dp, accent, choose)
+                    Text("Ventanas", style = OtoType.rowTitle, modifier = Modifier.weight(1f))
+                    ChoiceSelector(options, selected, 200.dp, accent, onSelect = choose)
                 }
             }
         }
@@ -324,7 +241,7 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
             if (onQuit != null) "Sal de Oto y vuelve a abrirlo para aplicar el cambio. La reproducción se detendrá."
             else "Cierra Oto desde la bandeja y vuelve a abrirlo para aplicar el cambio. Lo que suene se parará al reiniciar."
         }
-            else if(single) "Todo en una ventana: biblioteca y búsqueda al centro, cola a la derecha y el reproductor en un dock flotante. La letra se abre con Ctrl+L."
+            else if(single) "Abre la letra con Ctrl+L."
             else "Ventanas separadas que se acoplan entre sí (reproductor, biblioteca, letra y cola).")
         if (onQuit != null) TextButton(onClick = onQuit, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Salir de Oto") }
     }
@@ -338,16 +255,16 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
 }
 
 /** El selector del móvil: un indicador que se desliza a la opción elegida. */
-@Composable internal fun ChoiceSelector(options:List<String>,selected:Int,width:Dp,accent:Color,onSelect:(Int)->Unit) {
+@Composable internal fun ChoiceSelector(options:List<String>,selected:Int,width:Dp,accent:Color,enabled:Boolean=true,onSelect:(Int)->Unit) {
     val at by animateFloatAsState(selected.toFloat(),Motion.toggle(),label="choice")
-    Row(Modifier.height(36.dp).clip(CircleShape).background(Color.White.copy(alpha=.06f)).drawBehind {
+    Row(Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }.height(36.dp).clip(CircleShape).background(Color.White.copy(alpha=.06f)).drawBehind {
         val w=size.width/options.size
         drawRoundRect(accent.copy(alpha=.22f),Offset(w*at+3.dp.toPx(),3.dp.toPx()),Size(w-6.dp.toPx(),size.height-6.dp.toPx()),CornerRadius(size.height))
     }) {
         options.forEachIndexed { i,label ->
             val interaction=remember { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
-            Box(Modifier.width(width).height(36.dp).clip(CircleShape).hoverable(interaction).clickable(interactionSource=interaction,indication=null){onSelect(i)},contentAlignment=Alignment.Center) {
+            Box(Modifier.width(width).height(36.dp).clip(CircleShape).hoverable(interaction, enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled){onSelect(i)},contentAlignment=Alignment.Center) {
                 val fg by animateColorAsState(if(i==selected) Color.White else Color.White.copy(alpha=if(hovered) .8f else .5f),tween(150),label="choiceFg")
                 Text(label,style=OtoType.rowTitle.copy(fontSize=OtoType.rowSub.fontSize*1.05f),color=fg)
             }
@@ -407,12 +324,30 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
     }
 }
 
-@Composable private fun SettingsHeading(title: String, accent: Color) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(title, style = OtoType.rowTitle, color = accent)
-        Box(Modifier.weight(1f).height(1.dp).background(accent.copy(alpha = .13f)))
+@Composable private fun SettingsHeading(title: String) {
+    Text(title, style = OtoType.section, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+}
+
+private fun LazyListScope.settingsRow(first: Boolean = false, last: Boolean = false, content: @Composable () -> Unit) {
+    item {
+        SettingsGroup(first, last) {
+            if (!first) SettingsDivider()
+            content()
+        }
     }
+}
+
+@Composable private fun SettingsGroup(
+    first: Boolean = true, last: Boolean = true, content: @Composable ColumnScope.() -> Unit,
+) {
+    val top = if (first) 18.dp else 0.dp
+    val bottom = if (last) 18.dp else 0.dp
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
+        .background(LocalDesktopColors.current.field.copy(alpha = .055f)), content = content)
+}
+
+@Composable private fun SettingsDivider() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(LocalDesktopColors.current.border))
 }
 
 @Composable internal fun SettingFrame(icon:ImageVector,accent:Color,content:@Composable ColumnScope.()->Unit) {
@@ -500,5 +435,108 @@ private val HoverRowShape = RoundedCornerShape(16.dp)
             val r = size.height / 2f
             drawCircle(if (on) Color.Black.copy(.82f) else Color.White, r - 3.dp.toPx(), Offset(r + position * (size.width - 2*r), r))
         })
+    }
+}
+
+
+@Composable
+internal fun StemSettings(player: DesktopPlayerConnection, prefs: Prefs, accent: Color) {
+    val smart by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
+    val enabled = smart != SmartMixMode.Off
+    val stemMixMode by player.stemMixMode.collectAsState()
+    val stemState by player.stemModelState.collectAsState()
+    SettingFrame(MobileIcons.graphicEq, accent) {
+        Text("Separación vocal (IA local)", style = OtoType.rowTitle)
+        FadingText(if (!enabled) "Activa la mezcla inteligente para usar la separación vocal." else when (stemMixMode) {
+            StemMixMode.Off -> "Desactivada: mezclas clásicas con ecualizador, eco y filtros."
+            StemMixMode.DjOnly -> "Aísla voz e instrumental en este equipo solo en sesiones DJ; si el modelo no está descargado, mezcla normal."
+            StemMixMode.Always -> "Aísla voz e instrumental en el DJ y en listas con mezcla inteligente."
+        })
+        BoxWithConstraints {
+            ChoiceSelector(StemMixMode.entries.map { it.label }, stemMixMode.ordinal, minOf(108.dp, maxWidth / StemMixMode.entries.size), accent, enabled) { index ->
+                player.setStemMixMode(StemMixMode.entries[index])
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        when (val s = stemState) {
+            StemModelState.NotInstalled -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Modelo MDX-Net (~${StemModelManager.APPROX_SIZE_MB} MB)", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
+                Text(
+                    "Descargar",
+                    style = OtoType.rowSub,
+                    color = accent,
+                    modifier = Modifier.clip(CircleShape).background(accent.copy(alpha = 0.16f))
+                        .clickable { player.downloadStemModel() }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+            is StemModelState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Descargando modelo IA… ${(s.progress * 100f).toInt()} %",
+                        style = OtoType.rowSub,
+                        color = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Cancelar",
+                        style = OtoType.rowSub,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
+                            .clickable { player.cancelStemModelDownload() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { s.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                    color = accent,
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                )
+            }
+            is StemModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Modelo instalado (${formatSize(s.sizeBytes)})", style = OtoType.rowSub, color = accent, modifier = Modifier.weight(1f))
+                Text(
+                    "Eliminar",
+                    style = OtoType.rowSub,
+                    color = Danger,
+                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.06f))
+                        .clickable { player.deleteStemModel() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+            is StemModelState.Error -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(s.message, style = OtoType.rowSub, color = Danger, modifier = Modifier.weight(1f))
+                Text(
+                    "Reintentar",
+                    style = OtoType.rowSub,
+                    color = accent,
+                    modifier = Modifier.clip(CircleShape).background(accent.copy(alpha = 0.16f))
+                        .clickable { player.downloadStemModel() }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SmartMixSettings(player: DesktopPlayerConnection, prefs: Prefs, accent: Color) {
+    val scope = rememberCoroutineScope()
+    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
+    val crossfadeSupported = remember(player) { player.supportsCrossfade }
+    val mixMode by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
+    SettingFrame(MobileIcons.graphicEq, accent) {
+        Text("Mezcla inteligente", style = OtoType.rowTitle)
+        FadingText(when {
+            !crossfadeSupported -> "Disponible cuando FFmpeg y la salida de audio PCM están disponibles."
+            ramSaver -> "Se aplicará al desactivar el ahorro de RAM."
+            else -> "Transiciones al ritmo con filtros y cruce de graves."
+        })
+        BoxWithConstraints {
+            ChoiceSelector(SmartMixMode.entries.map { it.label }, mixMode.ordinal, minOf(108.dp, maxWidth / SmartMixMode.entries.size), accent) { index ->
+                scope.launch { prefs.setSmartMixMode(SmartMixMode.entries[index]) }
+            }
+        }
     }
 }

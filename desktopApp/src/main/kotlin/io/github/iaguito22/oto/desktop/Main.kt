@@ -29,6 +29,11 @@ import java.util.Locale
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
+    // Skiko usa su propia GPU (Direct3D12/OpenGL); Java2D D3D9 cargaba un segundo driver AMD (~28 MB + hilo D3D Screen Updater 10 Hz) sin uso.
+    if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+        if (System.getProperty("sun.java2d.d3d") == null) System.setProperty("sun.java2d.d3d", "false")
+        if (System.getProperty("sun.java2d.noddraw") == null) System.setProperty("sun.java2d.noddraw", "true")
+    }
     // DJ Club largo: si este proceso es el renderizador aparte, hace el puente y sale sin abrir Oto.
     LongBridgeWorker.runIfAsked()
     DesktopGraphics.apply()
@@ -58,6 +63,7 @@ fun main() {
     )
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val existingProfile = File(OtoDirs.filesDir, "datastore/oto.preferences_pb").isFile
     val prefs = Prefs()
     val account = Account(prefs, appScope)
     val cloud = Cloud(prefs, account, appScope)
@@ -90,7 +96,7 @@ fun main() {
         }
     }
     cloud.start()
-    appScope.launch(Dispatchers.IO) { OtoDirs.trimDj(File(OtoDirs.cacheDir, "dj")) }
+    appScope.launch(Dispatchers.IO) { DesktopCache.cleanStartupCache(OtoDirs.cacheDir) }
 
     // Solo para pruebas (medir RAM con audio sin clics, como OTO_FONDO_DEMO): OTO_PRUEBA_AHORRO=1|0 fija el ahorro de RAM y
     // OTO_PRUEBA_SONAR=<id> pone esa canción al arrancar. Solo con `prueba.marker` en el perfil (aislado, nunca el de Iago).
@@ -107,8 +113,8 @@ fun main() {
     application {
         val updates = rememberDesktopUpdates(prefs, ::exitApplication)
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides ErrorLog.windows, LocalDesktopUpdate provides updates) {
-            if (ShellMode.startedSingle) SingleDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication)
-            else ModularDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication)
+            if (ShellMode.startedSingle) SingleDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication, existingProfile)
+            else ModularDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication, existingProfile)
         }
     }
 }

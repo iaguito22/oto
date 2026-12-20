@@ -123,12 +123,14 @@ internal fun SmartRow(smart: List<LocalPlaylist>, palette: ArtworkPalette, onOpe
                 }
                 Text("Ver lista",style=OtoType.rowSub,color=palette.primary,modifier=Modifier.padding(end=10.dp))
             }
-        } else LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            items(smart, key = { it.id }) { l ->
-                Column(Modifier.width(150.dp).clip(RoundedCornerShape(12.dp)).clickable { onOpen(l) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlaylistMosaic(l, palette.primary, Modifier.fillMaxWidth().aspectRatio(1f))
-                    Text(l.name, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${l.songs.size} canciones", style = OtoType.rowSub, color = Color.White.copy(alpha = .38f), maxLines = 1)
+        } else AdaptiveCovers(150.dp, 18.dp) { widths ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                itemsIndexed(smart, key = { _, item -> item.id }) { i, l ->
+                    Column(Modifier.width(widths[i % widths.size]).clip(RoundedCornerShape(12.dp)).clickable { onOpen(l) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PlaylistMosaic(l, palette.primary, Modifier.fillMaxWidth().aspectRatio(1f))
+                        Text(l.name, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${l.songs.size} canciones", style = OtoType.rowSub, color = Color.White.copy(alpha = .38f), maxLines = 1)
+                    }
                 }
             }
         }

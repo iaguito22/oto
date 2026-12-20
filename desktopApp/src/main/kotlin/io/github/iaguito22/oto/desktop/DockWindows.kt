@@ -109,8 +109,8 @@ internal class DockSession(val layout: DockLayout, val supportsMaximize: Boolean
         val screens = areas ?: desktopAreas()
         layout.recover(screens)
         layout.changed = { revision++ }
-        // Solo con pantallas reales (las pruebas pasan sus propias zonas).
-        if (areas == null) javax.swing.Timer(2000) { screensChanged() }.apply { isCoalesce = true; start() }
+        // Solo con pantallas reales (las pruebas pasan sus propias zonas). En bandeja no consulta JNI cada 2 s.
+        if (areas == null) javax.swing.Timer(2000) { if (!RamSaver.isHidden) screensChanged() }.apply { isCoalesce = true; start() }
     }
 
     private var screens = if (areas == null) screenSignature() else ""

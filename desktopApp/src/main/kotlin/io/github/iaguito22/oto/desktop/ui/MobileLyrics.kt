@@ -471,6 +471,8 @@ private fun LitWord(
     val sw = min(0.085f, 0.032f + (hold - g.first().start) / 1000f * 0.03f)
     val full = remember(color) { SolidColor(color) }
     val dim = remember(color) { SolidColor(color.copy(alpha = color.alpha * 0.62f)) }
+    val cachedSteps = remember(pieces.size, color) { IntArray(pieces.size) { Int.MIN_VALUE } }
+    val cachedBrushes = remember(pieces.size, color) { arrayOfNulls<Brush>(pieces.size) }
     BasicText(
         text,
         modifier.drawWithContent {
@@ -498,12 +500,20 @@ private fun LitWord(
                     f >= 1f -> full
                     else -> {
                         // Como el CSS del PC: el borde del relleno es un degradado del 12 % del trozo.
-                        val soft = if (p.letter) w * 0.12f else max(minSoft, w * 0.12f)
+                        // Cuantizar a 0,5 px reutiliza el Brush/SkShader entre fotogramas a 120 Hz sin perder fluidez.
                         val x = fillX(f, p.weights, p.weightSum, shapes[k], w)
-                        Brush.horizontalGradient(
-                            0f to color, ((x - soft) / w).coerceIn(0f, 1f) to color, (x / w).coerceIn(0.001f, 1f) to dim.value, 1f to dim.value,
-                            startX = 0f, endX = w,
-                        )
+                        val step = (x * 2f).toInt()
+                        var bCached = if (cachedSteps[k] == step) cachedBrushes[k] else null
+                        if (bCached == null) {
+                            val soft = if (p.letter) w * 0.12f else max(minSoft, w * 0.12f)
+                            bCached = Brush.horizontalGradient(
+                                0f to color, ((x - soft) / w).coerceIn(0f, 1f) to color, (x / w).coerceIn(0.001f, 1f) to dim.value, 1f to dim.value,
+                                startX = 0f, endX = w,
+                            )
+                            cachedSteps[k] = step
+                            cachedBrushes[k] = bCached
+                        }
+                        bCached
                     }
                 }
                 if (vibrato == 0f && r == 0f) {

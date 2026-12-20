@@ -55,7 +55,7 @@ import java.awt.GraphicsEnvironment
 @Composable
 fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Prefs, menu: MenuController,
     importer: Importer, account: Account, cloud: Cloud, login: BrowserLogin, downloads: DesktopDownloads,
-    lyricsStore: LyricsStore, quit: () -> Unit) {
+    lyricsStore: LyricsStore, quit: () -> Unit, existingProfile: Boolean) {
     // Compose termina su sesión al desmontar la última Window. La bandeja usa AWT,
     // así que necesitamos una ventana invisible que mantenga la sesión hasta Salir.
     Window(onCloseRequest = quit, visible = false, title = "Oto · Sesión",
@@ -370,11 +370,13 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             if(playerSolo && form != PlayerForm.Vertical) PinAction(pinned) { pinned = !pinned;kv.putString("pinned",pinned.toString()) }
             DesktopUpdateButton(palette.primary, LocalWindowActionSize.current)
         }) {
+        StemUpdate(player, prefs, existingProfile, uiScope, palette)
         @Composable fun PlayerContents() {
         val quality by player.currentQuality.collectAsState()
         val qualityLabel = quality?.let { q -> listOfNotNull(q.codec.uppercase(),q.bitrate?.let { "${(it+500)/1000} kbps" },q.sampleRate?.let { if(it%1000==0) "${it/1000} kHz" else "${it/1000f} kHz" }).joinToString(" · ") }
         val m = mirrored
-        PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null && !playerWindow.isMinimized,isLiked,showRemaining,
+        val playerFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null && !playerWindow.isMinimized && playerFocused,isLiked,showRemaining,
             ::playPause,::skipPrevious,::skipNext,::seek,menuOpen,lyricsOpen,queueOpen,
             {menuOpen=!menuOpen},{lyricsOpen=!lyricsOpen},{queueOpen=!queueOpen},::like,
             {nowPlaying.id?.let{openSave(Heard(it,nowPlaying.title,nowPlaying.artist,nowPlaying.artwork,nowPlaying.artists.firstOrNull()?.second), "reproductor")}}, if(m != null) m.source else source, {
@@ -393,6 +395,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             djTanda = djTanda,
             djFullOnce = djFullOnce && m == null,
             mixing = mixing && m == null,
+            preparingMix = nextMix?.ready == false && m == null,
+            nextMix = nextMix.takeIf { m == null },
             mix = nextMix?.takeIf { m == null && nowPlaying.durationMs > 0L }?.let { nm ->
                 val start = nm.startMs ?: return@let null
                 MixMark(start.toFloat() / nowPlaying.durationMs, (nm.switchMs ?: start).toFloat() / nowPlaying.durationMs, nm.ready)
@@ -411,7 +415,11 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                     tint=pinTint(pinned),size=28.dp)
             }) else null)
         }
-        PlayerContents()
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalWindowDrawing provides (!playerWindow.isMinimized && !windowsHidden),
+        ) {
+            PlayerContents()
+        }
     }
     ModuleWindow("Dispositivos", rememberModuleState("devices", 410, 720), devicesOpen && !windowsHidden, { devicesOpen = false }, minimum=DpSize(360.dp,480.dp), accent=palette.primary, keys = ::shortcuts, typingShortcuts = typingShortcuts) { DevicesPane(devices) { devices.close(); OtoDirs.keyValue("local_link").putString("secret", null); deviceRevision++ } }
     ModuleWindow("Letra", lyricsWindow, lyricsOpen && !windowsHidden, { lyricsOpen = false }, dock=docking, dockId=DockId.Lyrics, taskbarPlayback = taskbarPlayback, keys = ::shortcuts, typingShortcuts = typingShortcuts, chrome=lyricsHover, backgroundArtwork = if(artworkBackground) backdrop else null, backgroundOpacity=backdropOpacity, hover={lyricsHover=it}, extra={
@@ -440,6 +448,9 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         }
     }
     ModuleWindow("Cola", queueWindow, queueOpen && !windowsHidden, { queueOpen = false }, dock=docking, dockId=DockId.Queue, taskbarPlayback = taskbarPlayback, keys = ::shortcuts, typingShortcuts = typingShortcuts, backgroundArtwork = backdrop, backgroundOpacity=backdropOpacity) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalWindowDrawing provides (!queueWindow.isMinimized && !windowsHidden),
+        ) {
         Box(Modifier.fillMaxSize().padding(start=20.dp,end=20.dp,bottom=20.dp,top=4.dp)) {
             if (mirrored != null) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -462,6 +473,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 nextMix = if (mirrored == null) nextMix else null,
                 onSelectDjMode = { player.setDjMode(it, temporary = true) },
             )
+        }
         }
     }
     ModuleWindow("Tu música", libraryWindow, menuOpen && !windowsHidden, {closePrimary(DockId.Library)}, dock=docking, dockId=DockId.Library, taskbarPlayback = taskbarPlayback, backgroundArtwork = backdrop, backgroundOpacity=backdropOpacity,

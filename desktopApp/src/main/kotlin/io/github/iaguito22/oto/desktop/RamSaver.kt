@@ -23,8 +23,13 @@ import java.lang.management.ManagementFactory
  */
 internal object RamSaver {
     private val isWindows = System.getProperty("os.name").startsWith("Windows")
+    private val isG1Gc = ManagementFactory.getGarbageCollectorMXBeans().any { it.name.contains("G1", ignoreCase = true) }
     private val normalFontCache = runCatching { Graphics.fontCacheLimit.coerceAtMost(1 shl 20) }.getOrDefault(1 shl 20)
-    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit.coerceAtMost(12 shl 20) }.getOrDefault(12 shl 20)
+    private val normalResourceCache = runCatching { Graphics.resourceCacheTotalLimit.coerceAtMost(8 shl 20) }.getOrDefault(8 shl 20)
+
+    /** Verdadero mientras todas las ventanas visibles están ocultas en bandeja (permite aflojar timers/bloques PCM). */
+    @Volatile var isHidden: Boolean = false
+        private set
 
     /** Callback opcional para descargar recursos nativos adicionales (p. ej. separador de stems ONNX). */
     @Volatile var onTrimNative: (() -> Unit)? = null
@@ -43,10 +48,10 @@ internal object RamSaver {
         // El orden importa: MinHeapFreeRatio nunca puede superar a MaxHeapFreeRatio.
         if (enabled) {
             vmOption("MinHeapFreeRatio", "5"); vmOption("MaxHeapFreeRatio", "15")
-            vmOption("G1PeriodicGCInterval", "20000")
+            if (isG1Gc) vmOption("G1PeriodicGCInterval", "20000")
         } else {
-            vmOption("MaxHeapFreeRatio", "20"); vmOption("MinHeapFreeRatio", "10")
-            vmOption("G1PeriodicGCInterval", "30000")
+            vmOption("MaxHeapFreeRatio", "15"); vmOption("MinHeapFreeRatio", "8")
+            if (isG1Gc) vmOption("G1PeriodicGCInterval", "30000")
         }
     }
 
@@ -62,6 +67,8 @@ internal object RamSaver {
         runCatching { Graphics.purgeAllCaches() }
         System.gc()
         if (isWindows) runCatching {
+            val heap = Kernel32Heap.INSTANCE.GetProcessHeap()
+            if (heap != null) Kernel32Heap.INSTANCE.HeapCompact(heap, 0)
             val process = com.sun.jna.platform.win32.Kernel32.INSTANCE.GetCurrentProcess()
             Psapi.INSTANCE.EmptyWorkingSet(process.pointer)
         }.onFailure { Timber.w(it, "No se pudo recortar la memoria residente") }
@@ -69,19 +76,32 @@ internal object RamSaver {
 
     /** Mientras todo siga oculto, repite el recorte de vez en cuando: el audio vuelve a tocar memoria. */
     suspend fun whileHidden() {
-        delay(1500)
-        while (kotlin.coroutines.coroutineContext.isActive) {
-            trimHidden(clearArtwork = true)
-            delay(120_000)
+        isHidden = true
+        try {
+            delay(1500)
+            while (kotlin.coroutines.coroutineContext.isActive) {
+                trimHidden(clearArtwork = true)
+                delay(120_000)
+            }
+        } finally {
+            isHidden = false
         }
     }
 
     /** En modo normal con la app en bandeja: libera cachés de Skia y memoria residente sin vaciar carátulas. */
     suspend fun whileHiddenGentle() {
-        delay(8_000)
-        while (kotlin.coroutines.coroutineContext.isActive) {
+        isHidden = true
+        try {
+            delay(8_000)
             trimHidden(clearArtwork = false)
-            delay(180_000)
+            // Segundo recorte tras estabilizarse el desmontaje de la ventana D3D/Skia.
+            delay(20_000)
+            while (kotlin.coroutines.coroutineContext.isActive) {
+                trimHidden(clearArtwork = false)
+                delay(180_000)
+            }
+        } finally {
+            isHidden = false
         }
     }
 
@@ -94,5 +114,11 @@ internal object RamSaver {
     private interface Psapi : Library {
         fun EmptyWorkingSet(process: Pointer?): Boolean
         companion object { val INSTANCE: Psapi by lazy { Native.load("psapi", Psapi::class.java) } }
+    }
+
+    private interface Kernel32Heap : Library {
+        fun GetProcessHeap(): Pointer?
+        fun HeapCompact(hHeap: Pointer?, dwFlags: Int): Long
+        companion object { val INSTANCE: Kernel32Heap by lazy { Native.load("kernel32", Kernel32Heap::class.java) } }
     }
 }

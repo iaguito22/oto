@@ -280,7 +280,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
         when (page) {
             "Ajustes" -> SettingsSpace(prefs, player, palette, session, importState, artworkBackground, onArtworkBackground,
                 backdropOpacity, onBackdropOpacity, shortcut, shortcutIssue, onShortcut,
-                onAccount = { openPreferences("Cuenta") }, onImport = { openPreferences("Importar") }, onDevices = onDevices, onQuit = onQuit,
+                onAccount = { openPreferences("Cuenta") }, onImport = { openPreferences("Importar") }, onQuit = onQuit,
                 onImportYouTube = { openPreferences(IMPORT_YOUTUBE) })
             "Cuenta" -> SettingsAndAccountPane(prefs, importer, account, cloud, login, session, cloudState, importState, quality,
                 dataSaver, shuffle, loop, player::setShuffle, player::setLoop, palette, { openPreferences("Importar") },
@@ -510,9 +510,16 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                     state.query.isNotBlank()->"Resultados";page!=null->page.item.title;selected!=null->selected.name
                     else->screen.folder ?: screen.section
                 }
+                val backAction: (() -> Unit)? = when {
+                    embedded && preferencesPage != null -> ({ preferencesPages = preferencesPages.dropLast(1) })
+                    preferencesPage != null || selected != null || screen.smart != null || screen.recap || screen.dj || showRecents -> null
+                    screen.folder != null && page == null && state.query.isBlank() -> ({ folder = null })
+                    page != null && page.item !is ArtistItem && page.item !is AlbumItem && page.item !is PlaylistItem && state.query.isBlank() -> ({ menu.closeDetail() })
+                    embedded && screen.section == "Descargas" && state.query.isBlank() && page == null -> ({ home("Tu música") })
+                    else -> null
+                }
+                if (backAction != null) HoverAction(MobileIcons.arrowBack, "Volver", onClick = backAction)
                 if(!(embedded && preferencesPage==null && (state.query.isNotBlank() || screen.section=="Explorar" && page==null)) && (preferencesPage!=null || selected==null && screen.smart==null && !screen.recap && !screen.dj && !showRecents && page?.item !is ArtistItem && page?.item !is AlbumItem && page?.item !is PlaylistItem)) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    if(preferencesPage==null && (selected!=null||page!=null||screen.folder!=null))IconButton(onClick={local=null;folder=null;if(page!=null)menu.closeDetail()}){Icon(MobileIcons.arrowBack,"Volver",Modifier.size(20.dp))}
-                    if(embedded && preferencesPage!=null)IconButton(onClick={preferencesPages=preferencesPages.dropLast(1)}){Icon(MobileIcons.arrowBack,"Volver",Modifier.size(20.dp))}
                     Text(title,style=OtoType.display,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
                     if(preferencesPage==null && screen.section=="Tu música"&&selected==null&&page==null&&state.query.isBlank()){
                         Box {
@@ -597,8 +604,10 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                             state.shelves.orEmpty().forEach { shelf -> item {
                                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                     Text(shelf.title, style = OtoType.section)
-                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                        shelf.items.forEach { item -> RemoteCard(item, 150.dp) }
+                                    AdaptiveCovers(150.dp, 18.dp) { widths ->
+                                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                            shelf.items.forEachIndexed { i, item -> RemoteCard(item, widths[i % widths.size]) }
+                                        }
                                     }
                                 }
                             } }
@@ -620,7 +629,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                             var gridOrder by remember{mutableStateOf(gridEntries)}
                             LaunchedEffect(gridEntries){gridOrder=gridEntries}
                             // Todas las tarjetas con el ancho de «Tus listas», arriba y en la cuadrícula.
-                            val featuredWidth=when(cardSize){0->112.dp;2->184.dp;else->144.dp}
+                            val minCoverWidth=when(cardSize){0->112.dp;2->184.dp;else->144.dp}
                             val grid=rememberLazyGridState()
                             val moveIn:(List<Shelved>,Any,Any)->List<Shelved>? = { order,from,to ->
                                 val a=order.indexOfFirst{it.key==from};val b=order.indexOfFirst{it.key==to}
@@ -679,16 +688,13 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 val grid = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                                 layout(constraints.constrainWidth(width), grid.height) { grid.placeRelative(0, 0) }
                             }
-                            LazyVerticalGrid(columns=GridCells.FixedSize(featuredWidth),modifier=gridModifier,state=grid,verticalArrangement=Arrangement.spacedBy(18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current)) {
+                            LazyVerticalGrid(columns=GridCells.Adaptive(minCoverWidth),modifier=gridModifier,state=grid,verticalArrangement=Arrangement.spacedBy(18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current)) {
                                 if(inFolder==null) item(key="featured",span={GridItemSpan(maxLineSpan)}) {
-                                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                            Text("Tus listas",style=OtoType.section,modifier=Modifier.weight(1f))
-                                        }
+                                    AdaptiveCovers(minCoverWidth, 16.dp) { widths ->
                                         LazyRow(state=pinnedRow,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                                            items(topOrder,key={it.key}) { e ->
+                                            itemsIndexed(topOrder,key={_,e -> e.key}) { index,e ->
                                                 ReorderableItem(pinnedReorder,e.key) { dragging ->
-                                                    ShelvedCard(e,Modifier.width(featuredWidth).longPressDraggableHandle(enabled=e.movable,onDragStopped={saveTop()}),dragging)
+                                                    ShelvedCard(e,Modifier.width(widths[index % widths.size]).longPressDraggableHandle(enabled=e.movable,onDragStopped={saveTop()}),dragging)
                                                 }
                                             }
                                         }
@@ -724,11 +730,11 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         }
                                     }
                                 }
-                                if(gridOrder.isNotEmpty())item(key="lists-title",span={GridItemSpan(maxLineSpan)}) {Text(if(inFolder==null) "Más de tus listas" else "Listas de la carpeta",style=OtoType.section)}
+                                if(gridOrder.isNotEmpty())item(key="lists-title",span={GridItemSpan(maxLineSpan)}) {Text(if(inFolder==null) "Tus listas" else "Listas de la carpeta",style=OtoType.section)}
                                 items(gridOrder,key={it.key}) { e ->
                                     ReorderableItem(reorder,e.key) { dragging ->
                                         Box(Modifier.fillMaxWidth()) {
-                                            ShelvedCard(e,Modifier.width(featuredWidth).longPressDraggableHandle(enabled=e.movable,onDragStopped={saveGrid()}),dragging)
+                                            ShelvedCard(e,Modifier.fillMaxWidth().longPressDraggableHandle(enabled=e.movable,onDragStopped={saveGrid()}),dragging)
                                         }
                                     }
                                 }
@@ -1005,7 +1011,7 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
             // Se eleva con sombra y un pequeño rebote; solo capa gráfica, sin volver a medir la cuadrícula.
             Box(Modifier.fillMaxSize().graphicsLayer {
                 val g = grow.value
-                val s=.955f+.045f*g
+                val s=.98f+.02f*g
                 scaleX=s;scaleY=s
                 translationY=-4.dp.toPx()*g
                 shadowElevation=14.dp.toPx()*g.coerceIn(0f,1f)
@@ -1202,14 +1208,32 @@ private fun CaelestiaHome(shelves: List<Shelf>?, lists: List<LocalPlaylist>, lik
                     Text(shelf.title, Modifier.weight(1f), style = OtoType.section, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     TextButton(onClick = { expanded = if(all) expanded - key else expanded + key }) { Text(if(all) "Mostrar menos" else "Mostrar todos", style = OtoType.rowSub, color = Color.White.copy(.65f)) }
                 }
-                if(all) FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    shelf.items.forEach { item -> remoteCard(item, 144.dp) }
-                } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    shelf.items.take(8).forEach { item -> remoteCard(item, 144.dp) }
+                AdaptiveCovers(144.dp, 16.dp) { widths ->
+                    if(all) FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        shelf.items.forEachIndexed { i, item -> remoteCard(item, widths[i % widths.size]) }
+                    } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        shelf.items.take(8).forEachIndexed { i, item -> remoteCard(item, widths[i % widths.size]) }
+                    }
                 }
             }
         } }
         if(shelves != null && visibleShelves.isEmpty()) item { Text("No hay recomendaciones de este tipo por ahora", style = OtoType.rowSub, color = Color.White.copy(.5f)) }
+    }
+}
+
+/** El mismo reparto de píxeles que la cuadrícula, también para filas desplazables. */
+@Composable
+internal fun AdaptiveCovers(minWidth: Dp, spacing: Dp, content: @Composable (List<Dp>) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val widths = remember(constraints.maxWidth, minWidth, spacing, density) {
+            with(GridCells.Adaptive(minWidth)) {
+                with(density) {
+                    calculateCrossAxisCellSizes(constraints.maxWidth, spacing.roundToPx()).map { it.toDp() }
+                }
+            }
+        }
+        content(widths)
     }
 }
 
