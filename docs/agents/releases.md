@@ -7,6 +7,14 @@
 
 Índice en `AGENTS.md`. Estados de 03–05/11/2026; contrastar con `git log` y GitHub.
 
+## Release 2.4.1 (22/12/2026)
+
+- Publicada como última versión estable. Etiqueta `v2.4.1` en `718a98f46abcd04befa54b9ad187dedca58a67e5`: todo lo de los hilos del 21-22/12. Setup, MSI (con CDS), DEB, Arch, APK pública (Android 13+, versionCode 20, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.4.1)
+- SHA-256: Setup `0d02da46…cc6c`, MSI `e068d9fa…6477`, DEB `c30885d1…10d1`, Arch `83fdbe8f…270d`, APK `81b5fef3…0b1e`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-12-22\release-2.4.1`.
+- Pruebas: core 746 (11 omitidas), escritorio 446 (28), Android 187 (1), 0 fallos. Actions correctas: [Tests](https://github.com/iaguito22/oto/actions/runs/51020881767) (primera vez con el FFmpeg de versión fija), [Linux](https://github.com/iaguito22/oto/actions/runs/51022095687) y [Arch](https://github.com/iaguito22/oto/actions/runs/51022102195).
+- Versión comprobada en los metadatos (MSI, `jpackage.app-version`, APK), no mirando Ajustes. Sin instalar en el PC ni en el móvil y sin oír.
+- La Favorita: `comprobar.sh` ya no sirve tal cual, porque la caché del PC no tiene ese audio y el vuelto a bajar es otra grabación (166,8 s en vez de 176,9). Con el mismo audio, motor de antes y de ahora: −122 dB, igual, y el mismo plan.
+
 ## Release 2.4.0 (20/12/2026)
 
 - Publicada como última versión estable. Etiqueta `v2.4.0` en `4d591daf584246e0d4563f6eb1ff4aaac4a16472`. Incluye Setup, MSI, DEB, Arch, APK pública (Android 13+, versionCode 19, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.4.0)
