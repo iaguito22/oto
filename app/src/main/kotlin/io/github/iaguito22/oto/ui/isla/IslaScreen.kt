@@ -2,9 +2,7 @@ package io.github.iaguito22.oto.ui.isla
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
@@ -24,8 +22,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.iaguito22.oto.dj.DjMode
-import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.DjReaction
 import io.github.iaguito22.oto.playback.SongArtists
 import io.github.iaguito22.oto.playback.Source
@@ -33,7 +29,6 @@ import io.github.iaguito22.oto.playback.StreamInfo
 import io.github.iaguito22.oto.playback.videoArtwork
 import io.github.iaguito22.oto.ui.menu.DOWNLOADS_ID
 import io.github.iaguito22.oto.ui.menu.LocalPlaying
-import io.github.iaguito22.oto.ui.menu.FOLDER_PREFIX
 import io.github.iaguito22.oto.ui.menu.MenuViewModel
 import kotlin.math.tanh
 import androidx.compose.animation.AnimatedContent
@@ -91,7 +86,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,6 +156,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import io.github.iaguito22.oto.remote.RemoteNow
 import kotlinx.coroutines.launch
+import io.github.iaguito22.oto.FOLDER_PREFIX
 
 /**
  * La pantalla única de Oto: la carátula sobre su propio color desenfocado y, abajo, la gota. Todo lo demás

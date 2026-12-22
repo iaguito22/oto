@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /** Un artista de YouTube Music: sus canciones más oídas, de más a menos, y a quién se parece según YouTube. */
 data class ArtistInfo(val id: String, val name: String, val top: List<Track>, val related: List<Pair<String, String>>, val more: String?)

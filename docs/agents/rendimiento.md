@@ -1,6 +1,13 @@
 # Rendimiento, consumo y animaciones
 
-Índice en `AGENTS.md`. Mediciones del 03–04/11/2026; contrastar con el código. Registro detallado de la revisión de consumo: `docs/historico/RENDIMIENTO_20261103.md`.
+Índice en `AGENTS.md`. Cómo medir: skill `medir-rendimiento`. Cada medida lleva su fecha y vale para esa versión: repetirla antes de comparar. Revisión de noviembre: `docs/historico/RENDIMIENTO_20261103.md`.
+
+| Si va mal… | Sección |
+|---|---|
+| RAM o CPU del PC | «Implementado», «Mediciones», «Ahorro de RAM agresivo» |
+| Letra o fondo a tirones en el PC | «Reloj de la letra», «Fondo vivo: parón…» (mirar primero «Gráfica dedicada») |
+| Móvil a tirones | «Móvil: app interpretada tras instalar» (lo primero), «Móvil: fluidez de la interfaz» |
+| Tarda en abrir | «Arranque: CDS», «Tirón al abrir ventanas» |
 
 ## Reglas
 
@@ -207,4 +214,3 @@ Iago sigue notando a veces un corte antes de la animación (05/11). Picos entre 
 - El arnés usa `OTO_MOTION_TRACE=1`, `OTO_MOTION_PROBE=1` y el marcador `motion-probe.marker` en el perfil aislado: espera 4 s, cierra/abre la biblioteca cinco veces (1,2 s cerrada, 2,2 s abierta) y sale por `quit()`. No activar esas condiciones sobre el perfil habitual ni restaurar perfiles de prueba sobre él.
 - Los perfiles de prueba no tienen descargas aunque las preferencias las pidan: hay trabajo inicial de red en el arranque en frío.
 - El JAR control está en `window-control1/probe.jar`; para reproducirlo, parametrizar la ruta del JAR sin sobrescribir archivos en uso.
-- Test frágil conocido: `DesktopDownloadsTest.removingActiveDownloadCancelsWorkBeforeDeletingWindowsFiles` falló una vez por timeout de 5 s; repetido solo, pasó.

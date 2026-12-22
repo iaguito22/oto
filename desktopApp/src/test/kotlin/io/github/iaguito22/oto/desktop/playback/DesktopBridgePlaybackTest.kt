@@ -1,6 +1,5 @@
 package io.github.iaguito22.oto.desktop.playback
 
-import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.RenderedDjBridge

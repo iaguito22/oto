@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,7 +66,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
@@ -90,7 +88,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.playback.PlayerConnection
-import io.github.iaguito22.oto.ui.menu.Art
 import io.github.iaguito22.oto.ui.menu.Empty
 import io.github.iaguito22.oto.ui.menu.Notice
 import io.github.iaguito22.oto.ui.menu.NoticePill
@@ -105,6 +102,7 @@ import io.github.iaguito22.oto.ui.theme.Space
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.abs
+import io.github.iaguito22.oto.ui.rememberDjSlotChanges
 
 @Composable
 private fun Grab() {

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjEffects
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -581,7 +582,7 @@ internal class StereoBandFilter(
 /**
  * Reverb de sala pequeña (Schroeder/Freeverb: cuatro peines con amortiguación y dos pasatodo por canal) para la cola del
  * corte en drop: lo último de la saliente sigue sonando un momento en el silencio, como en el puente del móvil
- * (`DjDsp.stereoReverb`). Cola de ~1,5 s con [ROOM] 0,82.
+ * (`DjEffects.stereoReverb`). Cola de ~1,5 s con [ROOM] 0,82.
  */
 internal class SmallRoom(sampleRate: Float = 48_000f) {
     private class Comb(size: Int) {

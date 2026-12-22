@@ -5,7 +5,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -35,49 +34,24 @@ class DjDspTest {
     }
 
     @Test
-    fun lr4ThreeBandPreservesFlatMagnitudeAcrossSpectrumAndSeparatesBands() {
+    fun kWeightingMatchesBs1770ReferenceSine() {
+        // ITU-R BS.1770-4: un tono de 997 Hz a 0 dBFS en un canal da −3,01 LKFS.
         val sr = 48_000
-        for (freq in listOf(60.0, 240.0, 900.0, 2800.0, 7500.0)) {
-            val src = sineStereo(freq, sr, sec = 0.6, amp = 0.5f)
-            val bands = DjDsp.lr4ThreeBandStereo(src, sr, lowHz = 240.0, highHz = 2800.0)
-            val recon = FloatArray(src.size) { i -> bands.low[i] + bands.mid[i] + bands.high[i] }
-            val inRms = rmsRange(src, 8_000, src.size / 2)
-            val outRms = rmsRange(recon, 8_000, src.size / 2)
-            val dbErr = abs(20.0 * log10(outRms / inRms))
-            assertTrue("Flat sum at $freq Hz (err=$dbErr dB)", dbErr < 0.08)
+        val kw = KWeightingFilter(sr)
+        var sum = 0.0
+        val n = sr * 2
+        for (i in 0 until n) {
+            val v = kw.stepMono(sin(2.0 * PI * 997.0 * i / sr))
+            sum += v * v
         }
-
-        // Separación de bandas a 60 Hz y 6000 Hz.
-        val lowSig = sineStereo(60.0, sr, sec = 0.5, amp = 0.5f)
-        val lowSplit = DjDsp.lr4ThreeBandStereo(lowSig, sr)
-        assertTrue(rmsRange(lowSplit.low, 8_000, lowSig.size / 2) > rmsRange(lowSplit.mid, 8_000, lowSig.size / 2) * 8.0)
-
-        val hiSig = sineStereo(6000.0, sr, sec = 0.5, amp = 0.5f)
-        val hiSplit = DjDsp.lr4ThreeBandStereo(hiSig, sr)
-        assertTrue(rmsRange(hiSplit.high, 8_000, hiSig.size / 2) > rmsRange(hiSplit.mid, 8_000, hiSig.size / 2) * 6.0)
-    }
-
-    @Test
-    fun bs1770LufsMatchesReferenceFullScaleSine() {
-        val sr = 48_000
-        val fullSine = sineStereo(997.0, sr, sec = 1.5, amp = 1.0f)
-        val lufs = DjDsp.integratedLufsStereo(fullSine, sr)
-        // ITU-R BS.1770-4: tono 997 Hz a 0 dBFS en 1 canal = -3.01 LKFS; en L+R dual-mono = ~0.00 LKFS.
-        assertEquals(0.0, lufs, 0.20)
-
-        val monoRef = FloatArray((sr * 1.5).roundToInt()) { i -> sin(2.0 * PI * 997.0 * i / sr).toFloat() }
-        assertEquals(-3.01, DjDsp.integratedLufsMono(monoRef, sr), 0.20)
-
-        val quiet = sineStereo(997.0, sr, sec = 1.5, amp = 0.1f)
-        val lufsQuiet = DjDsp.integratedLufsStereo(quiet, sr)
-        assertEquals(lufs - 20.0, lufsQuiet, 0.2)
+        assertEquals(-3.01, -0.691 + 10.0 * log10(sum / n), 0.05)
     }
 
     @Test
     fun fftDetectsExactDominantFrequencyBin() {
         val sr = 22_050
         val n = 2048
-        val fft = DjDsp.Radix2Fft(n)
+        val fft = Radix2Fft(n)
         val win = DjDsp.hannWindow(n)
         val frame = DoubleArray(n) { i -> sin(2.0 * PI * 440.0 * i / sr) * win[i] }
         val mag = DoubleArray(n / 2 + 1)
@@ -93,12 +67,12 @@ class DjDspTest {
         val src = sineStereo(440.0, sr, sec = 1.2, amp = 0.5f)
         val srcFrames = src.size / 2
         val speed = FloatArray(srcFrames) { 1.08f }
-        val stretched = DjDsp.timeStretchStereo(src, sr, speed)
+        val stretched = DjTimeStretch.timeStretchStereo(src, sr, speed)
         val outFrames = stretched.size / 2
         assertEquals(srcFrames / 1.08, outFrames.toDouble(), srcFrames * 0.03)
 
         // Verifica con FFT en el centro que el tono sigue siendo 440 Hz.
-        val fft = DjDsp.Radix2Fft(4096)
+        val fft = Radix2Fft(4096)
         val win = DjDsp.hannWindow(4096)
         val center = outFrames / 2 - 2048
         val frame = DoubleArray(4096) { i -> stretched[(center + i) * 2].toDouble() * win[i] }
@@ -110,13 +84,7 @@ class DjDspTest {
     }
 
     @Test
-    fun softClipLeavesNormalLevelsUntouched() {
-        // Antes un tanh sobre todo el puente: 0,5 salía a 0,467 y con tercer armónico.
-        for (x in listOf(0f, 0.1f, -0.25f, 0.5f, -0.8f, 0.89f)) assertEquals(x, DjDsp.softClip(x), 0f)
-        assertTrue(DjDsp.softClip(0.95f) in 0.9f..0.95f)
-        assertTrue(DjDsp.softClip(4f) <= 0.995f)
-        assertEquals(-DjDsp.softClip(1.2f), DjDsp.softClip(-1.2f), 0f)
-
+    fun limiterLeavesNormalLevelsUntouched() {
         // Un tono a media escala atraviesa el limitador sin armónicos.
         val sr = 48_000
         val tone = sineStereo(1_000.0, sr, sec = 0.5, amp = 0.5f)
@@ -127,28 +95,12 @@ class DjDspTest {
     }
 
     @Test
-    fun truePeakLimiterEnforcesCeilingAndKickCorrelationFindsOffset() {
+    fun truePeakLimiterEnforcesCeiling() {
         val sr = 48_000
         val loud = sineStereo(300.0, sr, sec = 0.4, amp = 1.8f)
         val limited = DjDsp.truePeakLimiterStereo(loud, sr, ceilingDb = -0.8)
         val maxAbs = limited.maxOf { abs(it) }
         assertTrue("Max peak should stay under 0.995 (got $maxAbs)", maxAbs <= 0.995f)
-
-        // Bombo sintético en Out a 1.0 s y en In adelantado +36 ms respecto al ancla -> detecta el lag.
-        val frames = sr * 4
-        val out = FloatArray(frames)
-        val inn = FloatArray(frames)
-        for (beat in listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)) {
-            val sOut = (beat * sr).toInt()
-            val sIn = ((beat + 0.036) * sr).toInt()
-            for (k in 0 until 2200) {
-                val kick = (exp(-k / 450.0) * sin(2.0 * PI * 62.0 * k / sr)).toFloat()
-                if (sOut + k < frames) out[sOut + k] += kick
-                if (sIn + k < frames) inn[sIn + k] += kick
-            }
-        }
-        val lag = DjDsp.kickCorrelationShiftMs(out, inn, sr, anchorOutFrame = (1.5 * sr).toInt(), anchorInFrame = (1.5 * sr).toInt())
-        assertEquals(36.0, lag, 6.0)
     }
 
     @Test
@@ -165,13 +117,13 @@ class DjDspTest {
             stereo[i * 2] = s
             stereo[i * 2 + 1] = s
         }
-        val ref12k = DjDsp.stereoToMono12k(stereo)
+        val ref12k = DjAlign.stereoToMono12k(stereo)
 
         // Simular que live(1000 ms) coincide con ref(1073.5 ms) -> shift esperado +73.5 ms.
-        val sr12 = DjDsp.SYNC_TAP_SAMPLE_RATE
+        val sr12 = DjAlign.SYNC_TAP_SAMPLE_RATE
         val shiftSamplesPos = ((73.5 / 1000.0) * sr12).toInt()
         val livePos = FloatArray(sr12) { k -> ref12k[((500 * sr12 / 1000) + shiftSamplesPos + k).coerceIn(0, ref12k.lastIndex)] }
-        val posRes = DjDsp.correlateShiftMs(
+        val posRes = DjAlign.correlateShiftMs(
             liveMono12k = livePos,
             liveOriginMs = 10_500L,
             refMono12k = ref12k,
@@ -186,7 +138,7 @@ class DjDspTest {
         // Simular desplazamiento negativo (-42 ms).
         val shiftSamplesNeg = ((-42.0 / 1000.0) * sr12).toInt()
         val liveNeg = FloatArray(sr12) { k -> ref12k[((800 * sr12 / 1000) + shiftSamplesNeg + k).coerceIn(0, ref12k.lastIndex)] }
-        val negRes = DjDsp.correlateShiftMs(
+        val negRes = DjAlign.correlateShiftMs(
             liveMono12k = liveNeg,
             liveOriginMs = 10_800L,
             refMono12k = ref12k,
@@ -200,7 +152,7 @@ class DjDspTest {
 
         // Silencio se rechaza limpio.
         val silence = FloatArray(sr12)
-        val silRes = DjDsp.correlateShiftMs(silence, 10_500L, ref12k, 10_000L, anchorMs = 10_700L)
+        val silRes = DjAlign.correlateShiftMs(silence, 10_500L, ref12k, 10_000L, anchorMs = 10_700L)
         assertTrue(silRes == null)
     }
 

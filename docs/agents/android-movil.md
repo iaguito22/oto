@@ -1,13 +1,12 @@
 # Android y enlace con el móvil
 
-Índice en `AGENTS.md`. Estados de 03–04/11/2026 (release 2.0.0); contrastar con el código.
+Índice en `AGENTS.md`. Pasos para compilar e instalar: skill `probar-movil`.
 
 ## Teléfono y herramientas
 
 - ADB local: `../tools/android-sdk/platform-tools/adb.exe`. Teléfono: Nothing Phone (2) A065; IP y puerto cambian. No escanear ni reinstalar otros dispositivos por suposición.
-- App habitual: `io.github.iaguito22.oto.debug`, variante `phone` con R8, NO depurable, 2.0.0 (código 14) instalada con `adb install -r`. Nunca desinstalarla ni sustituir sus DataStore/cookies.
+- App habitual: `io.github.iaguito22.oto.debug`, variante `phone` con R8, NO depurable, instalada con `adb install -r`. La versión puesta: `adb shell dumpsys package io.github.iaguito22.oto.debug | grep version`. Nunca desinstalarla ni sustituir sus DataStore/cookies.
 - El botón `ic_link_devices` está junto a Descargas en el menú DEL MÓVIL (no en la barra lateral de Windows). El menú, Ajustes y el aviso del ordenador abren la misma hoja `DevicesSheet` sobre el reproductor. La notificación conserva `DevicesActivity` como entrada independiente. En escritorio ambos modos usan `DevicesPane`.
-- El escáner/R8 se corrigió en Linux (`docs/historico/UNIFICACION.md`). Aquí se verificó el enlace físico por ADB reverse; no afirmar un nuevo escaneo óptico desde Windows.
 - Pruebas Android: `:app:assemblePhone`, `:app:testDebugUnitTest` (LibraryActions/Loop/Blur/SearchHarness).
 
 ## Firma y compilación de `phone`
@@ -38,7 +37,6 @@ $env:OTO_PHONE_KEYSTORE = (Resolve-Path ..\tools\signing\oto-mobile-linux.keysto
 ## Cola del PC desde el móvil
 
 - `MenuSheet` ofrece «Añadir a la cola del ordenador» en el menú de pulsación larga cuando `link.remote` está conectado. La canción se mueve al final del bloque añadido a mano, antes de la lista o radio. «Reproducir a continuación» y «Añadir a la cola» actúan sobre el reproductor que muestra el móvil. `MobileConnection.addToRemoteQueue` envía id/título/artista/portada y espera la respuesta; un error o desconexión se muestra en la hoja.
-- Pendiente: comprobarlo con los perfiles habituales vinculados desde Dispositivos.
 
 ## Lo que suena en el otro dispositivo (modo tipo Connect)
 
@@ -55,7 +53,6 @@ $env:OTO_PHONE_KEYSTORE = (Resolve-Path ..\tools\signing\oto-mobile-linux.keysto
 - Volumen entre equipos (25/11, sin probar en el teléfono): `PcPlayer` se declara reproductor remoto (`DeviceInfo.PLAYBACK_TYPE_REMOTE`, 25 pasos del 4 %), así Android manda las teclas de volumen del móvil al PC mientras suena allí (como Spotify Connect); lo pedido se mantiene 1,5 s frente al estado que llega. En el PC, en «Una ventana» y en modular (atajos Ctrl+↑/↓, opciones del reproductor y bandeja), con el móvil a la vista el volumen es el del móvil (orden «volume»).
 - Estado periódico (06/11): `StateOutbox` en `LocalLink` (ver su comentario). Los adaptadores reutilizan el JSONArray de la cola por identidad; `showRemote` reutiliza la lista parseada.
 - Carátula del PC en el móvil: `showRemote` la pide a `ARTWORK_PX` con `resize` (antes se veía la miniatura pequeña de la lista).
-- Probado con el Nothing real y el PC habitual: siguiente, pausa/reanudar, seek, elegir canción en el móvil (suena en el PC), «Traer aquí» y gota local. Cola habitual restaurada: 58 canciones, índice 17, 177107 ms, pausada.
 - Carátulas (26/11, sin probar en el teléfono): una que falla se vuelve a pedir sola (`ArtworkRetry`: 1 s, 2 s, 4 s… hasta 30 s, 12 veces, y enseguida con red nueva). En la app, `ui/RetryingImage` en lugar de `AsyncImage`. En la notificación y el reproductor del sistema, `ArtworkBitmapLoader` en las dos sesiones (Coil, la misma caché que la app). Antes, tras un fallo, no salía hasta que algo rehacía la pantalla o la notificación.
 
 ## Widgets, temporizador y cola (21/12, sin probar en el teléfono)

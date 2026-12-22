@@ -1,6 +1,5 @@
 package io.github.iaguito22.oto.desktop.playback
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

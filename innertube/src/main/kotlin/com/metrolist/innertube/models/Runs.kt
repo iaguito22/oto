@@ -28,33 +28,6 @@ fun List<Run>.splitBySeparator(): List<List<Run>> {
     return res
 }
 
-fun List<Run>.splitArtistsByConjunction(): List<Run> {
-    val result = mutableListOf<Run>()
-    val words = ArtistConjunctions.conjunctions
-    val conjunctionPattern = ArtistConjunctions.pattern()
-    forEach { run ->
-        val text = run.text
-        if (text.contains(conjunctionPattern)) {
-            val parts = text.split(conjunctionPattern)
-            parts.forEachIndexed { index, part ->
-                if (part.isNotBlank()) {
-                    result.add(Run(part.trim(), if (index == 0) run.navigationEndpoint else null))
-                }
-            }
-        } else {
-            val trimmed = text.trim()
-            if (trimmed.equals("&", ignoreCase = true) ||
-                trimmed == "•" ||
-                words.any { trimmed.equals(it, ignoreCase = true) }
-            ) {
-            } else {
-                result.add(run)
-            }
-        }
-    }
-    return result
-}
-
 object ArtistConjunctions {
     @Volatile
     private var cachedWords: List<String> = listOf("and")
@@ -69,8 +42,6 @@ object ArtistConjunctions {
             cachedWords = value
             cachedPattern = compilePattern(value)
         }
-
-    internal fun pattern(): Regex = cachedPattern
 
     private fun compilePattern(words: List<String>): Regex = Regex(
         if (words.isNotEmpty()) " (${words.joinToString("|") { Regex.escape(it) }}) | & "

@@ -115,18 +115,6 @@ data class PodcastItem(
     override val shareLink: String
         get() = "https://music.youtube.com/playlist?list=$id"
 
-    fun asPlaylistItem() = PlaylistItem(
-        id = id,
-        title = title,
-        author = author,
-        songCountText = episodeCountText,
-        thumbnail = thumbnail,
-        playEndpoint = playEndpoint,
-        shuffleEndpoint = shuffleEndpoint,
-        radioEndpoint = null,
-        isEditable = false,
-        isPodcast = true
-    )
 }
 
 data class EpisodeItem(
@@ -147,19 +135,6 @@ data class EpisodeItem(
     override val shareLink: String
         get() = "https://music.youtube.com/watch?v=$id"
 
-    fun asSongItem() = SongItem(
-        id = id,
-        title = title,
-        artists = listOfNotNull(author),
-        album = podcast,
-        duration = duration,
-        thumbnail = thumbnail,
-        explicit = explicit,
-        endpoint = endpoint,
-        isEpisode = true,
-        libraryAddToken = libraryAddToken,
-        libraryRemoveToken = libraryRemoveToken,
-    )
 }
 
 fun <T : YTItem> List<T>.filterExplicit(enabled: Boolean = true) =

@@ -227,13 +227,6 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         }
     }
 
-    /** La copia, buscándola entre tus listas de YouTube Music por su nombre. */
-    private suspend fun findManifest(): String? {
-        var id: String? = null
-        library { if (it.title == MANIFEST_TITLE) id = it.id.removePrefix("VL"); id != null }
-        return id
-    }
-
     /** Las listas de Oto de la cuenta: las que llevan su [ListMeta] en la descripción. */
     private suspend fun scan(): List<Found> {
         _state.value = CloudState.Working("Buscando tus listas")
@@ -244,11 +237,6 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
             val raw = YouTube.browseRaw("VL$yt").getOrElse { Timber.w(it, "copia: leer %s", yt); return@mapNotNull null }
             ListMeta.find(raw)?.let { Found(yt, p.title, it, described = true) }
         }
-    }
-
-    private suspend fun readManifest(id: String): Manifest? {
-        val raw = YouTube.browseRaw("VL$id").getOrThrow()
-        return MANIFEST_REGEX.find(raw)?.value?.let(Manifest::decode)
     }
 
     // ---- Lo subido, en Prefs ----
@@ -280,9 +268,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         const val CHUNK = 100
         const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
         const val MANIFEST_TITLE = OTO_MANIFEST_TITLE
-        const val MANIFEST_NOTE = "Oto guarda aquí cómo tienes tus listas (carpetas, fijadas, orden). No la borres. "
         const val LIST_NOTE = OTO_LIST_NOTE
-        val MANIFEST_REGEX = Regex(Regex.escape(Manifest.PREFIX) + "[A-Za-z0-9_-]+")
     }
 }
 

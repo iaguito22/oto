@@ -141,7 +141,7 @@ class VoiceSubBassTest {
         val (_, stA) = trackA(12.0, leak = 0.08)
         val voice = stA.vocals.copyOf()
         val bass = stA.instrumental.copyOf()
-        val moved = DjBridgeRenderer.returnVoiceSubBass(voice, bass, sr)
+        val moved = returnVoiceSubBass(voice, bass, sr)
         assertTrue("movido $moved", moved > 0.8)
         var worst = 0f
         for (i in voice.indices) worst = maxOf(worst, abs(voice[i] + bass[i] - (stA.vocals[i] + stA.instrumental[i])))
@@ -157,7 +157,7 @@ class VoiceSubBassTest {
         val (_, stA) = trackA(12.0, leak = 0.0, lowVoiceHz = 65.0)
         val voice = stA.vocals.copyOf()
         val bass = stA.instrumental.copyOf()
-        val moved = DjBridgeRenderer.returnVoiceSubBass(voice, bass, sr)
+        val moved = returnVoiceSubBass(voice, bass, sr)
         assertTrue("movido $moved", moved == 0.0)
         assertTrue(voice.contentEquals(stA.vocals) && bass.contentEquals(stA.instrumental))
     }

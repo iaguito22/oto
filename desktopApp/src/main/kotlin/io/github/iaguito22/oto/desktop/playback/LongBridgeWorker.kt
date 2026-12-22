@@ -1,9 +1,9 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
-import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.DjTempoMatch
 import io.github.iaguito22.oto.dj.LyricLoopPlanSpec
 import io.github.iaguito22.oto.dj.MixPrepStage
@@ -78,7 +78,7 @@ internal fun bridgeSyncRef(r: RenderedDjBridge, sliceB: DecodedSlice): Pair<Floa
     val syncStartFrame = (((bAnchorMs - sliceB.originMs) / 1000.0) * r.sampleRate).roundToInt().coerceIn(0, totalBFrames)
     val syncEndFrame = (((r.endBTrackMs - sliceB.originMs) / 1000.0) * r.sampleRate).roundToInt()
         .coerceIn(syncStartFrame, totalBFrames)
-    return DjDsp.stereoToMono12k(sliceB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to bAnchorMs
+    return DjAlign.stereoToMono12k(sliceB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to bAnchorMs
 }
 
 /** Un DJ Club largo que renderizar en [LongBridgeWorker]. */

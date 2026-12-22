@@ -122,7 +122,7 @@ class LayeredEntryTest {
         // 28 s entero dejó sin memoria al banco de escucha, 11/12). Desde el 12/12 el tramo llega hasta que la música de A
         // acaba de irse (dos compases tras entrar la de B): unos 17 pulsos.
         val beatFrames = (60.0 / bpm * sr).toInt()
-        val l = DjBridgeRenderer.Layers(sr, 60_000.0 / bpm, 12 * beatFrames, 28 * sr)
+        val l = Layers(sr, 60_000.0 / bpm, 12 * beatFrames, 28 * sr)
         assertEquals("los golpes de B, un compás después de sus graves", l.bass + 4 * l.beat, l.drumsIn)
         assertEquals("su resto, otro compás después", l.bass + 8 * l.beat, l.musicIn)
         assertTrue("tramo separado de ${(l.splitTo - l.splitFrom) / beatFrames} pulsos", l.splitTo - l.splitFrom <= 18 * beatFrames)
@@ -137,7 +137,7 @@ class LayeredEntryTest {
      */
     @Test
     fun aLetsGoOfItsInstrumentalSlowly() {
-        val l = DjBridgeRenderer.Layers(sr, 60_000.0 / bpm, 12 * beat, 28 * sr)
+        val l = Layers(sr, 60_000.0 / bpm, 12 * beat, 28 * sr)
         val bar = 4 * l.beat
         assertEquals("graves de A fuera en el cambio", 0f, l.down(l.bass, l.bass), 1e-4f)
         assertTrue("golpes de A a mitad del compás del cambio: ${l.aDrums(l.bass + bar / 2)}", l.aDrums(l.bass + bar / 2) > 0.4f)
@@ -161,7 +161,7 @@ class LayeredEntryTest {
         val r = DjBridgeRenderer.renderSliceBridge(s, mixA, ORIGIN_A, mixB, ORIGIN_B, stemsA = stA, stemsB = stB)
         val from = r.preRollFrames
         val frames = (durMs * sr / 1000L).toInt()
-        val swap = DjBridgeRenderer.Layers(sr, 60_000.0 / bpm, (0.40f * (frames - 1)).toInt(), frames).bass
+        val swap = Layers(sr, 60_000.0 / bpm, (0.40f * (frames - 1)).toInt(), frames).bass
         val to = from + swap - beat
         val bass = perBeat(r.stereoPcm, from, to, 82.0)
         val hats = perBeat(r.stereoPcm, from, to, 9_000.0)
@@ -185,7 +185,7 @@ class LayeredEntryTest {
      */
     @Test
     fun aLetsGoAtOnceWhenBDropsIn() {
-        val l = DjBridgeRenderer.Layers(sr, 60_000.0 / bpm, 12 * beat, 28 * sr, dropB = true)
+        val l = Layers(sr, 60_000.0 / bpm, 12 * beat, 28 * sr, dropB = true)
         val bar = 4 * l.beat
         assertEquals(0f, l.aDrums(l.bass), 1e-4f)
         assertEquals(0f, l.aDrums(l.bass + bar / 2), 1e-4f)

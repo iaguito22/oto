@@ -3,7 +3,6 @@ package io.github.iaguito22.oto.dj
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -27,9 +26,8 @@ class PercussiveSplitTest {
             tone[f * 2] = s; tone[f * 2 + 1] = s
         }
         val mix = FloatArray(n * 2) { clicks[it] + tone[it] }
-        val (drums, rest) = DjDsp.percussiveSplitStereo(mix, sr)
-        // Exacto: golpes + resto = original.
-        for (i in mix.indices) assertTrue(abs(drums[i] + rest[i] - mix[i]) < 1e-4f)
+        val drums = DjDsp.percussiveStereo(mix, sr)
+        val rest = FloatArray(mix.size) { mix[it] - drums[it] }
         fun rms(x: FloatArray, from: Int, to: Int) = sqrt((from until to).sumOf { (x[it] * x[it]).toDouble() } / (to - from))
         fun corr(x: FloatArray, y: FloatArray): Double {
             var xy = 0.0; var xx = 0.0; var yy = 0.0

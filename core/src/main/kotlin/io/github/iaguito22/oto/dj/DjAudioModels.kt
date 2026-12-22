@@ -1,13 +1,10 @@
 package io.github.iaguito22.oto.dj
 
-import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -200,60 +197,7 @@ object DjHarmonic {
         return KeyResult(bestName, bestCamelot, conf)
     }
 
-    /** Variante sin asignación de `DoubleArray` cuando el croma viene en `List<Float>`. */
-    fun estimateKey(chroma: List<Float>): KeyResult {
-        if (chroma.size != 12) return KeyResult("", "", 0.0)
-        var normSq = 0.0
-        for (i in 0 until 12) {
-            val v = chroma[i].toDouble()
-            normSq += v * v
-        }
-        val norm = sqrt(normSq)
-        if (norm <= 1e-8) return KeyResult("", "", 0.0)
-        val invNorm = 1.0 / norm
-        var vecMean = 0.0
-        for (i in 0 until 12) vecMean += chroma[i].toDouble() * invNorm
-        vecMean /= 12.0
-        val centered = DoubleArray(12)
-        var dV = 0.0
-        for (i in 0 until 12) {
-            val v = chroma[i].toDouble() * invNorm - vecMean
-            centered[i] = v
-            dV += v * v
-        }
-        val sqrtDv = sqrt(dV)
-
-        var bestName = ""
-        var bestCamelot = ""
-        var bestCorr = -1.0
-        var secondCorr = -1.0
-
-        fun testTemplates(profCentered: DoubleArray, profNorm: Double, names: Array<String>, suffix: String) {
-            val denom = sqrtDv * profNorm + 1e-9
-            for (root in 0 until 12) {
-                var num = 0.0
-                for (i in 0 until 12) {
-                    val idx = root + i
-                    num += centered[if (idx >= 12) idx - 12 else idx] * profCentered[i]
-                }
-                val corr = num / denom
-                if (corr > bestCorr) {
-                    secondCorr = bestCorr
-                    bestCorr = corr
-                    bestName = NOTE_NAMES[root] + suffix
-                    bestCamelot = names[root]
-                } else if (corr > secondCorr) {
-                    secondCorr = corr
-                }
-            }
-        }
-
-        testTemplates(BLENDED_MAJOR_CENTERED, BLENDED_MAJOR_NORM, MAJOR_CAMELOT, " maj")
-        testTemplates(BLENDED_MINOR_CENTERED, BLENDED_MINOR_NORM, MINOR_CAMELOT, " min")
-        val margin = (bestCorr - max(0.0, secondCorr)).coerceIn(0.0, 0.5)
-        val conf = ((bestCorr * 0.72 + margin * 1.15)).coerceIn(0.0, 1.0)
-        return KeyResult(bestName, bestCamelot, conf)
-    }
+    fun estimateKey(chroma: List<Float>): KeyResult = estimateKey(DoubleArray(chroma.size) { chroma[it].toDouble() })
 
     /** Distancia circular en la rueda Camelot (0 = idéntica, 1 = compatible directa, >=4 = choque armónico). */
     fun camelotDistance(c1: String, c2: String): Int {

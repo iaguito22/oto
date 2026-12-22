@@ -4,6 +4,8 @@ import io.github.iaguito22.oto.LIKED_ID
 import io.github.iaguito22.oto.LocalPlaylist
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import io.github.iaguito22.oto.Shelved
+import io.github.iaguito22.oto.shelfOf
 
 class LibraryShelfTest {
     private fun list(id: String, folder: String? = null) = LocalPlaylist(id, id, emptyList(), folder = folder)

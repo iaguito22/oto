@@ -1,13 +1,11 @@
 package io.github.iaguito22.oto.ui.isla
 
-import android.icu.text.BreakIterator
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -42,7 +40,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,7 +52,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -80,7 +76,6 @@ import io.github.iaguito22.oto.R
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -107,11 +102,22 @@ import io.github.iaguito22.oto.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import io.github.iaguito22.oto.ui.LyricRow
+import io.github.iaguito22.oto.ui.LyricsClock
+import io.github.iaguito22.oto.ui.rowsOf
+import io.github.iaguito22.oto.ui.spread
+import io.github.iaguito22.oto.ui.groupsOf
+import io.github.iaguito22.oto.ui.piecesOf
+import io.github.iaguito22.oto.ui.PieceBoxes
+import io.github.iaguito22.oto.ui.fillX
+import io.github.iaguito22.oto.ui.GapDots
+import io.github.iaguito22.oto.ui.EaseOutQuart
+import io.github.iaguito22.oto.ui.EaseOutExpo
+import io.github.iaguito22.oto.ui.Overshoot
 
 /** La letra de una canción en concreto: así nunca se pinta la de la anterior mientras llega la nueva. */
 private data class Loaded(val id: String?, val lyrics: Lyrics?)
@@ -208,36 +214,6 @@ private fun PlainLyrics(q: LyricsQuery, l: Lyrics.Plain) {
         }
         Source(l.source, synced = false)
         OtherLyrics(q, l)
-    }
-}
-
-/** El reloj de la letra: la posición del reproductor interpolada por fotograma, para que nada vaya a saltos. */
-@Stable
-private class LyricsClock {
-    var ms by mutableLongStateOf(0L)
-}
-
-/** Una fila de la letra: una línea cantada o una pausa larga (tres puntos). */
-private sealed interface Row {
-    val start: Long
-    val end: Long
-
-    data class Sung(val line: Line) : Row {
-        override val start get() = line.start
-        override val end get() = line.end
-    }
-
-    data class Gap(override val start: Long, override val end: Long) : Row
-}
-
-private fun rowsOf(lines: List<Line>): List<Row> = buildList {
-    val first = lines.firstOrNull() ?: return@buildList
-    if (first.start > GAP_INTRO_MS) add(Row.Gap(0, first.start))
-    lines.forEachIndexed { i, l ->
-        add(Row.Sung(l))
-        val next = lines.getOrNull(i + 1) ?: return@forEachIndexed
-        val sungEnd = max(l.words.lastOrNull()?.end ?: l.end, l.bg.lastOrNull()?.end ?: 0)
-        if (next.start - sungEnd > GAP_MS) add(Row.Gap(sungEnd + 400, next.start))
     }
 }
 
@@ -358,14 +334,14 @@ private fun SyncedLyrics(q: LyricsQuery, l: Lyrics.Synced, playing: Boolean, con
     ) {
         itemsIndexed(
             rows,
-            key = { i, r -> if (r is Row.Gap) "g:$i:${r.start}" else "s:$i:${r.start}" },
-            contentType = { _, r -> if (r is Row.Gap) 0 else 1 },
+            key = { i, r -> if (r is LyricRow.Gap) "g:$i:${r.start}" else "s:$i:${r.start}" },
+            contentType = { _, r -> if (r is LyricRow.Gap) 0 else 1 },
         ) { i, row ->
             val dist = if (active < 0) i + 1 else i - active
             val cascade = remember { System.nanoTime() - openedAt < CASCADE_WINDOW_NS }
             when (row) {
-                is Row.Gap -> Box(Modifier.padding(horizontal = EDGE)) { GapDots(row, dist == 0, clock) }
-                is Row.Sung -> SungLine(row.line, dist, if (cascade) i - max(firstActive, 0) else null, fetched?.get(row.line.text), romanize, clock, measurer, toggleRom) {
+                is LyricRow.Gap -> Box(Modifier.padding(horizontal = EDGE)) { GapDots(row, dist == 0, clock, Oto.colors.text) }
+                is LyricRow.Sung -> SungLine(row.line, dist, if (cascade) i - max(firstActive, 0) else null, fetched?.get(row.line.text), romanize, clock, measurer, toggleRom) {
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     connection.seekTo((row.line.start - lead).coerceAtLeast(0))
                     userAt = 0
@@ -528,94 +504,6 @@ private fun Words(
     }
 }
 
-/** La pronunciación se rellena a la vez que la voz: de su primera a su última sílaba, repartida por letras. */
-private fun spread(text: String, start: Long, end: Long): List<Word> {
-    val parts = text.split(' ').filter { it.isNotEmpty() }
-    val total = parts.sumOf { it.length }.coerceAtLeast(1)
-    var acc = 0
-    return parts.mapIndexed { i, p ->
-        val s = start + (end - start) * acc / total
-        acc += p.length
-        Word(s, start + (end - start) * acc / total, p, i < parts.lastIndex)
-    }
-}
-
-// Una palabra puede venir en varias sílabas: van juntas (no se parten) hasta el espacio. El japonés y el chino
-// se pueden partir en cualquier sitio.
-// Una palabra en katakana partida en sílabas («ミス» «テリ» «アス») tampoco se parte.
-private val CJK_CHAR = Regex("[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]")
-private val KATAKANA = Regex("^[\\u30a0-\\u30ff]+$")
-
-private fun groupsOf(words: List<Word>): List<List<Word>> {
-    val out = ArrayList<List<Word>>()
-    var cur = ArrayList<Word>()
-    words.forEachIndexed { i, w ->
-        cur += w
-        val next = words.getOrNull(i + 1)
-        val katakanaWord = next != null && KATAKANA.matches(w.text) && KATAKANA.matches(next.text)
-        if (w.space || (CJK_CHAR.containsMatchIn(w.text) && !katakanaWord)) { out += cur; cur = ArrayList() }
-    }
-    if (cur.isNotEmpty()) out += cur
-    return out
-}
-
-/**
- * Un trozo de una palabra encendida: una letra (con [letter]) o una sílaba entera. [from] y [to] son su sitio en el
- * texto de la palabra; [weights], lo que pesa cada carácter al rellenarse (los signos poco).
- */
-private class Piece(val from: Int, val to: Int, val start: Long, val end: Long, val weights: FloatArray, val weightSum: Float, val letter: Boolean)
-
-private val ONE_WEIGHT = floatArrayOf(1f)
-
-/**
- * Los trozos de una palabra. Con [letters], cada sílaba se reparte en letras como en el tema de Spotify del PC: los
- * signos pesan poco y, si la sílaba se alarga, la última letra se queda con el resto. El japonés, el chino y el
- * coreano, y lo de un solo carácter, no se parten.
- */
-private fun piecesOf(g: List<Word>, letters: Boolean): List<Piece> {
-    val out = ArrayList<Piece>()
-    var offset = 0
-    for (w in g) {
-        val text = w.text
-        val d = max(1L, w.end - w.start)
-        val ws = FloatArray(text.length) { if (text[it].isLetterOrDigit()) 1f else 0.3f }
-        if (d > 800 && ws.isNotEmpty()) ws[ws.lastIndex] *= 1 + min(2.5f, (d - 800) / 600f)
-        val marks = graphemes(text)
-        if (!letters || marks.size < 3 || CJK_CHAR.containsMatchIn(text)) {
-            if (text.isNotEmpty()) out += Piece(offset, offset + text.length, w.start, w.end, ws, ws.sum(), letter = false)
-        } else {
-            // Una letra con su tilde aparte (dos caracteres) pesa lo de su base, y el estirón de la última va con ella.
-            val pw = FloatArray(marks.size - 1) { k -> (marks[k] until marks[k + 1]).maxOf { ws[it] } }
-            val sum = pw.sum()
-            var acc = 0f
-            for (k in pw.indices) {
-                val s = w.start + (d * acc / sum).toLong()
-                acc += pw[k]
-                out += Piece(offset + marks[k], offset + marks[k + 1], s, w.start + (d * acc / sum).toLong(), ONE_WEIGHT, 1f, letter = true)
-            }
-        }
-        offset += text.length
-    }
-    return out
-}
-
-/** Dónde empieza cada letra tal como se ve (una «é» escrita como «e» + tilde es una), y el final. */
-private fun graphemes(text: String): IntArray {
-    var simple = true
-    for (i in 0 until text.length) {
-        val c = text[i].code
-        if (c > 0x02FF || c in 0x0300..0x036F) { simple = false; break }
-    }
-    if (simple) return IntArray(text.length + 1) { it }
-    val bi = BreakIterator.getCharacterInstance().apply { setText(text) }
-    val list = ArrayList<Int>(text.length + 1)
-    var pos = bi.first()
-    while (pos != BreakIterator.DONE) { list.add(pos); pos = bi.next() }
-    return list.toIntArray()
-}
-
-private class PieceBoxes(val left: FloatArray, val top: FloatArray, val width: FloatArray, val height: FloatArray)
-
 @Composable
 private fun LitWord(g: List<Word>, text: String, style: TextStyle, color: Color, clock: LyricsClock, measurer: TextMeasurer, rise: Boolean, letters: Boolean, modifier: Modifier) {
     val pieces = remember(g, letters) { piecesOf(g, letters) }
@@ -689,55 +577,9 @@ private fun LitWord(g: List<Word>, text: String, style: TextStyle, color: Color,
     )
 }
 
-/** Hasta dónde llega el relleno dentro del trozo, en px: el progreso repartido por letras según su peso. */
-private fun fillX(f: Float, weights: FloatArray, weightSum: Float, layout: TextLayoutResult, width: Float): Float {
-    val target = f * weightSum
-    var acc = 0f
-    for (i in weights.indices) {
-        if (acc + weights[i] >= target) {
-            val box = layout.getBoundingBox(i)
-            val frac = if (weights[i] > 0) (target - acc) / weights[i] else 1f
-            return lerp(box.left, box.right, frac) + 0.12f * width * f
-        }
-        acc += weights[i]
-    }
-    return width * 1.12f
-}
-
-/** Una pausa larga: tres puntos que se llenan poco a poco y respiran; solo ocupan sitio mientras suena la pausa. */
-@Composable
-private fun GapDots(gap: Row.Gap, active: Boolean, clock: LyricsClock) {
-    val c = Oto.colors
-    val h by animateDpAsState(if (active) 46.dp else 0.dp, tween(Motion.SPATIAL_FAST, easing = Motion.Standard), label = "gap")
-    val shown by animateFloatAsState(if (active) 1f else 0f, tween(Motion.SPATIAL_FAST), label = "gapAlpha")
-    Box(
-        Modifier
-            .size(64.dp, h)
-            .graphicsLayer { alpha = shown }
-            .drawBehind {
-                if (!active && shown == 0f) return@drawBehind
-                val t = clock.ms
-                val p = ((t - gap.start).toFloat() / max(1L, gap.end - gap.start)).coerceIn(0f, 1f)
-                // Al final se encogen de golpe, como quien toma aire antes de la frase.
-                val out = ((gap.end - t) / 420f).coerceIn(0f, 1f)
-                val breathe = 1f + 0.08f * sin(t / 1000f * 2f * PI.toFloat() * 0.8f)
-                val r = 5.dp.toPx() * breathe * lerp(0.4f, 1f, out)
-                val step = 18.dp.toPx()
-                for (k in 0..2) {
-                    val fk = ((p * 3f) - k).coerceIn(0f, 1f)
-                    drawCircle(c.text.copy(alpha = lerp(0.28f, 1f, fk)), r, Offset(r + 4.dp.toPx() + k * step, size.height / 2))
-                }
-            },
-    )
-}
-
 private val LYRIC = TextStyle(fontFamily = OtoType.lyric.fontFamily, fontWeight = FontWeight.Bold, fontSize = 25.sp, lineHeight = 31.sp, letterSpacing = (-0.3).sp)
 private val BG = LYRIC.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
 private val ROM = LYRIC.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
-
-private val EaseOutQuart = CubicBezierEasing(0.25f, 1f, 0.5f, 1f)
-private val EaseOutExpo = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-private val Overshoot = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
 
 // La letra exacta parece ir atrasada al leerla: va un poco por delante (en el tema de Spotify, 250 ms).
 // Como en el tema de Spotify del PC (LYR_LEAD): la letra exacta, al leerla, parece ir atrasada.
@@ -760,5 +602,3 @@ private const val USER_HOLD_MS = 2500L
 // Las líneas que se componen en este rato tras abrirse la letra entran en cascada.
 private const val CASCADE_WINDOW_NS = 400_000_000L
 private const val ROM_MS = 420
-private const val GAP_MS = 6000L
-private const val GAP_INTRO_MS = 3500L

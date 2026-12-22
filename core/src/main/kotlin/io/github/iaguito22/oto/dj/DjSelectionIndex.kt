@@ -2,7 +2,6 @@ package io.github.iaguito22.oto.dj
 
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -51,19 +50,8 @@ data class DjSelectionSummary(
             vocalDensity = vocalDensity,
         )
 
-    fun toVibeScore(baseTags: Set<String> = emptySet()): VibeScore {
-        val loudnessNorm = ((rmsDb + 26.0) / 20.0).coerceIn(0.0, 1.0)
-        val tempoNorm = bpm?.let { ((it - 68.0) / 86.0).coerceIn(0.0, 1.0) } ?: 0.45
-        val compressionNorm = (1.0 - (dynamicRangeDb - 4.0) / 16.0).coerceIn(0.0, 1.0)
-        val energy = (0.38 * loudnessNorm + 0.28 * beatStrength + 0.22 * tempoNorm + 0.12 * compressionNorm)
-            .coerceIn(0.05, 0.98)
-        val chill = (0.42 * (1.0 - energy) + 0.30 * (1.0 - beatStrength) + 0.28 * (1.0 - compressionNorm))
-            .coerceIn(0.05, 0.98)
-        val steadyDynamics = (1.0 - abs(dynamicRangeDb - 9.0) / 14.0).coerceIn(0.0, 1.0)
-        val focus = (0.45 * steadyDynamics + 0.35 * (1.0 - beatStrength * 0.8) + 0.20 * (1.0 - loudnessNorm * 0.5))
-            .coerceIn(0.05, 0.98)
-        return VibeScore(energy = energy, chill = chill, focus = focus, tags = baseTags)
-    }
+    fun toVibeScore(baseTags: Set<String> = emptySet()): VibeScore =
+        vibeScoreOf(rmsDb, bpm, beatStrength, dynamicRangeDb, baseTags)
 
     fun toJson(): JSONObject = JSONObject().apply {
         if (bpm != null) put("b", r2(bpm))
@@ -279,91 +267,9 @@ data class DjSelectionSummary(
  * Índice persistente en memoria de [DjSelectionSummary] (`selection-index.json`), paralelo a [DjTempoIndex].
  * Permite al DJ evaluar cientos/miles de temas en < 5 ms sin leer JSONs completos ni provocar thrashing del LRU.
  */
-class DjSelectionIndex(private val file: File?) {
-    private val map = ConcurrentHashMap<String, DjSelectionSummary>()
-    private val lock = Any()
-    @Volatile private var loaded = false
-    @Volatile private var dirty = false
-
-    fun get(trackId: String): DjSelectionSummary? {
-        loadIfNeeded()
-        return map[trackId]
-    }
-
-    fun offer(summary: DjSelectionSummary?): Boolean {
-        if (summary == null) return false
-        loadIfNeeded()
-        synchronized(lock) {
-            val old = map[summary.trackId]
-            if (old == summary) return false
-            map[summary.trackId] = summary
-            dirty = true
-            trim()
-            return true
-        }
-    }
-
-    fun save() {
-        val f = file ?: return
-        if (!dirty) return
-        synchronized(lock) {
-            if (!dirty) return
-            runCatching {
-                f.parentFile?.mkdirs()
-                val tmp = File(f.parentFile, f.name + ".tmp")
-                tmp.bufferedWriter(Charsets.UTF_8).use { w ->
-                    w.write("{\"format\":")
-                    w.write(FORMAT.toString())
-                    w.write(",\"items\":{")
-                    var first = true
-                    for ((id, s) in map) {
-                        if (!first) w.append(',')
-                        first = false
-                        w.write(JSONObject.quote(id))
-                        w.append(':')
-                        w.write(s.toJson().toString())
-                    }
-                    w.write("}}")
-                }
-                val ok = runCatching {
-                    java.nio.file.Files.move(
-                        tmp.toPath(),
-                        f.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                    )
-                }.recoverCatching {
-                    java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                }.isSuccess
-                if (ok) dirty = false
-            }
-        }
-    }
-
-    private fun loadIfNeeded() {
-        if (loaded) return
-        synchronized(lock) {
-            if (loaded) return
-            runCatching {
-                val f = file?.takeIf { it.exists() } ?: return@runCatching
-                val root = JSONObject(f.readText())
-                if (root.optInt("format", 0) != FORMAT) return@runCatching
-                val items = root.optJSONObject("items") ?: return@runCatching
-                for (k in items.keys()) {
-                    items.optJSONObject(k)?.let { DjSelectionSummary.fromJson(k, it) }?.let { map[k] = it }
-                }
-            }
-            loaded = true
-        }
-    }
-
-    private fun trim() {
-        if (map.size <= MAX_ENTRIES) return
-        map.values.sortedBy { it.analyzedAt }.take(map.size - MAX_ENTRIES).forEach { map.remove(it.trackId) }
-    }
-
-    companion object {
-        const val FORMAT = 1
-        private const val MAX_ENTRIES = 6_000
-    }
+class DjSelectionIndex(file: File?) : DjProfileIndex<DjSelectionSummary>(
+    file, format = 1, id = { it.trackId }, at = { it.analyzedAt }, write = { it.toJson() }, read = DjSelectionSummary::fromJson,
+) {
+    fun offer(summary: DjSelectionSummary?): Boolean =
+        summary != null && update(summary.trackId) { summary }
 }

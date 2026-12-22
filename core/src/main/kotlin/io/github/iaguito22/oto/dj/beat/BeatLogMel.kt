@@ -1,6 +1,6 @@
 package io.github.iaguito22.oto.dj.beat
 
-import io.github.iaguito22.oto.dj.DjDsp
+import io.github.iaguito22.oto.dj.Radix2Fft
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -16,7 +16,7 @@ import kotlin.math.min
  * Guarda las tramas (no el audio): unos 6 MB por canción de 4 minutos.
  */
 internal class BeatLogMel {
-    private val fft = DjDsp.Radix2Fft(N_FFT)
+    private val fft = Radix2Fft(N_FFT)
     private val windowed = DoubleArray(N_FFT)
     private val mag = DoubleArray(N_FFT / 2 + 1)
 

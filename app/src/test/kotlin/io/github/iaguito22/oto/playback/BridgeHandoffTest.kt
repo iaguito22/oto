@@ -23,7 +23,7 @@ class BridgeHandoffTest {
         // El reloj sigue en 30909, pero las muestras tras recolocar B van 60 ms por delante.
         val live = ref.copyOfRange(720, ref.size)
         sync.afterSeek {
-            val result = io.github.iaguito22.oto.dj.DjDsp.correlateShiftMs(live, 30609L, ref, 30609L, 30909L)
+            val result = io.github.iaguito22.oto.dj.DjAlign.correlateShiftMs(live, 30609L, ref, 30609L, 30909L)
             Math.round(requireNotNull(result).first)
         }
         assertEquals(30849L, 30909L - sync.shiftMs)

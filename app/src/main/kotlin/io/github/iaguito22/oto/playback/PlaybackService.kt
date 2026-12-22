@@ -40,7 +40,6 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
-import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -50,12 +49,9 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.models.Artist
-import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.DEFAULT_SMART_MIX_SECONDS
 import io.github.iaguito22.oto.DEFAULT_STEM_MIX
 import io.github.iaguito22.oto.SmartMixMode
-import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.MainActivity
 import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.QualityMode
@@ -421,7 +417,6 @@ class PlaybackService : MediaLibraryService() {
             sliceDecoder = sliceDecoder,
             stemSeparator = stemSeparator,
             stemsAllowed = { stemMixMode.allows(dj != null) },
-            isSlot01Locked = { id -> dj?.isBridgeLocked(id) == true },
             cacheKeyFor = ::bridgeCacheKey,
             gainFor = ::gainForTrack,
             bridgeCacheDir = File(cacheDir, "dj_bridges"),
@@ -1994,7 +1989,7 @@ class PlaybackService : MediaLibraryService() {
     /**
      * Con stems, el plan se queda con ellos si llegan a su propio pre-roll ([StemDeadline]): cuenta lo ya separado (la
      * caché en disco, también lo adelantado por [lookaheadStems]) y lo que tarda el resto con lo medido en este móvil.
-     * Antes se exigía que lo que quedaba de A diese para la peor mezcla posible (`StemTiming.canPlanStems`), y una
+     * Antes se exigía que lo que quedaba de A diese para la peor mezcla posible, y una
      * canción que entraba tarde se quedaba sin stems aunque ya estuvieran separados.
      */
     private inline fun withStemDeadline(
@@ -2757,15 +2752,6 @@ class PlaybackService : MediaLibraryService() {
     private fun cancelShortlistPrefetch() {
         pauseShortlistPrefetch()
         djShortlist = emptyList()
-    }
-
-    /** Conserva el prefijo preparado: solo se revisa la última, además de proteger el puente del reproductor. */
-    private fun protectedDjIds(d: Dj): Set<String> {
-        val at = player.currentMediaItemIndex
-        return androidDjTempoProtected(
-            (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId },
-            at, d.nextUp().map { it.track.id }, lookaheadPinnedId,
-        )
     }
 
     /** Revisa por tempo tras analizar una precargada; en red medida con ahorro de datos no precarga sustitutas. */

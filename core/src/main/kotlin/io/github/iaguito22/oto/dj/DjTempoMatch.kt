@@ -48,7 +48,7 @@ object DjTempoMatch {
     const val MAX_RATIO = 1.0 + MAX_STRETCH_INSTRUMENTAL_PCT / 100.0
 
     /**
-     * Por debajo de esto B no se estira (va a 1×). Mismo umbral en planificador, renderizador y `DjDsp.timeStretchStereo`:
+     * Por debajo de esto B no se estira (va a 1×). Mismo umbral en planificador, renderizador y `DjTimeStretch.timeStretchStereo`:
      * con 0,1 % la deriva en 14 s de cruce es de ~14 ms, inaudible.
      */
     const val STRETCH_EPS = 0.001

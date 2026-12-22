@@ -19,6 +19,8 @@ import io.github.iaguito22.oto.playback.NowPlaying
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import timber.log.Timber
+import io.github.iaguito22.oto.Shelved
+import io.github.iaguito22.oto.shelfOf
 
 /** Lo escrito, palabra a palabra: sin tildes, mayúsculas ni signos. */
 private class SongFilter(query: String) {

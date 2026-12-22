@@ -621,7 +621,7 @@ internal fun MixPrepPanelStatus(
 }
 
 /**
- * Insignia para la cola normal y el puesto 01 del DJ (`DesktopMenuSheet.kt` / `DjSlotRowDesktop`).
+ * Insignia para la cola normal y el puesto 01 del DJ (`QueuePane.kt` / `DjSlotRowDesktop`).
  * Mientras prepara muestra estado «pensando» + progreso real + barra fina; al terminar cambia con
  * transición suave a «Estilo · lista» y suelta cualquier ticker.
  */

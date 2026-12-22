@@ -39,9 +39,6 @@ data class SongStructureMap(
     val buildupDrops: List<BuildupDrop>,
     val loopableBars: List<BarFeature>,
 ) {
-    fun sectionAt(ms: Long): StructuralSection? =
-        sections.firstOrNull { ms in it.startMs until it.endMs } ?: sections.lastOrNull { it.endMs == ms }
-
     companion object {
         val EMPTY = SongStructureMap(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
     }

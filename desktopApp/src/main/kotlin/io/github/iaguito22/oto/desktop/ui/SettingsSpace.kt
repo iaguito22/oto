@@ -4,7 +4,6 @@ import io.github.iaguito22.oto.desktop.ShellMode
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -57,13 +56,11 @@ import io.github.iaguito22.oto.desktop.playback.VisualsBridge
 import io.github.iaguito22.oto.desktop.playback.VisualsOutput
 import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.importer.ImportState
-import io.github.iaguito22.oto.playback.Tier
 import io.github.iaguito22.oto.report.BugReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /** Ajustes con el aspecto y los textos del móvil; lo exclusivo del ordenador (atajo, fondo, RAM) en su sitio. */
 @Composable

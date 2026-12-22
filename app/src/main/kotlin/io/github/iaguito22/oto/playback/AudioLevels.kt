@@ -1,12 +1,12 @@
 package io.github.iaguito22.oto.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
-import io.github.iaguito22.oto.dj.DjDsp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -71,7 +71,7 @@ object AudioLevels {
         if (tapAnchorTrackUs == Long.MIN_VALUE || tapTotalSamples <= 0L) return null
         val n = minOf(tapTotalSamples, TAP_CAP.toLong()).toInt()
         val dropped = tapTotalSamples - n
-        val originMs = (tapAnchorTrackUs + dropped * 1_000_000L / DjDsp.SYNC_TAP_SAMPLE_RATE) / 1000L
+        val originMs = (tapAnchorTrackUs + dropped * 1_000_000L / DjAlign.SYNC_TAP_SAMPLE_RATE) / 1000L
         val out = FloatArray(n)
         val startIdx = ((tapTotalSamples - n) % TAP_CAP).toInt()
         val firstPart = minOf(n, TAP_CAP - startIdx)
@@ -216,7 +216,7 @@ object AudioLevels {
 
             if (needTap) {
                 val trackPtsUs = (ptsUs - tapOffsetUs).coerceAtLeast(0L)
-                val tapStep = DjDsp.SYNC_TAP_SAMPLE_RATE.toLong()
+                val tapStep = DjAlign.SYNC_TAP_SAMPLE_RATE.toLong()
                 val rateLong = r.toLong()
                 synchronized(tapLock) {
                     val ring = tapRing ?: FloatArray(TAP_CAP).also { tapRing = it }

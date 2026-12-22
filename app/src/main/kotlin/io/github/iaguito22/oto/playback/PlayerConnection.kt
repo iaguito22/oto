@@ -607,8 +607,6 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
      */
     override fun playDj(onFail: () -> Unit) = playDj(DjMode.Club, onFail)
 
-    fun playDjAdhd(onFail: () -> Unit = {}) = playDj(DjMode.Adhd, onFail)
-
     fun playDjClub(onFail: () -> Unit = {}) = playDj(DjMode.Club, onFail)
 
     fun playDj(requestedMode: DjMode, onFail: () -> Unit = {}) {

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -7,7 +8,6 @@ import io.github.iaguito22.oto.dj.AudioAnalyzer
 import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
-import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.StemTransitionRole
 import io.github.iaguito22.oto.dj.beat.BeatLogits
 import io.github.iaguito22.oto.dj.beat.NeuralBeatTracker
@@ -245,7 +245,7 @@ class MixPrepSpeedBench {
             stemsA = prodA,
             stemsB = prodB,
         )
-        DjDsp.stereoToMono12k(rendered.stereoPcm, 0, rendered.preRollFrames, rendered.sampleRate)
+        DjAlign.stereoToMono12k(rendered.stereoPcm, 0, rendered.preRollFrames, rendered.sampleRate)
         val dspMs = (System.nanoTime() - tDsp) / 1_000_000L
 
         val totalBefore = beatBeforeMs + stemsBeforeMs + dspMs

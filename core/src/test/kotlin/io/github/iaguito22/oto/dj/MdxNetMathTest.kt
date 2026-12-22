@@ -14,13 +14,12 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 class MdxNetMathTest {
     @Test
     fun mixedRadixFft6144RoundtripsExactSignal() {
         val n = 6144
-        val fft = DjDsp.MixedRadixFft(n)
+        val fft = MixedRadixFft(n)
         val re = DoubleArray(n) { i -> 0.6 * sin(2.0 * PI * 17.0 * i / n) + 0.3 * kotlin.math.cos(2.0 * PI * 91.0 * i / n) }
         val im = DoubleArray(n) { i -> 0.2 * sin(2.0 * PI * 5.0 * i / n) }
         val origRe = re.copyOf()
@@ -48,7 +47,7 @@ class MdxNetMathTest {
         val hop = 1024
         val dimF = 3072
         val dimT = 256
-        val fft = DjDsp.MixedRadixFft(nFft)
+        val fft = MixedRadixFft(nFft)
         val window = MdxNetStemSeparator.hannWindow(nFft)
         val l = FloatArray(frames) { mix[it * 2] }
         val r = FloatArray(frames) { mix[it * 2 + 1] }
@@ -97,7 +96,7 @@ class MdxNetMathTest {
 
     @Test
     fun coarseToFineCorrelateShiftMsFindsExactSubMsShift() {
-        val sr = DjDsp.SYNC_TAP_SAMPLE_RATE
+        val sr = DjAlign.SYNC_TAP_SAMPLE_RATE
         val len = sr * 2 // 2 s
         // Señal rica (impulsos + tonos inarmónicos) para tener pico único de autocorrelación.
         val ref = FloatArray(len) { i ->
@@ -108,7 +107,7 @@ class MdxNetMathTest {
         val trueShiftSamples = 187 // ~15.583 ms
         val trueShiftMs = trueShiftSamples * 1000.0 / sr
         val live = FloatArray(len - trueShiftSamples) { i -> ref[i + trueShiftSamples] }
-        val res = DjDsp.correlateShiftMs(
+        val res = DjAlign.correlateShiftMs(
             liveMono12k = live,
             liveOriginMs = 0L,
             refMono12k = ref,

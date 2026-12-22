@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -58,7 +57,6 @@ private val PLAYLIST_MODES = stringPreferencesKey("playlist_modes")
 private val CROSSFADE = intPreferencesKey("crossfade")
 private val SMART_MIX = booleanPreferencesKey("smart_mix")
 private val SMART_MIX_MODE = stringPreferencesKey("smart_mix_mode")
-private val SMART_MIX_SECONDS = intPreferencesKey("smart_mix_seconds")
 private val STEM_INTRO_DONE = booleanPreferencesKey("stem_intro_mixing_done")
 private val STEM_MIX_MODE = stringPreferencesKey("stem_mix_mode")
 private val DJ_MOOD = stringPreferencesKey("dj_mood")
@@ -76,9 +74,6 @@ data class ImportedPlaylist(
     /** Completa una que se guardó a medias en esta misma importación: en el orden de origen y sin quitar lo que le hayas añadido. */
     val completing: Boolean = false,
 )
-
-/** Lo que se fija arriba en Tus listas: el id de una lista o «d:» y el nombre de una carpeta. */
-fun pinKey(list: LocalPlaylist) = list.folder?.let { "d:$it" } ?: list.id
 
 /** El id con el que «Me gusta» se abre y suena como si fuera una lista tuya más. */
 const val LIKED_ID = "liked"
@@ -101,25 +96,12 @@ val DEFAULT_STEM_MIX = StemMixMode.Always
 enum class StemMixMode(val label: String) {
     Off("No"), DjOnly("Solo DJ"), Always("Siempre");
 
-    val introLabel: String get() = when (this) {
-        Off -> "Sin separación"
-        DjOnly -> "Solo en el DJ"
-        Always -> "DJ y listas con mezcla inteligente"
-    }
-
     fun allows(isDj: Boolean) = this == Always || (this == DjOnly && isDj)
 }
-/** Lo que dura la mezcla inteligente si no se toca, y entre qué valores se elige (deslizador de Ajustes). */
+/** Lo que dura la mezcla inteligente cuando el DJ no decide otra cosa. */
 const val DEFAULT_SMART_MIX_SECONDS = 10
-val SMART_MIX_RANGE = 2..20
 /** Lo que se puede elegir en Ajustes. */
 val CROSSFADE_CHOICES = listOf(0, 3, 6, 10)
-/** Opciones de la mezcla inteligente en Ajustes (0 = desactivada): más largas que el fundido, como un DJ. */
-val SMART_MIX_CHOICES = listOf(0, 5, 10, 15, 20)
-
-/** La opción de [SMART_MIX_CHOICES] más cercana a [seconds] (para valores guardados con las opciones antiguas). */
-private fun nearestSmartMix(seconds: Int): Int =
-    SMART_MIX_CHOICES.filter { it > 0 }.minByOrNull { kotlin.math.abs(it - seconds) } ?: DEFAULT_SMART_MIX_SECONDS
 
 /** Una canción oída o guardada. Lo justo para enseñarla y volver a ponerla. */
 data class Heard(val id: String, val title: String, val artist: String, val artwork: String?, val artistId: String? = null)
@@ -242,7 +224,7 @@ class Prefs(
 
     /**
      * Mezcla inteligente tipo Apple Music: curva en S y cruce progresivo de graves. Va aparte del fundido: si está
-     * activada manda ella, con su propia duración ([smartMixSeconds]); si no, se usa el fundido normal ([crossfade]).
+     * activada manda ella y decide el DJ en cada mezcla; si no, se usa el fundido normal ([crossfade]).
      */
     val smartMixMode: Flow<SmartMixMode> = store.data.map { preferences ->
         SmartMixMode.entries.firstOrNull { it.name == preferences[SMART_MIX_MODE] }
@@ -254,10 +236,6 @@ class Prefs(
     }
 
     val smartMix: Flow<Boolean> = smartMixMode.map { it != SmartMixMode.Off }.distinctUntilChanged()
-
-    suspend fun setSmartMix(on: Boolean) {
-        setSmartMixMode(if (on) SmartMixMode.Always else SmartMixMode.Off)
-    }
 
     /** Modo de separación vocal con IA local (MDX-Net ONNX). */
     val stemMixMode: Flow<StemMixMode> = store.data.map { preferences ->
@@ -284,44 +262,6 @@ class Prefs(
     suspend fun setStemMixMode(mode: StemMixMode) {
         store.edit { it[STEM_MIX_MODE] = mode.name }
     }
-
-    /** Lo que dura la mezcla inteligente, en segundos ([SMART_MIX_RANGE]). */
-    val smartMixSeconds: Flow<Int> = store.data
-        .map { (it[SMART_MIX_SECONDS] ?: DEFAULT_SMART_MIX_SECONDS).coerceIn(SMART_MIX_RANGE) }
-        .distinctUntilChanged()
-
-    suspend fun setSmartMixSeconds(seconds: Int) {
-        store.edit { it[SMART_MIX_SECONDS] = seconds.coerceIn(SMART_MIX_RANGE) }
-    }
-
-    /** Selector equivalente al de fundido ([SMART_MIX_CHOICES]): `0` si está apagada, si no su duración en segundos. */
-    val smartMixChoice: Flow<Int> = store.data.map { p ->
-        if (p[SMART_MIX] == false) 0
-        else nearestSmartMix((p[SMART_MIX_SECONDS] ?: DEFAULT_SMART_MIX_SECONDS).coerceIn(SMART_MIX_RANGE))
-    }.distinctUntilChanged()
-
-    /** Activa/desactiva la mezcla inteligente con el mismo selector de tiempos (`0` = No, `>0` = segundos). */
-    suspend fun setSmartMixChoice(seconds: Int) {
-        if (seconds <= 0) {
-            setSmartMixMode(SmartMixMode.Off)
-        } else {
-            val clamped = seconds.coerceIn(SMART_MIX_RANGE)
-            store.edit {
-                it[SMART_MIX] = true
-                it[SMART_MIX_MODE] = SmartMixMode.Always.name
-                it[SMART_MIX_SECONDS] = clamped
-            }
-        }
-    }
-
-    /**
-     * Lo que se solapan dos canciones: con la mezcla inteligente decide el DJ en cada mezcla (esto es solo una
-     * referencia, [DEFAULT_SMART_MIX_SECONDS]); si no, el fundido configurado ([crossfade], 0: nada).
-     */
-    val mixSeconds: Flow<Int> = store.data.map { p ->
-        val smart = p[SMART_MIX] ?: DEFAULT_SMART_MIX
-        if (smart) DEFAULT_SMART_MIX_SECONDS else (p[CROSSFADE] ?: DEFAULT_CROSSFADE)
-    }.distinctUntilChanged()
 
     /** Mood activo del DJ (ver [DjMood]). */
     val djMood: Flow<DjMood> = store.data
@@ -549,17 +489,6 @@ class Prefs(
             put(id, JSONObject().put("t", change.time).put("d", change.token).put("on", change.on))
         }
     }.toString()
-
-    /** Los me gusta que ya sabe YouTube Music (con cuenta, ver Account). */
-    suspend fun likesSent(): Set<String> = store.data.first()[LIKES_SENT].orEmpty()
-
-    suspend fun markLikeSent(id: String, on: Boolean) {
-        store.edit { p -> p[LIKES_SENT] = p[LIKES_SENT].orEmpty().let { if (on) it + id else it - id } }
-    }
-
-    suspend fun markLikesSent(ids: Collection<String>) {
-        store.edit { p -> p[LIKES_SENT] = p[LIKES_SENT].orEmpty() + ids }
-    }
 
     suspend fun clearLikesSent() {
         store.edit { it.remove(LIKES_SENT) }

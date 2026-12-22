@@ -1,8 +1,5 @@
 package io.github.iaguito22.oto.desktop.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -42,10 +39,8 @@ internal val LocalWindowDrawing = compositionLocalOf { true }
  */
 @Immutable
 data class DesktopColors(
-    val bgDeep: Color = Color(0xFF0B0B0B),
     val veil: Color = Color(0x800B0B0B),
     val bgSurface: Color = Color(0xFF121212),
-    val bgCard: Color = Color(0x0DFFFFFF),
     val bgCardHover: Color = Color(0x1AFFFFFF),
     val text: Color = Color.White,
     val textMuted: Color = Color(0x9EFFFFFF),
@@ -288,10 +283,4 @@ object ArtworkLoader {
             blue = (b + m).coerceIn(0f, 1f),
         )
     }
-}
-
-@Composable
-fun rememberAnimatedPalette(target: ArtworkPalette): ArtworkPalette {
-    val p1 = animateColorAsState(target.primary, tween(900)).value
-    return ArtworkPalette(primary = p1, secondary = p1, tertiary = p1, deep = target.deep)
 }

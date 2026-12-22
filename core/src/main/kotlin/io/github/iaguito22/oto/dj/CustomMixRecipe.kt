@@ -497,7 +497,7 @@ object CustomMixRenderer {
                 val spd = FloatArray(n) { i ->
                     if (i < ramp) (1.0 + (ratioA - 1.0) * smoothStep(i.toFloat() / ramp)).toFloat() else ratioA.toFloat()
                 }
-                DjDsp.timeStretchStereo(slMix, sr, spd)
+                DjTimeStretch.timeStretchStereo(slMix, sr, spd)
             } else slMix
             aInstRaw = fitLength(stretched, durFrames)
             aVocRaw = FloatArray(durFrames * 2)
@@ -533,7 +533,7 @@ object CustomMixRenderer {
             if (speedB != null) {
                 val slMixB = DjDsp.sliceStereo(sliceB, entryBFrame, rawBTotalFrames)
                 scaleInPlace(slMixB, gainB)
-                val (mOut, vOut, iOut) = DjDsp.timeStretchStemsStereo(slMixB, slVocB, slInstB, sr, speedB)
+                val (mOut, vOut, iOut) = DjTimeStretch.timeStretchStemsStereo(slMixB, slVocB, slInstB, sr, speedB)
                 bFull = mOut
                 bVocStretched = vOut
                 bInstStretched = iOut
@@ -546,7 +546,7 @@ object CustomMixRenderer {
             val slMixB = DjDsp.sliceStereo(sliceB, entryBFrame, rawBTotalFrames)
             scaleInPlace(slMixB, gainB)
             val speedB = buildSpeedB(slMixB.size / 2, overlapRawB, glideRawB, ratioB)
-            bInstStretched = if (speedB != null) DjDsp.timeStretchStereo(slMixB, sr, speedB) else slMixB
+            bInstStretched = if (speedB != null) DjTimeStretch.timeStretchStereo(slMixB, sr, speedB) else slMixB
             bVocStretched = FloatArray(bInstStretched.size)
             bFull = bInstStretched
         }
@@ -577,8 +577,8 @@ object CustomMixRenderer {
                 val p = i.toFloat() / max(1, transitionTotalFrames - 1)
                 0.72f * (1f - smoothStep(((p - 0.85f) / 0.15f).coerceIn(0f, 1f)))
             }
-            val rawEcho = DjDsp.pingPongDelayStereo(srcEcho, sr, echoDelayMs, fb, send, wet)
-            DjDsp.svfSweepStereo(rawEcho, sr, FloatArray(transitionTotalFrames) { 210f }, highpass = true, resonance = 0.707f, steep24Db = false)
+            val rawEcho = DjEffects.pingPongDelayStereo(srcEcho, sr, echoDelayMs, fb, send, wet)
+            DjEffects.svfSweepStereo(rawEcho, sr, FloatArray(transitionTotalFrames) { 210f }, highpass = true, resonance = 0.707f, steep24Db = false)
         } else FloatArray(transitionTotalFrames * 2)
 
         val revA = if (recipe.reverbA > 0.02f) {
@@ -590,12 +590,12 @@ object CustomMixRenderer {
                 val p = i.toFloat() / max(1, transitionTotalFrames - 1)
                 0.50f * recipe.reverbA * (1f - smoothStep(((p - 0.85f) / 0.15f).coerceIn(0f, 1f)))
             }
-            DjDsp.stereoReverb(srcRev, sr, send, wet, roomSize = recipe.reverbRoom.coerceIn(0.2f, 0.9f), damping = 0.44f)
+            DjEffects.stereoReverb(srcRev, sr, send, wet, roomSize = recipe.reverbRoom.coerceIn(0.2f, 0.9f), damping = 0.44f)
         } else FloatArray(transitionTotalFrames * 2)
 
         val revB = if (recipe.reverbB > 0.02f && bOverlayLen > 64) {
             val srcB = if (hasStemsB) DjDsp.sliceStereo(bVocStretched, 0, bOverlayLen) else bInstOverlay
-            DjDsp.stereoReverb(
+            DjEffects.stereoReverb(
                 srcB, sr,
                 FloatArray(bOverlayLen) { recipe.reverbB },
                 FloatArray(bOverlayLen) { i ->
@@ -777,7 +777,7 @@ object CustomMixRenderer {
             if (ramp > 0 && i < ramp) (1.0 + (ratio - 1.0) * smoothStep(i.toFloat() / ramp)).toFloat() else ratio.toFloat()
         }
         val mix = FloatArray(n * 2) { k -> inst[k] + voc[k] }
-        val (_, vOut, iOut) = DjDsp.timeStretchStemsStereo(mix, voc, inst, sr, speed)
+        val (_, vOut, iOut) = DjTimeStretch.timeStretchStemsStereo(mix, voc, inst, sr, speed)
         return iOut to vOut
     }
 
@@ -873,7 +873,7 @@ object CustomMixRenderer {
             val p = smoothStep(i.toFloat() / max(1, n - 1))
             (sHz * ratio.pow(p)).coerceIn(30f, 18_500f)
         }
-        return DjDsp.svfSweepStereo(
+        return DjEffects.svfSweepStereo(
             stereo = pcm,
             sampleRate = sr,
             cutoffHz = freqs,

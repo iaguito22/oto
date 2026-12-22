@@ -23,7 +23,6 @@ internal object NeuralDrums {
     /** Nivel típico mínimo por banda del grupo, para que un grupo casi mudo no convierta el ruido en golpes. */
     private const val MIN_REF_PER_BAND = 0.5
     private const val FRAME_MS = 1000.0 / BeatLogMel.FPS
-    private const val BLOCK = 1500
 
     fun analyze(spec: BeatLogMel, beatsMs: List<Long>): BeatDrums {
         val n = spec.frameCount

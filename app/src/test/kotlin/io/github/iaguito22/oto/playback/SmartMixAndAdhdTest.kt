@@ -1,7 +1,6 @@
 package io.github.iaguito22.oto.playback
 
 import io.github.iaguito22.oto.dj.AdhdPlanner
-import io.github.iaguito22.oto.dj.AdhdSegment
 import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.Kind

@@ -58,7 +58,7 @@ class BeatLockTest {
     fun kickPhaseShiftFindsTheOffsetAtDifferentTempos() {
         val a = DjDsp.stereoToMono(kicks(12.0, 120.0))
         val b = DjDsp.stereoToMono(kicks(12.0, 124.0, firstMs = 137.0))
-        val (shift, corr) = DjDsp.kickPhaseShiftMs(a, b, sr, outStartFrame = sr * 2, inStartFrame = sr * 2, ratio = 120.0 / 124.0, maxShiftMs = 200.0)
+        val (shift, corr) = DjAlign.kickPhaseShiftMs(a, b, sr, outStartFrame = sr * 2, inStartFrame = sr * 2, ratio = 120.0 / 124.0, maxShiftMs = 200.0)
         // B a 124 BPM tiene un golpe en 137 + 4·483,9 = 2072,5 ms; la entrada pedida (2000 ms) va 72,5 ms antes.
         assertEquals(72.5, shift, 6.0)
         assertTrue("correlación clara: $corr", corr > 0.5)

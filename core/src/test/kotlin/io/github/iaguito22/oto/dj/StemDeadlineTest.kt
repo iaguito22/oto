@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Ronda app 1 (16/12): «good guy» → FUNERAL. El plan contaba con stems porque quedaba A de sobra hasta su final
- * (`StemTiming.canPlanStems`), pero la mezcla empezaba mucho antes: 121 s de stems con 112 s de plazo hasta su pre-roll.
+ * pero la mezcla empezaba mucho antes: 121 s de stems con 112 s de plazo hasta su pre-roll.
  * El mashup sonó sin stems, con las dos voces encima (2, «voces que chocan»). Un plan con stems que no llegan a su propio
  * pre-roll se rehace sin ellos.
  */

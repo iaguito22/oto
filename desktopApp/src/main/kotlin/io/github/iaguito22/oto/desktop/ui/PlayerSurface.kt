@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.github.iaguito22.oto.desktop.DesktopPreferences
 import io.github.iaguito22.oto.dj.DjMode
-import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.playback.NowPlaying
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay

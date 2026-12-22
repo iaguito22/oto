@@ -109,7 +109,7 @@ class RiserTest {
     /** Dónde entra la música de B (frames del cruce) con el cambio de graves en [swapFrac] del cruce. */
     private fun musicIn(swapFrac: Float, durMs: Long): Int {
         val frames = (durMs * sr / 1000L).toInt()
-        return DjBridgeRenderer.Layers(sr, 60_000.0 / bpm, (swapFrac * (frames - 1)).roundToInt(), frames).musicIn
+        return Layers(sr, 60_000.0 / bpm, (swapFrac * (frames - 1)).roundToInt(), frames).musicIn
     }
 
     private fun checkNoSweep(name: String, spec: DjBridgeSpec, swapFrac: Float) {

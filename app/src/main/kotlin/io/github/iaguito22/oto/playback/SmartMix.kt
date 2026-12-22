@@ -13,7 +13,6 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
  * Curvas de mezcla tipo Apple Music: ganancia de potencia constante sobre curva S suave y cruce progresivo de graves
@@ -21,10 +20,7 @@ import kotlin.math.tanh
  */
 object SmartMixMath {
     /** Curva S (coseno elevado) con pendiente cero en ambos extremos. */
-    fun smoothStep(progress: Float): Float {
-        val x = progress.coerceIn(0f, 1f)
-        return (0.5f * (1f - cos(x * PI.toFloat()))).coerceIn(0f, 1f)
-    }
+    fun smoothStep(progress: Float): Float = DjGains.smoothStep(progress)
 
     /** Ganancia de la pista saliente en [progress] (0..1). */
     fun outgoingGain(progress: Float, smartMix: Boolean): Float {
@@ -60,9 +56,6 @@ object SmartMixMath {
 
     // ---- Mezcla de DJ (canciones del DJ con análisis): larga, con las dos sonando y los graves de una sola ----
 
-    private fun ramp(p: Float, from: Float, to: Float): Float =
-        if (to <= from) (if (p >= to) 1f else 0f) else smoothStep((p - from) / (to - from))
-
     /**
      * Entrante en una mezcla de DJ: sube sin graves hasta ~80 % en el relevo ([swapAt]) y llega entera poco después.
      * Con los beats cuadrados ([matched]) entra antes, para que las dos se oigan juntas un buen rato.
@@ -82,7 +75,7 @@ object SmartMixMath {
     fun djBassCut(progress: Float, swapAt: Float, width: Float, incoming: Boolean): Float {
         val p = progress.coerceIn(0f, 1f)
         val w = width.coerceIn(0.02f, 0.2f)
-        val swapped = ramp(p, swapAt - w / 2f, swapAt + w / 2f)
+        val swapped = DjGains.ramp(p, swapAt - w / 2f, swapAt + w / 2f)
         return if (incoming) 1f - swapped else swapped
     }
 
@@ -91,7 +84,7 @@ object SmartMixMath {
      * se lleva el bombo y el bajo mucho antes de que la otra llegue entera, así sus golpes no chocan.
      */
     fun djHighPassHz(progress: Float, startHz: Float, endHz: Float): Float {
-        val s = ramp(progress.coerceIn(0f, 1f), 0.05f, 0.85f)
+        val s = DjGains.ramp(progress.coerceIn(0f, 1f), 0.05f, 0.85f)
         val lo = startHz.coerceAtLeast(21f)
         val hi = endHz.coerceAtLeast(lo)
         return lo * Math.pow((hi / lo).toDouble(), s.toDouble()).toFloat()
@@ -131,9 +124,9 @@ object SmartMixMath {
     fun djEcho(progress: Float, wet: Float): Triple<Float, Float, Float> {
         val p = progress.coerceIn(0f, 1f)
         if (wet <= 0f) return Triple(1f, 0f, 1f)
-        val dry = 1f - ramp(p, 0.55f, 0.82f)
-        val w = wet * ramp(p, 0.45f, 0.62f) * (1f - ramp(p, 0.85f, 1f))
-        val feed = 1f - ramp(p, 0.72f, 0.84f)
+        val dry = 1f - DjGains.ramp(p, 0.55f, 0.82f)
+        val w = wet * DjGains.ramp(p, 0.45f, 0.62f) * (1f - DjGains.ramp(p, 0.85f, 1f))
+        val feed = 1f - DjGains.ramp(p, 0.72f, 0.84f)
         return Triple(dry, w, feed)
     }
 }

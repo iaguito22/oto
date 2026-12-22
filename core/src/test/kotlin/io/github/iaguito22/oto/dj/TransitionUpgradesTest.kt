@@ -43,7 +43,7 @@ class TransitionUpgradesTest {
         val src = tone(220.0, 6.0).also { for (i in it.indices) it[i] += (rnd.nextFloat() - 0.5f) * 0.2f }
         val frames = src.size / 2
         val speed = FloatArray(frames) { i -> if (i < 2 * sr) 1.06f else if (i < 4 * sr) 1.06f - 0.06f * (i - 2 * sr) / (2f * sr) else 1f }
-        val out = DjDsp.timeStretchStereo(src, sr, speed)
+        val out = DjTimeStretch.timeStretchStereo(src, sr, speed)
         val shift = frames - out.size / 2
         var worst = 0f
         // Desde 0,3 s después de llegar a 1× hasta el final: la canción, muestra a muestra.
@@ -55,7 +55,7 @@ class TransitionUpgradesTest {
     fun stretchKeepsPitchLevelAndTheStart() {
         val src = tone(440.0, 4.0)
         for (ratio in listOf(0.94f, 1.05f)) {
-            val out = DjDsp.timeStretchStereo(src, sr, FloatArray(src.size / 2) { ratio })
+            val out = DjTimeStretch.timeStretchStereo(src, sr, FloatArray(src.size / 2) { ratio })
             assertEquals("duración a $ratio", src.size / 2 / ratio, (out.size / 2).toFloat(), 2f)
             assertEquals("tono a $ratio", 440.0, hz(out, sr / 2, 3 * sr), 0.5)
             val levels = (sr / 2 until 3 * sr step sr / 100).map { rms(out, it, sr / 50) }
@@ -73,7 +73,7 @@ class TransitionUpgradesTest {
             val at = (sr / 4 + hit * sr / 2 + k) * 2
             src[at] = v; src[at + 1] = v
         }
-        val out = DjDsp.timeStretchStereo(src, sr, FloatArray(src.size / 2) { 0.94f })
+        val out = DjTimeStretch.timeStretchStereo(src, sr, FloatArray(src.size / 2) { 0.94f })
         for (hit in 0 until 8) {
             val at = ((sr / 4 + hit * sr / 2) / 0.94).toInt()
             val near = rms(out, at - sr / 200, sr / 50).let { it * it * (sr / 50) }
@@ -95,7 +95,7 @@ class TransitionUpgradesTest {
         val hits = generateSequence(0.4) { it + period }.takeWhile { it < 9.5 }.toList()
         for (h in hits) for (i in kick.indices) { val f = (h * sr).toInt() + i; src[f * 2] += kick[i]; src[f * 2 + 1] += kick[i] }
         for (ratio in listOf(0.94, 1.06)) {
-            val out = DjDsp.timeStretchStereo(src, sr, FloatArray(src.size / 2) { ratio.toFloat() })
+            val out = DjTimeStretch.timeStretchStereo(src, sr, FloatArray(src.size / 2) { ratio.toFloat() })
             for (h in hits.drop(1).dropLast(1)) {
                 val at = (h * sr / ratio).toInt()
                 var best = -1.0; var lag = 0
@@ -113,11 +113,11 @@ class TransitionUpgradesTest {
     @Test
     fun pitchShiftMovesOneSemitoneAndKeepsTheLength() {
         val src = tone(440.0, 3.0)
-        val up = DjDsp.pitchShiftStereo(src, sr, 1)
+        val up = DjTimeStretch.pitchShiftStereo(src, sr, 1)
         assertEquals(src.size, up.size)
         assertEquals(466.16, hz(up, sr / 2, 2 * sr), 0.6)
-        assertEquals(415.30, hz(DjDsp.pitchShiftStereo(src, sr, -1), sr / 2, 2 * sr), 0.6)
-        assertArrayEquals(src, DjDsp.pitchShiftStereo(src, sr, 0), 0f)
+        assertEquals(415.30, hz(DjTimeStretch.pitchShiftStereo(src, sr, -1), sr / 2, 2 * sr), 0.6)
+        assertArrayEquals(src, DjTimeStretch.pitchShiftStereo(src, sr, 0), 0f)
     }
 
     // ── El «1» del compás ───────────────────────────────────────────────────────────────────────────────────────
@@ -193,13 +193,13 @@ class TransitionUpgradesTest {
 
     @Test
     fun withTheSlamEverythingOfBEntersAtOnce() {
-        val l = DjBridgeRenderer.Layers(sr, 500.0, 16 * sr, 20 * sr, slam = true)
+        val l = Layers(sr, 500.0, 16 * sr, 20 * sr, slam = true)
         assertEquals(16 * sr, l.bass)
         assertEquals(l.bass, l.drumsIn)
         assertEquals(l.bass, l.musicIn)
         assertEquals("la música de A se va con el cambio", 0f, l.aMusic(l.bass, l.musicIn), 0f)
         assertEquals(1f, l.aMusic(l.bass - l.beat, l.musicIn), 0f)
-        val usual = DjBridgeRenderer.Layers(sr, 500.0, 8 * sr, 20 * sr)
+        val usual = Layers(sr, 500.0, 8 * sr, 20 * sr)
         assertTrue("sin él, por capas", usual.bass < usual.drumsIn && usual.drumsIn < usual.musicIn)
     }
 
@@ -254,11 +254,11 @@ class TransitionUpgradesTest {
         val inst = tone(110.0, 12.0)
         val spec = mash(emptyList(), emptyList()).copy(cueOutStartMs = 0L, cueOutEndMs = 20_000L, voiceShiftA = 1)
         val stems = SeparatedStems(voice, inst, sr)
-        val out = DjBridgeRenderer.withShiftedVoice(stems, spec, 0L)
+        val out = withShiftedVoice(stems, spec, 0L)
         assertSame(inst, out.instrumental)
         assertArrayEquals(voice.copyOf(5 * sr * 2), out.vocals.copyOf(5 * sr * 2), 0f)
         assertEquals(466.16, hz(out.vocals, 6 * sr, 10 * sr), 0.6)
-        assertSame("sin desplazamiento, los mismos stems", stems, DjBridgeRenderer.withShiftedVoice(stems, spec.copy(voiceShiftA = 0), 0L))
+        assertSame("sin desplazamiento, los mismos stems", stems, withShiftedVoice(stems, spec.copy(voiceShiftA = 0), 0L))
     }
 
     @Test

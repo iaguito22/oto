@@ -24,7 +24,6 @@ private interface ExtraUser32 : StdCallLibrary {
     fun SystemParametersInfoW(action: Int, param: Int, value: WString?, winIni: Int): Boolean
     fun MapWindowPoints(from: WinDef.HWND?, to: WinDef.HWND?, points: WinDef.RECT, count: Int): Int
     fun GetShellWindow(): WinDef.HWND?
-    fun GetParent(hwnd: WinDef.HWND): WinDef.HWND?
     fun IsZoomed(hwnd: WinDef.HWND): Boolean
     fun IsIconic(hwnd: WinDef.HWND): Boolean
     fun GetAsyncKeyState(vKey: Int): Short

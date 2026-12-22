@@ -93,7 +93,7 @@ class VibeCompatibilityTest {
         val mix = FloatArray(frames * 2) { i -> vocals[i] + inst[i] }
         val speed = FloatArray(frames) { 1.05f }
 
-        val (sMix, sVoc, sInst) = DjDsp.timeStretchStemsStereo(mix, vocals, inst, sr, speed)
+        val (sMix, sVoc, sInst) = DjTimeStretch.timeStretchStemsStereo(mix, vocals, inst, sr, speed)
         assertEquals(sMix.size, sVoc.size)
         assertEquals(sMix.size, sInst.size)
         var maxDiff = 0f
@@ -109,7 +109,7 @@ class VibeCompatibilityTest {
         val sr = 48_000
         val frames = sr * 2
         val loud = FloatArray(frames * 2) { 0.95f }
-        val glued = DjDsp.glueCompressStereo(loud, sr, thresholdDb = -2.5, ratio = 1.6, edgeFadeMs = 320.0)
+        val glued = DjEffects.glueCompressStereo(loud, sr, thresholdDb = -2.5, ratio = 1.6, edgeFadeMs = 320.0)
         // En el último sample debe estar a ganancia unitaria exacta (sin escalón al empalmar con el tramo seco).
         val lastDiff = abs(glued[glued.lastIndex] - loud[loud.lastIndex])
         assertTrue("el final del bloque glued debe volver a ganancia unitaria (diff=$lastDiff)", lastDiff < 1e-4f)
@@ -129,7 +129,7 @@ class VibeCompatibilityTest {
             else if (f < sr * 11) (0.975f + 0.025f * (f - sr * 9) / (sr * 2f))
             else 1.0f
         }
-        val stretched = DjDsp.timeStretchStereo(sig, sr, speed)
+        val stretched = DjTimeStretch.timeStretchStereo(sig, sr, speed)
         val outFrames = stretched.size / 2
         // Comprobar cada ventana de 20 ms de principio a fin: jamás debe haber un hueco de silencio (RMS < 0.05).
         val win = sr / 50
@@ -153,7 +153,7 @@ class VibeCompatibilityTest {
         assertTrue("WSOLA no debe dejar huecos de silencio (minRms=$minRms en ${minAtMs}ms)", minRms > 0.15)
 
         // Idem para timeStretchStemsStereo con slowdown.
-        val (sMix, sVoc, sInst) = DjDsp.timeStretchStemsStereo(sig, sig, FloatArray(sig.size), sr, speed)
+        val (sMix, sVoc, sInst) = DjTimeStretch.timeStretchStemsStereo(sig, sig, FloatArray(sig.size), sr, speed)
         var tailEnergy = 0.0
         val tailStart = (sMix.size / 2 - sr / 10).coerceAtLeast(0)
         for (j in tailStart until sMix.size / 2) {

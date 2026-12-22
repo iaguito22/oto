@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -34,7 +35,6 @@ import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjCrossfadeFallback
 import io.github.iaguito22.oto.dj.DjBridgePlanner
-import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.ListMixOrder
 import io.github.iaguito22.oto.dj.MixPrepProgress
 import io.github.iaguito22.oto.dj.MixPrepStage
@@ -111,8 +111,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 /**
  * Implementación de [OtoPlayer] para Linux y Windows.
@@ -1601,7 +1599,7 @@ class DesktopPlayerConnection(
                     )
                     val r = long.bridge
                     val pre12 = withContext(Dispatchers.Default) {
-                        DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
+                        DjAlign.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
                     }
                     ArmedRender(r, pre12, long.syncRef12k to long.syncRefOriginMs, usedStems = true)
                 } else {
@@ -1669,7 +1667,7 @@ class DesktopPlayerConnection(
                                 style = styleLabel,
                             ),
                         )
-                        val pre12 = DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
+                        val pre12 = DjAlign.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
                         Triple(r, pre12, bridgeSyncRef(r, sliceB))
                     }
                     val usedStems = stemsA != null || stemsB != null
@@ -1853,7 +1851,7 @@ class DesktopPlayerConnection(
 
     /**
      * Con stems, el plan se queda con ellos si llegan a su propio pre-roll ([StemDeadline]), contando lo ya separado (caché
-     * en disco). Antes se exigía que lo que quedaba de A diese para la peor mezcla posible (`StemTiming.canPlanStems`).
+     * en disco). Antes se exigía que lo que quedaba de A diese para la peor mezcla posible.
      * El Club largo tiene su propia salida ([blockLongClub]).
      */
     private fun withStemDeadline(outgoingId: String, incomingId: String, stemsOk: Boolean, reuseWork: Boolean = true, plan: (Boolean) -> DjTransitionPlan): DjTransitionPlan {
@@ -2553,8 +2551,6 @@ class DesktopPlayerConnection(
 
     override fun playDj(onFail: () -> Unit) = playDj(DjMode.Club, onFail)
 
-    fun playAdhdDj(onFail: () -> Unit) = playDj(DjMode.Adhd, onFail)
-
     fun playDjClub(onFail: () -> Unit = {}) = playDj(DjMode.Club, onFail)
 
     fun playDj(mode: DjMode, onFail: () -> Unit) = startDjSession(mode.sessionMode, seed = null, onFail = onFail)
@@ -2679,13 +2675,6 @@ class DesktopPlayerConnection(
             if (dj !== activeDj || djGeneration.get() != gen) return@launch
             publishDjTail(activeDj, gen)
         }
-    }
-
-    /** Veta por índice dentro de `queue` (comodidad para vistas de cola). */
-    fun vetoDjNext(index: Int) {
-        if (index <= currentIndex) return
-        val id = songQueue.getOrNull(index)?.id ?: return
-        vetoDjNextUp(id)
     }
 
     @Volatile private var scoutJob: Job? = null

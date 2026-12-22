@@ -48,7 +48,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -354,11 +353,6 @@ class InnerTube(
         playlistId: String?,
     ) = hedged { innerTubeX.getQueue(client, videoIds, playlistId) }
 
-    suspend fun getTranscript(
-        client: YouTubeClient,
-        videoId: String,
-    ) = innerTubeX.getTranscript(client, videoId)
-
     suspend fun fetchFreshVisitorData() = innerTubeX.fetchFreshVisitorData()
 
     suspend fun accountMenu(client: YouTubeClient) = innerTubeX.accountMenu(client).requireSuccess("accountMenu")
@@ -499,17 +493,6 @@ class InnerTube(
         name: String,
     ) = innerTubeX.renamePlaylist(client, playlistId, name).requireSuccess("renamePlaylist")
 
-    suspend fun setPlaylistThumbnail(
-        client: YouTubeClient,
-        playlistId: String,
-        image: ByteArray,
-    ) = innerTubeX.setPlaylistThumbnail(client, playlistId, image).requireSuccess("setPlaylistThumbnail")
-
-    suspend fun removePlaylistThumbnail(
-        client: YouTubeClient,
-        playlistId: String,
-    ) = innerTubeX.removePlaylistThumbnail(client, playlistId).requireSuccess("removePlaylistThumbnail")
-
     suspend fun deletePlaylist(
         client: YouTubeClient,
         playlistId: String,
@@ -525,11 +508,6 @@ class InnerTube(
                 content().toByteReadChannel(Dispatchers.IO)
             }.requireSuccess("uploadSong")
     }
-
-    suspend fun deletePrivatelyOwnedEntity(entityId: String) =
-        innerTubeX
-            .deletePrivatelyOwnedEntity(YouTubeClient.WEB_REMIX, entityId)
-            .requireSuccess("deletePrivatelyOwnedEntity")
 
     private suspend fun HttpResponse.requireSuccess(operation: String): HttpResponse {
         if (!status.isSuccess()) {

@@ -41,9 +41,6 @@ data class SourceList(
 
 /** De dónde salen las listas: el archivo de la extensión de Spicetify o el enlace de una lista pública. */
 object Spotify {
-    /** «Canciones que te gustan»: va a Me gusta, no a una lista nueva. */
-    const val LIKED_URI = "spotify:collection:tracks"
-
     /** Lo que guarda `tools/spicetify/oto-export.js`. */
     fun parseExport(text: String): List<SourceList> {
         val root = JSONObject(text)

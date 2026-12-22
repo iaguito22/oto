@@ -218,14 +218,14 @@ class DjBridgeNoFadeTest {
         val switchMs = 180_000L - spec.preRollStartMs
         assertEquals(switchMs, bridge.audibleSwitchMs)
         fun sample(ms: Long, channel: Int) = bridge.stereoPcm[((ms * sr) / 1_000L).toInt() * 2 + channel]
-        assertEquals(DjDsp.softClip(0.34f), sample(switchMs - 30L, 0), 0.001f)
+        assertEquals(0.34f, sample(switchMs - 30L, 0), 0.001f)
         assertEquals(0f, sample(switchMs - 30L, 1), 0.001f)
         assertEquals(0f, sample(switchMs + 5L, 1), 0.001f)
-        assertEquals(DjDsp.softClip(0.25f), sample(switchMs + 30L, 1), 0.001f)
+        assertEquals(0.25f, sample(switchMs + 30L, 1), 0.001f)
         assertTrue(sample(switchMs + 30L, 0) in 0.015f..0.08f)
         assertEquals(bridge.dryBStartOffsetMs - switchMs, bridge.handoffBTrackMs)
         assertEquals(0f, sample(bridge.dryBStartOffsetMs + 30L, 0), 0.001f)
-        assertEquals(DjDsp.softClip(0.25f), sample(bridge.dryBStartOffsetMs + 30L, 1), 0.001f)
+        assertEquals(0.25f, sample(bridge.dryBStartOffsetMs + 30L, 1), 0.001f)
     }
 
     @Test

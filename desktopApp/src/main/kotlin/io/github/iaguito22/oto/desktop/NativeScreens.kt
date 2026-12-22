@@ -7,8 +7,6 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import java.awt.*
 import java.util.concurrent.atomic.AtomicReferenceArray
-import javax.swing.JComponent
-import javax.swing.JWindow
 import kotlin.math.roundToInt
 
 private val onWindows = System.getProperty("os.name").startsWith("Windows")

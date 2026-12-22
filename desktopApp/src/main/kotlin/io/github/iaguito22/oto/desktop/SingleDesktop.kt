@@ -1,44 +1,26 @@
 package io.github.iaguito22.oto.desktop
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material3.*
@@ -51,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -62,35 +43,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isBackPressed
-import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -99,9 +69,7 @@ import androidx.compose.ui.zIndex
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.account.*
 import io.github.iaguito22.oto.desktop.playback.*
-import io.github.iaguito22.oto.desktop.ui.awaitUiTick
 import io.github.iaguito22.oto.desktop.ui.*
-import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.collectionPlayback
 import io.github.iaguito22.oto.playback.toggleCollection
 import io.github.iaguito22.oto.importer.Importer
@@ -112,7 +80,6 @@ import io.github.iaguito22.oto.ui.menu.MenuController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.awt.Dimension
@@ -132,19 +99,27 @@ internal object ShellMode {
 
 /** Todo lo de dentro de la ventana se dibuja algo más grande, a la escala de Spotify. */
 private const val SingleScale = 1.1f
+
 /** Si hace falta, los laterales se pliegan para dejar sitio al dock y el panel central. */
 private const val SingleMinWidth = 720
+
 private const val SingleMinHeight = 460
+
 /** Carátula y franja de controles de ventana en el mini más estrecho. */
 private const val SingleMiniMinWidth = 96
+
 private const val SingleMiniWidth = 720
+
 /** Dock (76) + márgenes (6 + 6), escalado. */
 private const val SingleMiniHeight = 84
-private val DockHeight = 76.dp
+
+internal val DockHeight = 76.dp
+
 // Relleno de desplazamiento, independiente de dónde termine colocado el dock.
-private val FloatingScrollEnd = DockHeight + 24.dp
-private val RailNarrow = 72.dp
-private val Gap = 12.dp
+internal val FloatingScrollEnd = DockHeight + 24.dp
+
+internal val RailNarrow = 72.dp
+internal val Gap = 12.dp
 private val CenterMin = 440.dp
 
 /**
@@ -182,33 +157,36 @@ private fun restoredSingleBounds(kv: KeyValueFile): Pair<WindowPosition, DpSize>
 }
 
 /** Tinte y borde de las islas sobre el fondo de carátula. */
-private val Border = Color.White.copy(alpha = .085f)
+internal val Border = Color.White.copy(alpha = .085f)
+
 // En el panel, el cristal y la carátula cada curva resta su margen al radio exterior.
-private val IslandRadius = 32.dp
+internal val IslandRadius = 32.dp
+
 private val DockInset = Gap
-private val DockRadius = IslandRadius - DockInset
-private val MiniRadius = 18.dp
-private val ArtInset = 8.dp
+internal val DockRadius = IslandRadius - DockInset
+internal val MiniRadius = 18.dp
+internal val ArtInset = 8.dp
 private val IslandShape = RoundedCornerShape(IslandRadius)
 private val PanelColor = Brush.verticalGradient(listOf(Color(0xC619191B), Color(0xBC101012)))
-private val PanelRim = Brush.verticalGradient(listOf(Color.White.copy(.115f), Color.White.copy(.045f), Border))
+internal val PanelRim = Brush.verticalGradient(listOf(Color.White.copy(.115f), Color.White.copy(.045f), Border))
 
-private fun Modifier.island() = clip(IslandShape).background(PanelColor).border(1.dp, PanelRim, IslandShape)
+internal fun Modifier.island() = clip(IslandShape).background(PanelColor).border(1.dp, PanelRim, IslandShape)
 
 /** Sube al salir el puntero de la ventana o al perder el foco: los hovers se reinician y no se quedan encendidos. */
 internal val LocalHoverEpoch = compositionLocalOf { 0 }
+
 /** Verdadero tras usar el teclado (Tab, flechas, Intro); falso al pulsar con el ratón. El anillo de foco solo se ve con teclado. */
 internal val LocalKeyboardNav = compositionLocalOf { false }
 
 private val BackdropVignette = Brush.radialGradient(listOf(Color(0x260E0E0E), Color(0x8C0E0E0E)), radius = 1400f)
 
 /** Compensa el brillo 0,7 horneado en el fondo para el cristal del modo mini (0,7 × 1,48 ≈ 1,04). */
-private val MiniBackdropBoostFilter: ColorFilter = ColorFilter.colorMatrix(
+internal val MiniBackdropBoostFilter: ColorFilter = ColorFilter.colorMatrix(
     ColorMatrix(floatArrayOf(1.48f, 0f, 0f, 0f, 0f, 0f, 1.48f, 0f, 0f, 0f, 0f, 0f, 1.48f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)),
 )
 
-private val MiniVeil = Brush.horizontalGradient(0f to Color.Transparent, .3f to Color.Black.copy(.26f), .7f to Color.Black.copy(.26f), 1f to Color.Transparent)
-private val MiniFloor = Brush.verticalGradient(.45f to Color.Transparent, 1f to Color.Black.copy(.30f))
+internal val MiniVeil = Brush.horizontalGradient(0f to Color.Transparent, .3f to Color.Black.copy(.26f), .7f to Color.Black.copy(.26f), 1f to Color.Transparent)
+internal val MiniFloor = Brush.verticalGradient(.45f to Color.Transparent, 1f to Color.Black.copy(.30f))
 
 /** Biblioteca, contenido, ahora suena y dock en un mismo marco. La letra y las hojas se abren dentro de la ventana. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -1136,336 +1114,6 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     }
 }
 
-/** Borde entre paneles: se arrastra para cambiar el ancho; por debajo de un mínimo el panel se pliega. */
-@Composable
-private fun PanelHandle(accent: Color, gap: Dp, label: String, start: () -> Dp, reversed: Boolean = false,
-    drag: (Dp) -> Unit, end: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by source.collectIsHoveredAsState()
-    var dragging by remember { mutableStateOf(false) }
-    val line by animateFloatAsState(if (dragging) 1f else if (hovered) .55f else 0f, tween(140), label = "borde")
-    val currentStart by rememberUpdatedState(start)
-    val currentDrag by rememberUpdatedState(drag)
-    val currentEnd by rememberUpdatedState(end)
-    Box(Modifier.width(gap).fillMaxHeight().hoverable(source)
-        .semantics { contentDescription = label }
-        .pointerHoverIcon(PointerIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR)))
-        .pointerInput(Unit) {
-            var width = 0.dp
-            detectHorizontalDragGestures(
-                onDragStart = { dragging = true; width = currentStart() },
-                onDragEnd = { dragging = false; currentEnd() },
-                onDragCancel = { dragging = false; currentEnd() }) { change, dx ->
-                change.consume()
-                width += (if (reversed) -dx else dx).toDp()
-                currentDrag(width)
-            }
-        }, contentAlignment = Alignment.Center) {
-        Box(Modifier.width(2.dp).fillMaxHeight(.6f).clip(CircleShape).background(accent.copy(alpha = .75f * line)))
-    }
-}
-
-@Composable
-internal fun SingleLibraryRail(width: Dp, accent: Color, activeSection: Int, activeLocal: String?,
-    likedList: LocalPlaylist, playlists: List<LocalPlaylist>, folders: Set<String>, recentLists: List<String>, djActive: Boolean,
-    onSection: (Int) -> Unit, onList: (String) -> Unit, onPlay: (LocalPlaylist) -> Unit,
-    onPlayFolder: (String, List<LocalPlaylist>) -> Unit,
-    playback: (String) -> CollectionPlayback, onToggle: () -> Unit,
-    pinned: Set<String> = emptySet(), menu: (Shelved) -> List<ContextMenuItem> = { emptyList() }) {
-    // Las fijadas, arriba y quietas. Después, las listas abiertas o reproducidas hace poco; el resto, en su orden. Las
-    // listas de una carpeta van dentro de ella, y la carpeta ocupa el sitio de la más reciente; las vacías, al final.
-    val (top, rest) = remember(playlists, folders, recentLists, pinned) { railOrder(playlists, folders, recentLists, pinned) }
-    val labelWidth = 180.dp
-    val wide = width > labelWidth
-    // Fijar o usar una lista la desliza a su sitio. Al plegar o desplegar no: las filas ya se mueven con el panel.
-    var settledWide by remember { mutableStateOf(wide) }
-    LaunchedEffect(wide) { delay(700); settledWide = wide }
-    val glide: androidx.compose.animation.core.FiniteAnimationSpec<IntOffset>? = if (settledWide == wide) spring(.78f, 380f) else null
-    Column(Modifier.width(width).fillMaxHeight().island()) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(start = if (wide) 14.dp else 0.dp, end = if (wide) 12.dp else 0.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (wide) Arrangement.spacedBy(2.dp) else Arrangement.Center) {
-            if (wide) {
-                val titleSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-                val titleHover by titleSource.collectIsHoveredAsState()
-                Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .pointerHoverIcon(PointerIcon.Hand).clickable(titleSource, null, onClickLabel = "Ir a Tu música") { onSection(0) }.subtleHoverScale(titleSource)
-                    .padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Tu biblioteca", style = OtoType.rowTitle.copy(fontSize = 16.sp),
-                        color = if (titleHover || activeSection == 0 && activeLocal == null) Color.White else Color.White.copy(.82f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                TopButton(Icons.Rounded.Download, "Descargas", tint = if (activeSection == 3) accent else null) { onSection(3) }
-                TopButton(Icons.Rounded.FirstPage, "Plegar la biblioteca", onClick = onToggle)
-            } else TopButton(Icons.Rounded.LastPage, "Desplegar la biblioteca", onClick = onToggle)
-        }
-        val railPadding = 8.dp + 6.dp * ((width - RailNarrow) / (labelWidth - RailNarrow)).coerceIn(0f, 1f)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = railPadding, end = 8.dp, bottom = 12.dp + FloatingScrollEnd),
-            verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            item(key = "entrada:tu-musica") {
-                // Conserva el primer elemento de la lista y anima su altura al plegar.
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = !wide,
-                    enter = fadeIn(tween(140)) + androidx.compose.animation.expandVertically(spring(.85f, 420f), expandFrom = Alignment.Top),
-                    exit = fadeOut(tween(100)) + androidx.compose.animation.shrinkVertically(spring(.85f, 420f), shrinkTowards = Alignment.Top),
-                ) {
-                    LibraryRow(false, null, MobileIcons.libraryMusic, "Tu música", "", activeSection == 0 && activeLocal == null, accent, null) { onSection(0) }
-                }
-            }
-            item(key = "entrada:dj") {
-                LibraryRow(wide, null, Icons.Rounded.GraphicEq, "DJ", if (djActive) "Pinchando" else "Modos y géneros", activeSection == 6, accent, null,
-                    dj = true) { onSection(6) }
-            }
-            item(key = "entrada:me-gusta") {
-                val likedPlayback = playback(LIKED_ID)
-                SongContextMenu({ menu(Shelved(null, listOf(likedList), special = LIKED_ID)) }, color = ::listMenuColor) { LibraryRow(wide, null, Icons.Rounded.Favorite, "Me gusta", "Lista · ${songCount(likedList.songs.size)}", activeLocal == LIKED_ID, accent,
-                    if (likedList.songs.isNotEmpty() || likedPlayback != CollectionPlayback.Start) ({ onPlay(likedList) }) else null,
-                    mosaic = likedList, playback = likedPlayback) { onList(LIKED_ID) } }
-            }
-            val shelf: @Composable androidx.compose.foundation.lazy.LazyItemScope.(Shelved, Boolean) -> Unit = { entry, fixed ->
-                SongContextMenu({ menu(entry) }, Modifier.animateItem(placementSpec = glide), color = ::listMenuColor) {
-                val folder = entry.folder
-                if (folder != null) {
-                    val id = FOLDER_PREFIX + folder
-                    val folderPlayback = playback(id)
-                    LibraryRow(wide, null, MobileIcons.folder, folder, folderCount(entry.lists.size), activeLocal == id, accent,
-                        if (entry.lists.any { it.songs.isNotEmpty() } || folderPlayback != CollectionPlayback.Start) ({ onPlayFolder(folder, entry.lists) }) else null,
-                        folderLists = entry.lists, playback = folderPlayback, pinned = fixed) { onList(id) }
-                } else {
-                    val l = entry.lists.first()
-                    val listPlayback = playback(l.id)
-                    LibraryRow(wide, null, MobileIcons.libraryMusic, l.name, "Lista · ${songCount(l.songs.size)}", activeLocal == l.id, accent,
-                        if (l.songs.isNotEmpty() || listPlayback != CollectionPlayback.Start) ({ onPlay(l) }) else null,
-                        mosaic = l.takeIf { it.songs.isNotEmpty() }, playback = listPlayback, pinned = fixed) { onList(l.id) }
-                }
-                }
-            }
-            items(top, key = { it.key }) { shelf(it, true) }
-            if (top.isNotEmpty() && rest.isNotEmpty()) item(key = "entrada:fin-de-fijadas") {
-                Box(Modifier.animateItem(placementSpec = glide).fillMaxWidth().padding(horizontal = if (wide) 8.dp else 14.dp, vertical = 5.dp)
-                    .height(1.dp).background(Color.White.copy(.08f)))
-            }
-            items(rest, key = { it.key }) { shelf(it, false) }
-        }
-    }
-}
-
-@Composable
-internal fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, now: io.github.iaguito22.oto.playback.NowPlaying,
-    context: String?, pulsing: Boolean, coverBeat: Boolean, beat: () -> Float,
-    quality: String?, mixState: MixPrepUiState, remoteWhere: String?,
-    onSource: (() -> Unit)?, onTrack: () -> Unit, onArtist: (String, String?) -> Unit,
-    onToggle: () -> Unit, saved: Boolean, onSave: () -> Unit, djQueue: Boolean, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
-    queue: @Composable (LazyListState, @Composable () -> Unit) -> Unit) {
-    BoxWithConstraints(modifier.island()) {
-        if (!wide) {
-            // Mismo eje que la cabecera de «Tu biblioteca» (centro a 32 dp del borde).
-            Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = Alignment.TopCenter) {
-                TopButton(Icons.Rounded.FirstPage, "Desplegar Ahora suena", onClick = onToggle)
-            }
-            return@BoxWithConstraints
-        }
-        val listState = rememberLazyListState()
-        val scope = rememberCoroutineScope()
-        val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
-        val coverSize = minOf(maxWidth - 36.dp, (maxHeight - 188.dp).coerceAtLeast(92.dp)).coerceAtLeast(0.dp)
-        val showDetails = maxHeight >= 333.dp
-        queue(listState) {
-            val pulse = rememberCoverPulse(pulsing, coverBeat, beat)
-            Column(Modifier.fillMaxWidth()) {
-                // 8 + 48/2 = 32 dp: queda a la altura de «Tu biblioteca» y de la página central.
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).padding(start = 12.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // En espejo con «Tu biblioteca»: mismo botón, en el borde que da al centro.
-                    TopButton(Icons.Rounded.LastPage, "Plegar Ahora suena", onClick = onToggle)
-                    val from = context?.takeIf { it.isNotBlank() && now.id != null }
-                    Column(Modifier.weight(1f)) {
-                        if (from != null) Text("Sonando desde", style = OtoType.rowSub.copy(fontSize = 11.5.sp, lineHeight = 14.sp), color = Color.White.copy(.6f), maxLines = 1)
-                        Text(from ?: "Ahora suena", style = OtoType.rowTitle.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.trackLink(onSource.takeIf { from != null }, "Abrir de dónde suena"))
-                    }
-                }
-                if (now.id != null) {
-                    SongContextMenu(coverMenu, Modifier.fillMaxWidth()) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(coverSize).graphicsLayer {
-                            val scale = 1f + .012f * pulse.value
-                            scaleX = scale; scaleY = scale
-                        }.clip(RoundedCornerShape(19.dp)).background(Color.White.copy(.05f)).border(1.dp, PanelRim, RoundedCornerShape(19.dp)).trackLink(onTrack)) {
-                            LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
-                        }
-                    } }
-                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(now.title, style = OtoType.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            TrackArtists(now, Color.White.copy(.7f), onArtist)
-                        }
-                        Box {
-                            var options by remember { mutableStateOf<List<ContextMenuItem>?>(null) }
-                            PanelIconButton(Icons.Rounded.MoreHoriz, "Opciones de la canción") { options = coverMenu().takeIf { it.isNotEmpty() } }
-                            val shown = options
-                            if (shown != null) LibraryDropdownMenu(true, { options = null }, modifier = Modifier.width(236.dp)) {
-                                shown.forEach { item ->
-                                    DropdownMenuItem(text = { Text(item.label, style = OtoType.rowSub, color = songMenuColor(item.label)) },
-                                        onClick = { options = null; item.onClick() })
-                                }
-                            }
-                        }
-                        PanelIconButton(if (saved) Icons.Rounded.Check else Icons.Rounded.Add,
-                            if (saved) "Guardada · cambiar dónde (Ctrl+B)" else "Guardar (Ctrl+B)", fill = accent.takeIf { saved }, onClick = onSave)
-                    }
-                    // Solo informa, así que va sin fondo: dónde suena, la mezcla en curso y la calidad del audio.
-                    val showQuality = showDetails && quality != null
-                    if (remoteWhere != null || mixState is MixPrepUiState.Mixing || showQuality) Row(Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (remoteWhere != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.Devices, null, Modifier.size(14.dp), tint = accent)
-                            Text(remoteWhere, style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
-                        }
-                        if (mixState is MixPrepUiState.Mixing) MixPrepPanelStatus(mixState, accent)
-                        if (showQuality) Text(quality.orEmpty(), style = OtoType.rowSub.copy(fontSize = 12.sp), color = Color.White.copy(.55f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    // En una lista, lo que se prepara va en la tarjeta de la siguiente. El DJ lo enseña aquí.
-                    if (djQueue && mixState is MixPrepUiState.Preparing) {
-                        MixPrepPanelStatus(mixState, accent, Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp))
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-            }
-        }
-        Reveal(scrolled, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = FloatingScrollEnd + 8.dp),
-            enter = fadeIn(tween(160)) + slideInVertically(spring(.8f, 420f)) { it / 2 },
-            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 }) {
-            Box(Modifier.clip(CircleShape).background(Color(0xF2262629)).border(1.dp, Border, CircleShape)) {
-                TopButton(Icons.Rounded.ArrowUpward, "Volver arriba") {
-                    scope.launch { listState.animateScrollToItem(0) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SaveButton(saved: Boolean, accent: Color, onClick: () -> Unit) =
-    DockButton(if (saved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
-        if (saved) "Guardada · cambiar dónde (Ctrl+B)" else "Guardar (Ctrl+B)", if (saved) accent else Color.White.copy(.7f), onClick = onClick)
-
-@Composable
-private fun Pill(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
-    Row(modifier.height(44.dp).clip(CircleShape).background(Color.Black.copy(.35f)).border(1.dp, Color.White.copy(.05f), CircleShape).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, content = content)
-}
-
-@Composable
-private fun TopButton(icon: ImageVector, label: String, enabled: Boolean = true, tint: Color? = null, onClick: () -> Unit) =
-    DockButton(icon, label, tint ?: Color.White.copy(if (enabled) .78f else .32f), enabled = enabled, onClick = onClick)
-
-@Composable
-private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, title: String, subtitle: String, active: Boolean, accent: Color,
-    onPlay: (() -> Unit)?, dj: Boolean = false, mosaic: LocalPlaylist? = null, folderLists: List<LocalPlaylist>? = null,
-    playback: CollectionPlayback = CollectionPlayback.Start, pinned: Boolean = false, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by source.collectIsHoveredAsState()
-    val focused by source.collectIsFocusedAsState()
-    val keyboard = LocalKeyboardNav.current
-    val bg by animateColorAsState(if (active) accent.copy(if (hovered) .19f else .135f) else if (focused && keyboard) accent.copy(.105f) else if (hovered) Color.White.copy(.055f) else Color.Transparent, tween(150))
-    val label = Modifier.semantics {
-        if (!wide) contentDescription = title
-        if (onPlay != null) customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(playback.label(title)) { onPlay(); true })
-    }.then(if (onPlay == null) Modifier else Modifier.onPreviewKeyEvent { e ->
-        // Con la fila enfocada, P o Mayús+Intro reproduce la lista.
-        if (e.type == KeyEventType.KeyDown && (e.key == Key.P || e.key == Key.Enter && e.isShiftPressed)) { onPlay(); true } else false
-    })
-    Row(Modifier.fillMaxWidth().then(label).clip(RoundedCornerShape(14.dp)).background(bg).hoverable(source)
-        .pointerHoverIcon(PointerIcon.Hand).clickable(source, null, onClick = onClick).subtleHoverScale(source, 1.012f)
-        .padding(6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(.07f)), contentAlignment = Alignment.Center) {
-            if (dj) DjCover(accent, Modifier.fillMaxSize())
-            else if (folderLists != null) FolderArt(folderLists, Modifier.fillMaxSize())
-            else if (mosaic != null) PlaylistMosaic(mosaic, accent, Modifier.fillMaxSize(), radius = 0.dp)
-            else if (artwork != null) LibraryArt(artwork, Modifier.fillMaxSize(), rounded = false)
-            else Icon(fallback, null, Modifier.size(22.dp), tint = if (active) accent else Color.White.copy(.7f))
-            val controlsVisible = hovered || focused && keyboard || playback == CollectionPlayback.Pause
-            val play by animateFloatAsState(if (controlsVisible && onPlay != null) 1f else 0f, tween(140), label = "reproducirLista")
-            if (onPlay != null && play > 0f) Box(Modifier.matchParentSize().graphicsLayer { alpha = play }.background(Color.Black.copy(.45f))
-                .focusProperties { canFocus = false }
-                .pointerHoverIcon(PointerIcon.Hand).clickable(null, null, enabled = controlsVisible, onClickLabel = playback.label(title), role = androidx.compose.ui.semantics.Role.Button, onClick = onPlay),
-                contentAlignment = Alignment.Center) {
-                CollectionPlayIcon(playback == CollectionPlayback.Pause, 28.dp, hovered = hovered || focused && keyboard)
-            }
-            if (!wide) ButtonTip(title, hovered, beside = true)
-        }
-        if (wide) Column(Modifier.weight(1f)) {
-            Text(title, style = OtoType.rowTitle, color = if (active) accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) Text(subtitle, style = OtoType.rowSub, color = Color.White.copy(.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (wide && pinned) Icon(Icons.Rounded.PushPin, "Fijada arriba", Modifier.padding(end = 6.dp).size(13.dp).graphicsLayer { rotationZ = 35f }, tint = Color.White.copy(.38f))
-    }
-}
-
-/** Radio exterior de la ventana grande: comparte centro con los paneles interiores. */
-private val WindowRadius = IslandRadius + Gap
-/** Grosor del agarre en la curva. Menor que [Gap]: no llega a los paneles, así que no les quita clics. */
-private val CornerBand = 9.dp
-
-/**
- * Agarre de una esquina: solo la franja que sigue la curva. La esquina está recortada a [WindowRadius], así que un
- * cuadrado pequeño en el vértice queda entero fuera de la ventana. El recorte también limita dónde responde al ratón.
- */
-private fun cornerShape(right: Boolean, bottom: Boolean, band: Dp) = GenericShape { size, _ ->
-    val r = size.width
-    val inner = r - band.value * size.width / WindowRadius.value
-    val cx = if (right) 0f else r
-    val cy = if (bottom) 0f else r
-    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
-    // El cuadrado menos el cuarto de círculo interior. El arco va de una arista a la otra pasando por la curva.
-    val start = when { !right && !bottom -> 180f; right && !bottom -> 270f; right -> 0f; else -> 90f }
-    addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
-    moveTo(cx, cy)
-    arcTo(androidx.compose.ui.geometry.Rect(cx - inner, cy - inner, cx + inner, cy + inner), start, 90f, forceMoveTo = false)
-    close()
-}
-
-/** Borde exterior de respaldo cuando Compose recibe la pulsación antes que el marco nativo. */
-@Composable
-internal fun BoxScope.SingleResizeEdges(mini: Boolean, onResize: (Int) -> Unit) {
-    val edge = 5.dp
-    val corner = if (mini) 0.dp else WindowRadius
-    ResizeGrip(Modifier.align(Alignment.CenterStart).padding(vertical = corner).fillMaxHeight().width(edge),
-        1, java.awt.Cursor.W_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.CenterEnd).padding(vertical = corner).fillMaxHeight().width(edge),
-        2, java.awt.Cursor.E_RESIZE_CURSOR, onResize)
-    if (mini) return
-    ResizeGrip(Modifier.align(Alignment.TopCenter).padding(horizontal = corner).fillMaxWidth().height(edge),
-        3, java.awt.Cursor.N_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.BottomCenter).padding(horizontal = corner).fillMaxWidth().height(edge),
-        6, java.awt.Cursor.S_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.TopStart).size(corner).clip(TopStartGrip), 4, java.awt.Cursor.NW_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.TopEnd).size(corner).clip(TopEndGrip), 5, java.awt.Cursor.NE_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.BottomStart).size(corner).clip(BottomStartGrip), 7, java.awt.Cursor.SW_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.BottomEnd).size(corner).clip(BottomEndGrip), 8, java.awt.Cursor.SE_RESIZE_CURSOR, onResize)
-}
-
-private val TopStartGrip = cornerShape(right = false, bottom = false, CornerBand)
-private val TopEndGrip = cornerShape(right = true, bottom = false, CornerBand)
-private val BottomStartGrip = cornerShape(right = false, bottom = true, CornerBand)
-private val BottomEndGrip = cornerShape(right = true, bottom = true, CornerBand)
-
-@Composable
-private fun ResizeGrip(modifier: Modifier, edge: Int, cursor: Int, onResize: (Int) -> Unit) {
-    val resize by rememberUpdatedState(onResize)
-    Box(modifier.zIndex(10f)
-        .pointerHoverIcon(PointerIcon(java.awt.Cursor.getPredefinedCursor(cursor)))
-        .pointerInput(edge) {
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                down.consume()
-                resize(edge)
-            }
-        })
-}
-
 internal fun Modifier.subtleHoverScale(source: MutableInteractionSource, amount: Float = 1.035f): Modifier = composed {
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
@@ -1480,698 +1128,3 @@ internal fun Modifier.trackLink(action: (() -> Unit)?, label: String? = null): M
             .clickable(source, null, onClickLabel = label, onClick = action)
             .subtleHoverScale(source)
     }
-
-internal enum class MiniCoverAction { Toggle, Previous, Next, None }
-
-internal fun miniCoverAction(displacement: Offset, moved: Boolean, threshold: Float): MiniCoverAction {
-    if (!moved) return MiniCoverAction.Toggle
-    if (kotlin.math.abs(displacement.x) < threshold || kotlin.math.abs(displacement.x) <= kotlin.math.abs(displacement.y)) {
-        return MiniCoverAction.None
-    }
-    return if (displacement.x > 0f) MiniCoverAction.Previous else MiniCoverAction.Next
-}
-
-@Composable
-private fun MiniArtwork(url: String?, size: Dp, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit) {
-    val toggle by rememberUpdatedState(onToggle)
-    val previous by rememberUpdatedState(onPrev)
-    val next by rememberUpdatedState(onNext)
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val scope = rememberCoroutineScope()
-    val settling = remember { Animatable(0f) }
-    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var dragging by remember { mutableStateOf(false) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    val hovered by interaction.collectIsHoveredAsState()
-    val keyPressed by interaction.collectIsPressedAsState()
-    var pointerPressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        when {
-            dragging -> .97f
-            pointerPressed || keyPressed -> .91f
-            hovered -> 1.035f
-            else -> 1f
-        }, spring(.8f, 550f), label = "miniArtworkScale",
-    )
-    fun settle() {
-        settleJob?.cancel()
-        settleJob = scope.launch {
-            settling.snapTo(offsetX)
-            dragging = false
-            settling.animateTo(0f, spring(.72f, 480f))
-        }
-    }
-    Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand).clip(RoundedCornerShape(MiniRadius - (DockHeight - size) / 2)).background(Color.White.copy(.07f))
-        .pointerInput(Unit) {
-            // Una sola secuencia decide entre clic y gesto. El clic accesible y de teclado sigue en clickable.
-            awaitEachGesture {
-                val down = awaitFirstDown(pass = PointerEventPass.Initial)
-                if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
-                down.consume()
-                settleJob?.cancel()
-                val startOffset = if (dragging) offsetX else settling.value
-                offsetX = startOffset
-                dragging = false
-                pointerPressed = true
-                val tapSlop = viewConfiguration.touchSlop.coerceAtMost(7.dp.toPx())
-                val limit = this.size.width * .58f
-                var moved = false
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
-                        val displacement = change.position - down.position
-                        moved = moved || displacement.getDistance() > tapSlop
-                        change.consume()
-                        if (!change.pressed) {
-                            when (miniCoverAction(displacement, moved, maxOf(16.dp.toPx(), this.size.width * .25f))) {
-                                MiniCoverAction.Toggle -> toggle()
-                                MiniCoverAction.Previous -> previous()
-                                MiniCoverAction.Next -> next()
-                                MiniCoverAction.None -> Unit
-                            }
-                            break
-                        }
-                        if (moved) {
-                            pointerPressed = false
-                            dragging = kotlin.math.abs(displacement.x) > kotlin.math.abs(displacement.y)
-                            offsetX = if (dragging) (startOffset + displacement.x * .9f).coerceIn(-limit, limit) else 0f
-                        }
-                    }
-                } finally {
-                    pointerPressed = false
-                    if (moved || startOffset != 0f) settle()
-                }
-            }
-        }.clickable(interaction, null, onClickLabel = "Reproducir o pausar", role = androidx.compose.ui.semantics.Role.Button, onClick = onToggle)
-        .semantics {
-            customActions = listOf(
-                androidx.compose.ui.semantics.CustomAccessibilityAction("Anterior") { previous(); true },
-                androidx.compose.ui.semantics.CustomAccessibilityAction("Siguiente") { next(); true },
-            )
-        }, contentAlignment = Alignment.Center) {
-        Crossfade(url, animationSpec = tween(150), label = "miniArtwork",
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                translationX = if (dragging) offsetX else settling.value
-                rotationZ = translationX / this.size.width.coerceAtLeast(1f) * 13f
-                scaleX = scale
-                scaleY = scale
-            }) { artwork ->
-            LibraryArt(artwork, Modifier.fillMaxSize(), rounded = false)
-        }
-    }
-}
-
-/** Botón sin fondo, como los de Spotify: se ilumina al pasar el puntero. */
-@Composable
-private fun DockButton(icon: ImageVector, label: String, tint: Color, size: Dp = 36.dp, enabled: Boolean = true, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by source.collectIsHoveredAsState()
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (pressed) .9f else if (hovered) 1.06f else 1f, spring(.55f, 700f))
-    val keyboard = LocalKeyboardNav.current
-    val ink by animateColorAsState(if ((hovered || focused && keyboard) && enabled && tint.alpha < 1f) tint.copy(alpha = 1f) else tint, tween(120))
-    val wash by animateFloatAsState(if (enabled && (hovered || focused && keyboard)) .095f else 0f, tween(145), label = "dockHover")
-    Box(Modifier.size(size).clip(CircleShape).background(ink.copy(alpha = wash))
-        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-        .clickable(source, null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, label, tint = ink, modifier = Modifier.size(size * .56f).graphicsLayer { scaleX = scale; scaleY = scale })
-        ButtonTip(label, hovered, pressed)
-    }
-}
-
-/** Botón de modo (aleatorio, repetir, letra): encendido lleva el acento y un punto debajo. */
-@Composable
-private fun ToggleDockButton(icon: ImageVector, label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
-    Box(contentAlignment = Alignment.BottomCenter) {
-        DockButton(icon, label, if (on) accent else Color.White.copy(.68f), onClick = onClick)
-        val dot by animateFloatAsState(if (on) 1f else 0f, tween(160), label = "punto")
-        Box(Modifier.padding(bottom = 1.dp).size(4.dp).graphicsLayer { alpha = dot; scaleX = dot; scaleY = dot }.clip(CircleShape).background(accent))
-    }
-}
-
-/**
- * Dock flotante de cristal: muestrea lo que tiene detrás (desenfocado) y deja los controles centrados en él.
- * Con la ventana normal no se esconde nada; en el mini se van quitando cosas según el ancho.
- */
-private val DockBackdropColorFilter: ColorFilter = run {
-    val saturation = ColorMatrix().apply { setToSaturation(1.9f) }
-    val light = ColorMatrix(floatArrayOf(1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1.04f, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
-    saturation.timesAssign(light)
-    ColorFilter.colorMatrix(saturation)
-}
-
-@Composable
-internal fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBlurLayer: GraphicsLayer, backdropImage: ImageBitmap?, backdropOpacity: Float,
-    now: io.github.iaguito22.oto.playback.NowPlaying, position: StateFlow<Long>, drawing: Boolean,
-    accent: Color, saved: Boolean, shuffle: Boolean, loopMode: LoopMode, lyricsOpen: Boolean,
-    nextMix: DesktopPlayerConnection.NextMix?,
-    onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onSwipePrev: () -> Unit, onSeek: (Long) -> Unit,
-    onShuffle: () -> Unit, onLoop: () -> Unit, onLyrics: () -> Unit, onSave: () -> Unit,
-    volume: Float, onVolume: (Float) -> Unit, onMute: () -> Unit, onMini: () -> Unit,
-    onMinimize: () -> Unit, onClose: () -> Unit, onDragWindow: () -> Unit,
-    onCover: (() -> Unit)?, onArtist: (String, String?) -> Unit,
-    pinned: Boolean, onPin: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
-    showRemaining: Boolean = false, onRemaining: () -> Unit = {}) {
-    val dim = Color.White.copy(.68f)
-    val shape = RoundedCornerShape(if (mini) MiniRadius else DockRadius)
-    val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .42f)
-    val rim = androidx.compose.ui.graphics.lerp(Color.White, accent, .48f)
-    val hover = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    val currentDrag by rememberUpdatedState(onDragWindow)
-    val currentMini by rememberUpdatedState(onMini)
-    var dockFocused by remember { mutableStateOf(false) }
-    // Fijado encima se nota sin pasar el ratón: el borde de arriba toma el color de la carátula (abajo está la barra de tiempo).
-    val pinGlow by animateFloatAsState(if (mini && pinned) 1f else 0f, tween(260), label = "miniFijado")
-    BoxWithConstraints(modifier
-        .hoverable(hover).onFocusChanged { dockFocused = it.hasFocus }
-        .shadow(if (mini) 0.dp else 18.dp, shape, clip = false, ambientColor = Color.Black.copy(.4f), spotColor = Color.Black.copy(.4f)).clip(shape)
-        .border(1.dp, Brush.linearGradient(listOf(rim.copy(.28f), rim.copy(.075f), rim.copy(.17f))), shape)
-        .then(if (mini) Modifier.border(1.5.dp, Brush.verticalGradient(0f to accent.copy(alpha = .95f * pinGlow), .8f to accent.copy(alpha = 0f)), shape) else Modifier)) {
-        // Cristal: reutiliza la franja 0,25× ya desenfocada (0 FBOs extra al avanzar el progreso).
-        Canvas(Modifier.fillMaxSize()) {
-            if (mini) {
-                drawRect(Color(0xFF060607))
-                if (backdropImage != null && drawing) {
-                    // El color queda en los extremos; bajo los botones, un velo para que se lean con cualquier carátula.
-                    val scaleCrop = maxOf(size.width / backdropImage.width, size.height / backdropImage.height)
-                    val drawW = (backdropImage.width * scaleCrop).roundToInt().coerceAtLeast(1)
-                    val drawH = (backdropImage.height * scaleCrop).roundToInt().coerceAtLeast(1)
-                    val ox = ((size.width - drawW) * 0.5f).roundToInt()
-                    val oy = ((size.height - drawH) * 0.5f).roundToInt()
-                    drawImage(
-                        backdropImage,
-                        dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy),
-                        dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
-                        alpha = backdropOpacity,
-                        colorFilter = MiniBackdropBoostFilter,
-                    )
-                    drawRect(MiniVeil)
-                    drawRect(MiniFloor)
-                }
-            } else {
-                scale(4f, 4f, Offset.Zero) { drawLayer(dockBlurLayer) }
-            }
-        }
-        Box(Modifier.matchParentSize().background(Color(0x79111113))
-            .background(Brush.linearGradient(0f to glass.copy(.28f), .4f to glass.copy(.08f), 1f to glass.copy(.20f))))
-        Box(Modifier.matchParentSize().drawWithCache {
-            // Brillo interior del acento y filos: luz arriba (30 %) y rebote abajo (9 %).
-            val glow = 17.dp.toPx()
-            val topB = Brush.verticalGradient(listOf(accent.copy(.125f), Color.Transparent), endY = glow)
-            val botB = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(.12f)), startY = size.height - glow)
-            val leftB = Brush.horizontalGradient(listOf(accent.copy(.12f), Color.Transparent), endX = glow)
-            val rightB = Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(.12f)), startX = size.width - glow)
-            val topLine = rim.copy(.30f)
-            val botLine = rim.copy(.055f)
-            val oneDp = 1.dp.toPx()
-            onDrawBehind {
-                drawRect(topB)
-                drawRect(botB)
-                drawRect(leftB)
-                drawRect(rightB)
-                drawRect(topLine, size = androidx.compose.ui.geometry.Size(size.width, oneDp))
-                drawRect(botLine, topLeft = Offset(0f, size.height - oneDp), size = androidx.compose.ui.geometry.Size(size.width, oneDp))
-            }
-        })
-        // Solo el cristal libre arrastra la ventana. La carátula y los controles conservan sus gestos.
-        if (mini) Box(Modifier.matchParentSize()
-            .pointerInput(Unit) { detectDragGestures(onDragStart = { currentDrag() }) { change, _ -> change.consume() } }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMini() }) })
-        val w = maxWidth - 16.dp - if (mini) 24.dp else 0.dp
-        // El centro solo pide lo que ocupan sus botones: el resto es para el título y, al otro lado, el volumen.
-        val side = (if (mini) maxOf(w * .3f, 76.dp).coerceAtMost((w - 150.dp) / 2) else dockSide(w)).coerceAtLeast(0.dp)
-        val center = w - side * 2
-        val showVolumeSlider = !mini || w >= 600.dp
-        val showModes = !mini || center >= 228.dp
-        val showLyrics = !mini || w >= 430.dp
-        val showTimes = !mini || w >= 420.dp
-        val showText = !mini || side >= 170.dp
-        val loopIcon = if (loopMode == LoopMode.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
-        val width = maxWidth
-        if (mini) {
-            val coverOnly = width < 148.dp
-            val transport = width >= 286.dp
-            val fit = miniVolumeFit(width, DesktopPreferences.showVolumePercentage)
-            val showMiniModes = width >= MiniModesWidth
-            val showMiniText = width >= 396.dp
-            val playCenter = maxOf(width / 2, 96.dp).coerceAtMost((width - 52.dp).coerceAtLeast(0.dp))
-            val groupWidth = if (showMiniModes) 218.dp else if (transport) 138.dp else 50.dp
-            Row(Modifier.align(Alignment.TopStart).padding(start = if (coverOnly) (DockHeight - 50.dp) / 2 else ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2)
-                .width((playCenter - groupWidth / 2 - 15.dp).coerceAtLeast(60.dp)),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                // En el mini el menú sale en ventana propia: la del mini es demasiado baja para un desplegable.
-                SongContextMenu(coverMenu, floating = true) { MiniArtwork(now.artwork, if (coverOnly) 50.dp else 60.dp, onToggle, onSwipePrev, onNext) }
-                if (showMiniText) Column(Modifier.weight(1f)) {
-                    // Si no cabe, al pasar el ratón el título se desliza entero.
-                    Text(now.title.ifBlank { "Oto" }, if (hovered) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 500) else Modifier,
-                        style = OtoType.rowTitle, maxLines = 1, softWrap = false, overflow = if (hovered) TextOverflow.Clip else TextOverflow.Ellipsis)
-                    val miniMix = remember(nextMix) { MixPrepStateMachine.resolve(nextMix, mixing = false) }
-                    when {
-                        now.buffering -> Text("Preparando…", style = OtoType.rowSub, color = dim)
-                        miniMix is MixPrepUiState.Preparing -> CompositionLocalProvider(LocalWindowDrawing provides drawing) {
-                            // Las frases largas no caben: aquí, lo justo para no cortarse.
-                            val room = playCenter - groupWidth / 2 - 92.dp
-                            MixPrepCompactStrip(miniMix, accent, compact = true, bar = false,
-                                shortPhrase = if (room >= 112.dp) "Preparando" else if (room >= 84.dp) "Mezcla" else "")
-                        }
-                        else -> TrackArtists(now, dim, onArtist)
-                    }
-                }
-            }
-            if (!coverOnly) Row(Modifier.align(Alignment.TopStart).offset(x = playCenter - groupWidth / 2, y = 8.dp)
-                .width(groupWidth).height(60.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                if (showMiniModes) ToggleDockButton(Icons.Rounded.Shuffle, "Aleatorio", shuffle, accent, onShuffle)
-                if (transport) DockButton(Icons.Rounded.SkipPrevious, "Anterior", Color.White.copy(.9f), size = 40.dp, onClick = onPrev)
-                DockPlay(now.playing, accent, onToggle)
-                if (transport) DockButton(Icons.Rounded.SkipNext, "Siguiente", Color.White.copy(.9f), size = 40.dp, onClick = onNext)
-                if (showMiniModes) ToggleDockButton(loopIcon, "Repetir", loopMode != LoopMode.Off, accent, onLoop)
-            }
-            if (transport) Row(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = miniStrip(width)).height(60.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                val preview = remember { mutableStateOf<Float?>(null) }
-                val shownVolume = preview.value ?: volume
-                if (now.id != null && fit.save) SaveButton(saved, accent, onSave)
-                Row(Modifier.volumeWheel(volume, onVolume), verticalAlignment = Alignment.CenterVertically) {
-                DockButton(DockIcons.volume(shownVolume),
-                    if (volume <= 0f) "Activar sonido" else "Silenciar", dim, onClick = onMute)
-                if (fit.slider > 0.dp) {
-                    DockSlider(shownVolume, Modifier.width(fit.slider), "Volumen", preview, accent = accent, live = true, onCommit = onVolume)
-                    if (fit.percent) VolumePercentage(shownVolume, Modifier.padding(start = 4.dp).width(40.dp))
-                }
-                }
-            }
-        } else Row(Modifier.fillMaxWidth().padding(start = ArtInset, end = ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SongContextMenu(coverMenu) {
-                    Box(Modifier.size(minOf(DockHeight - ArtInset * 2, side)).clip(RoundedCornerShape(DockRadius - ArtInset)).background(Color.White.copy(.07f)).trackLink(onCover, "Abrir origen de la reproducción")) {
-                        LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
-                    }
-                }
-                if (showText) Column(Modifier.weight(1f, fill = false)) {
-                    Text(now.title.ifBlank { "Oto" }, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (now.buffering) Text("Preparando…", style = OtoType.rowSub, color = dim)
-                    else TrackArtists(now, dim, onArtist)
-                }
-                if (now.id != null && showText) SaveButton(saved, accent, onSave)
-            }
-            Row(Modifier.width(center), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center) {
-                if (showModes) ToggleDockButton(Icons.Rounded.Shuffle, "Aleatorio", shuffle, accent, onShuffle)
-                DockButton(Icons.Rounded.SkipPrevious, "Anterior (Ctrl+←)", Color.White.copy(.9f), size = 44.dp, onClick = onPrev)
-                DockPlay(now.playing, accent, onToggle)
-                DockButton(Icons.Rounded.SkipNext, "Siguiente (Ctrl+→)", Color.White.copy(.9f), size = 44.dp, onClick = onNext)
-                if (showModes) ToggleDockButton(loopIcon, "Repetir", loopMode != LoopMode.Off, accent, onLoop)
-            }
-            Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                if (showLyrics) ToggleDockButton(if (lyricsOpen) MobileIcons.lyrics else DockIcons.lyrics, "Letra (Ctrl+L)", lyricsOpen, accent, onLyrics)
-                val volumePreview = remember { mutableStateOf<Float?>(null) }
-                val shownVolume = volumePreview.value ?: volume
-                Row(Modifier.weight(1f, fill = false).volumeWheel(volume, onVolume), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                DockButton(DockIcons.volume(shownVolume),
-                    if (volume <= 0f) "Activar sonido" else "Silenciar", dim, onClick = onMute)
-                if (showVolumeSlider) {
-                    DockSlider(shownVolume, Modifier.widthIn(min = 56.dp, max = 96.dp).weight(1f, fill = false), "Volumen", volumePreview, accent = accent, live = true, onCommit = onVolume)
-                    // El número cede antes que la barra.
-                    if (side >= 228.dp) VolumePercentage(shownVolume, Modifier.width(40.dp))
-                }
-                }
-                if (!mini) DockButton(Icons.Rounded.PictureInPictureAlt, "Mini reproductor (Ctrl+Mayús+M)", dim, onClick = onMini)
-            }
-        }
-        // La barra de tiempo va por el borde de abajo del dock, con los tiempos encima de sus extremos.
-        if (!mini || w >= 220.dp) DockProgress(now.id, now.durationMs, position, drawing, nextMix, accent, hovered, showTimes,
-            Modifier.align(Alignment.BottomCenter).padding(end = if (mini && !showTimes) 24.dp else 0.dp), onSeek, bubble = !mini, showRemaining, onRemaining)
-        // En el mini, los botones de la ventana viven en una franja propia del borde derecho: nunca tapan los controles.
-        if (mini) {
-            val extras by animateFloatAsState(if (hovered || dockFocused) 1f else 0f, tween(160), label = "extrasMini")
-            if (width >= MiniGridWidth) {
-                // Con sitio, dos por dos y a la vista pero apagados; la chincheta puesta no se apaga.
-                Box(Modifier.align(Alignment.CenterEnd).padding(end = 58.dp).width(1.dp).height(38.dp).background(Color.White.copy(.10f)))
-                Column(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    DesktopUpdateButton(accent, 20.dp)
-                    val quiet = Modifier.graphicsLayer { alpha = .42f + .58f * extras }
-                    if (customFrame) Row(quiet) {
-                        WindowGlyph(Icons.Rounded.Remove, "Minimizar", true, accent, onMinimize, MiniGlyph)
-                        WindowGlyph(Icons.Rounded.Close, "Cerrar", true, Color(0xFFFF737B), onClose, MiniGlyph)
-                    }
-                    Row {
-                        MiniPin(pinned, accent, onPin, MiniGlyph, if (pinned) Modifier else quiet)
-                        Box(quiet) { WindowGlyph(Icons.Rounded.OpenInFull, "Abrir Oto", true, accent, currentMini, MiniGlyph) }
-                    }
-                }
-            } else {
-                val glyphSize = if (LocalDesktopUpdate.current?.release != null && customFrame) 14.dp else 18.dp
-                Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).fillMaxHeight().width(24.dp).padding(top = 1.dp, bottom = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    DesktopUpdateButton(accent, 18.dp)
-                    Column(Modifier.weight(1f).graphicsLayer { alpha = extras; translationX = (1f - extras) * 6f },
-                        verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (extras > 0f) {
-                            WindowGlyph(Icons.Rounded.OpenInFull, "Abrir Oto", true, accent, currentMini, glyphSize)
-                            MiniPin(pinned, accent, onPin, glyphSize)
-                            if (customFrame) {
-                                WindowGlyph(Icons.Rounded.Remove, "Minimizar", true, accent, onMinimize, glyphSize)
-                                WindowGlyph(Icons.Rounded.Close, "Cerrar", true, Color(0xFFFF737B), onClose, glyphSize)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** La chincheta del mini: hueca e inclinada cuando está suelta; al fijar se rellena y se clava recta con rebote. */
-@Composable
-private fun MiniPin(pinned: Boolean, accent: Color, onPin: () -> Unit, size: Dp, modifier: Modifier = Modifier) {
-    val tilt = animateFloatAsState(if (pinned) 0f else 40f, spring(.42f, 420f), label = "chincheta")
-    Box(modifier.graphicsLayer { rotationZ = tilt.value }) {
-        WindowGlyph(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin, if (pinned) "Dejar de fijar encima" else "Fijar encima de todo",
-            true, accent, onPin, size, tint = if (pinned) accent else null)
-    }
-}
-
-/** Reproducir / pausa: solo el icono, grande y blanco; al pasar el puntero se enciende un resplandor del acento detrás. */
-@Composable
-private fun DockPlay(playing: Boolean, accent: Color, onClick: () -> Unit) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val keyboard = LocalKeyboardNav.current
-    val scale by animateFloatAsState(if (pressed) .88f else if (hovered) 1.1f else 1f, spring(.5f, 650f), label = "dockPlay")
-    val glowState = animateFloatAsState(if (hovered || focused && keyboard) 1f else 0f, tween(180), label = "brilloPlay")
-    Box(Modifier.size(50.dp)
-        .drawWithCache {
-            val brush = Brush.radialGradient(listOf(accent.copy(alpha = .45f), Color.Transparent), radius = size.minDimension * .62f)
-            onDrawBehind {
-                val g = glowState.value
-                if (g > 0.001f) drawCircle(brush, radius = size.minDimension * .62f, alpha = g)
-            }
-        }
-        .pointerHoverIcon(PointerIcon.Hand)
-        .clickable(interaction, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        androidx.compose.animation.AnimatedContent(playing, transitionSpec = {
-            (fadeIn(tween(140)) + androidx.compose.animation.scaleIn(tween(160), .6f)) togetherWith (fadeOut(tween(100)) + androidx.compose.animation.scaleOut(tween(120), .6f))
-        }, label = "iconoPlay") { isPlaying ->
-            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                if (isPlaying) "Pausar" else "Reproducir", tint = Color.White,
-                modifier = Modifier.size(39.dp).graphicsLayer { scaleX = scale; scaleY = scale })
-        }
-        ButtonTip(if (playing) "Pausar (Espacio)" else "Reproducir (Espacio)", hovered, pressed)
-    }
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long>, drawing: Boolean,
-    mix: DesktopPlayerConnection.NextMix?, accent: Color, hovered: Boolean, showTimes: Boolean, modifier: Modifier, onSeek: (Long) -> Unit,
-    bubble: Boolean, showRemaining: Boolean, onRemaining: () -> Unit) {
-    if (trackId == null) return
-    val previewState = remember(trackId, duration) { mutableStateOf<Float?>(null) }
-    var focused by remember { mutableStateOf(false) }
-    val preview = previewState.value
-    val interactive = hovered || focused || preview != null
-    val position by produceState(clock.value, clock, drawing, interactive, duration) {
-        value = clock.value
-        if (!drawing) return@produceState
-        var lastSec = value / 1000L
-        var lastStep = if (duration > 0L) (value * 400L / duration) else -1L
-        clock.collect { pos ->
-            if (interactive) {
-                value = pos
-                lastSec = pos / 1000L
-                lastStep = if (duration > 0L) (pos * 400L / duration) else -1L
-            } else {
-                val sec = pos / 1000L
-                val step = if (duration > 0L) (pos * 400L / duration) else -1L
-                if (sec != lastSec || step != lastStep) {
-                    lastSec = sec
-                    lastStep = step
-                    // En el tic común: avanza en el mismo dibujo que el latido y las barras, no en uno propio.
-                    awaitUiTick()
-                    value = clock.value
-                }
-            }
-        }
-    }
-    val fraction = preview ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val seconds = if (preview == null) position / 1000 else (fraction * duration).toLong() / 1000
-    val mark = remember(mix, duration) {
-        val start = mix?.startMs
-        if (duration <= 0 || start == null || !mix.ready) null
-        else MixMark(start.toFloat() / duration, (mix.switchMs ?: start).toFloat() / duration, mix.ready)
-    }
-    val raised by animateFloatAsState(if (hovered || focused || preview != null) 1f else 0f, tween(150), label = "barraTiempo")
-    Row(modifier.fillMaxWidth().height(19.dp).padding(horizontal = if (showTimes) 79.dp else 14.dp),
-        verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (showTimes) Box(Modifier.width(38.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.CenterStart) { DockTime(seconds) }
-        if (duration > 0) key(trackId, duration) {
-            var pointed by remember(LocalHoverEpoch.current) { mutableStateOf<Float?>(null) }
-            // El ratón se escucha donde está la barra en reposo: al levantarse no lo pierde por abajo.
-            Box(Modifier.weight(1f)
-                .onPointerEvent(PointerEventType.Enter) { pointed = pointedFraction(it.changes.first().position.x, size.width) }
-                .onPointerEvent(PointerEventType.Move) { pointed = pointedFraction(it.changes.first().position.x, size.width) }
-                .onPointerEvent(PointerEventType.Exit) { pointed = null }
-                .offset(y = (-3).dp * raised)) {
-                DockSlider(fraction, Modifier.onFocusChanged { focused = it.hasFocus },
-                    "Posición", previewState, mark, accent = accent, edge = true,
-                    onCommit = { onSeek((it * duration).toLong()) })
-                val at = preview ?: pointed
-                if (bubble && at != null) TimeBubble(at, (at * duration).toLong() / 1000)
-            }
-        } else Spacer(Modifier.weight(1f))
-        if (showTimes && duration > 0) {
-            val endSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-            val endHover by endSource.collectIsHoveredAsState()
-            val endPressed by endSource.collectIsPressedAsState()
-            Box(Modifier.width(38.dp).align(Alignment.CenterVertically).pointerHoverIcon(PointerIcon.Hand)
-                .clickable(endSource, null, onClickLabel = if (showRemaining) "Ver cuánto dura" else "Ver cuánto falta", onClick = onRemaining),
-                contentAlignment = Alignment.CenterEnd) {
-                DockTime(if (showRemaining) duration / 1000 - seconds else duration / 1000, sign = if (showRemaining) "−" else "", bright = endHover)
-                ButtonTip(if (showRemaining) "Lo que falta" else "Lo que dura", endHover, endPressed)
-            }
-        }
-    }
-}
-
-/** Con [live] (el volumen) se aplica mientras se arrastra, de 1 % en 1 %; sin él (el minuto), al soltar. */
-@Composable
-private fun DockSlider(value: Float, modifier: Modifier, label: String, preview: MutableState<Float?>,
-    mix: MixMark? = null, accent: Color = Color.White, edge: Boolean = false, live: Boolean = false, onCommit: (Float) -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val focused by source.collectIsFocusedAsState()
-    val applied = remember { object { var value = -1f } }
-    FineSlider(value, {
-        preview.value = it
-        if (live && kotlin.math.abs(it - applied.value) >= .01f) { applied.value = it; onCommit(it) }
-    }, modifier.onKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown || event.isCtrlPressed) return@onKeyEvent false
-        val next = when (event.key) {
-            Key.DirectionLeft, Key.DirectionDown -> value - .03f
-            Key.DirectionRight, Key.DirectionUp -> value + .03f
-            Key.MoveHome -> 0f
-            Key.MoveEnd -> 1f
-            else -> return@onKeyEvent false
-        }
-        onCommit(next.coerceIn(0f, 1f))
-        true
-    }.focusable(interactionSource = source), label = label, expanded = focused,
-        onFinish = { preview.value?.let(onCommit); preview.value = null; applied.value = -1f }, mix = mix, activeColor = accent, bottomAligned = edge)
-}
-
-@Composable
-private fun DockTime(seconds: Long, sign: String = "", bright: Boolean = false) {
-    // «−12:34» no cabe en su hueco: sobresale hacia la barra en vez de cortarse.
-    Text(remember(seconds, sign) { sign + dockClock(seconds) }, Modifier.wrapContentWidth(Alignment.End, unbounded = true),
-        style = OtoType.rowSub.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(if (bright) 1f else .75f), maxLines = 1, softWrap = false)
-}
-
-internal fun dockClock(seconds: Long): String = seconds.coerceAtLeast(0).let { "%d:%02d".format(it / 60, it % 60) }
-
-/** Ancho de cada lado del dock: el centro se queda con sus botones (210 dp y un respiro) y centrado. */
-internal fun dockSide(room: Dp): Dp = maxOf((room - 226.dp) / 2, 196.dp).coerceAtMost((room - 210.dp) / 2)
-
-private val MiniModesWidth = 510.dp
-/** Desde aquí los botones de ventana del mini van en cuadrícula, más grandes. */
-private val MiniGridWidth = 560.dp
-private val MiniGlyph = 24.dp
-
-/** Ancho de la franja de los botones de ventana. */
-internal fun miniStrip(width: Dp): Dp = if (width >= MiniGridWidth) 60.dp else 32.dp
-
-internal data class MiniVolumeFit(val slider: Dp, val save: Boolean, val percent: Boolean)
-
-/** Al encoger el mini, el volumen es lo último que se va: antes caen el porcentaje, guardar y los modos; el altavoz queda siempre (rueda). */
-internal fun miniVolumeFit(width: Dp, wantsPercent: Boolean): MiniVolumeFit {
-    // Lo que queda entre los botones del centro y la franja de la ventana, con 10 dp de aire.
-    val room = width / 2 - (if (width >= MiniModesWidth) 109.dp else 69.dp) - miniStrip(width) - 10.dp
-    val save = width >= 624.dp
-    val percent = wantsPercent && width >= 712.dp
-    val slider = room - 36.dp - (if (save) 36.dp else 0.dp) - (if (percent) 44.dp else 0.dp)
-    return MiniVolumeFit(if (slider < 60.dp) 0.dp else slider.coerceAtMost(120.dp), save, percent)
-}
-
-private fun pointedFraction(x: Float, width: Int): Float? = if (width <= 0) null else (x / width).coerceIn(0f, 1f)
-
-/** El minuto que señala el ratón en la barra de tiempo, justo encima. */
-@Composable
-private fun TimeBubble(fraction: Float, seconds: Long) {
-    val density = LocalDensity.current
-    val gap = with(density) { 3.dp.roundToPx() }
-    val margin = with(density) { 8.dp.roundToPx() }
-    val place = remember(fraction, gap, margin) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                val x = anchorBounds.left + (anchorBounds.width * fraction).roundToInt()
-                return tipPosition(IntRect(x, anchorBounds.top, x, anchorBounds.bottom), windowSize, popupContentSize, gap, margin)
-            }
-        }
-    }
-    Popup(place) {
-        Text(dockClock(seconds), Modifier.tipSurface().padding(horizontal = 7.dp, vertical = 3.dp),
-            style = OtoType.rowSub.copy(fontSize = 11.5.sp, lineHeight = 14.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(.94f), maxLines = 1, softWrap = false)
-    }
-}
-
-/** La rueda sobre el altavoz o la barra cambia el volumen, un 4 % por muesca, como en la bandeja. */
-@OptIn(ExperimentalComposeUiApi::class)
-private fun Modifier.volumeWheel(volume: Float, onVolume: (Float) -> Unit): Modifier = composed {
-    val current by rememberUpdatedState(volume)
-    val change by rememberUpdatedState(onVolume)
-    // La rueda suave reparte cada muesca en pasos más rápidos que el estado: se suman sobre lo último pedido.
-    val last = remember { object { var value = 0f; var at = 0L } }
-    onPointerEvent(PointerEventType.Scroll) { event ->
-        val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-        if (delta == 0f) return@onPointerEvent
-        val now = System.nanoTime()
-        last.value = ((if (now - last.at < 200_000_000L) last.value else current) - delta * .04f).coerceIn(0f, 1f)
-        last.at = now
-        change(last.value)
-        event.changes.forEach { it.consume() }
-    }
-}
-
-/** Tu cuenta en la cabecera: la foto en un círculo o, sin ella (o mientras llega), la inicial sobre el color de acento. */
-@Composable
-internal fun AccountButton(signedIn: Boolean, name: String, photo: String?, accent: Color, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by source.collectIsHoveredAsState()
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    val lit = hovered || focused && LocalKeyboardNav.current
-    val scale by animateFloatAsState(if (pressed) .92f else if (lit) 1.07f else 1f, spring(.55f, 700f), label = "cuenta")
-    val ring by animateFloatAsState(if (lit) .7f else .16f, tween(145), label = "cuentaBorde")
-    Box(Modifier.size(36.dp).clip(CircleShape).pointerHoverIcon(PointerIcon.Hand)
-        .clickable(source, null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Cuenta", onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        if (!signedIn) Icon(Icons.Rounded.PersonOutline, "Cuenta", Modifier.size(20.dp).graphicsLayer { scaleX = scale; scaleY = scale }, tint = Color.White.copy(if (lit) 1f else .8f))
-        else Box(Modifier.size(28.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(accent).semantics { contentDescription = "Cuenta" },
-            contentAlignment = Alignment.Center) {
-            Text((name.firstOrNull { it.isLetterOrDigit() } ?: 'O').uppercase(), style = OtoType.rowTitle.copy(fontSize = 13.5.sp), color = Color(0xFF101010))
-            val pixels = with(LocalDensity.current) { 28.dp.roundToPx() }
-            val face by produceState(ArtworkLoader.cached(photo, pixels), photo, pixels) { value = ArtworkLoader.load(photo, pixels).first }
-            Crossfade(face, animationSpec = tween(220), label = "fotoCuenta") { image ->
-                if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            }
-            Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(ring), CircleShape))
-        }
-        ButtonTip("Cuenta", hovered, pressed)
-    }
-}
-
-@Composable
-private fun FrameWindowScope.SingleDragArea(modifier: Modifier, custom: Boolean, native: Boolean,
-    caption: SingleCaptionZones, index: Int, maximize: () -> Unit) {
-    if (!custom) {
-        Spacer(modifier)
-        return
-    }
-    val currentMaximize by rememberUpdatedState(maximize)
-    val taps = Modifier.pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMaximize() }) }
-    if (native) {
-        val frame = window
-        DisposableEffect(caption, index) { onDispose { caption.set(index, null) } }
-        Spacer(modifier.onGloballyPositioned {
-            val r = it.boundsInWindow()
-            caption.set(index, DockRect(r.left.roundToInt(), r.top.roundToInt(), r.width.roundToInt(), r.height.roundToInt()))
-        }.then(taps).pointerInput(frame) {
-            detectDragGestures(onDragStart = { beginSystemMove(frame) }) { change, _ -> change.consume() }
-        })
-    } else WindowDraggableArea(modifier.then(taps)) { }
-}
-
-/** Minimizar, maximizar y cerrar: tenues y sin fondo; se encienden con el puntero cerca. */
-@Composable
-private fun SingleWindowControls(accent: Color, maximized: Boolean, extra: (@Composable () -> Unit)?, minimize: () -> Unit, maximize: () -> Unit, close: () -> Unit) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    Row(Modifier.hoverable(interaction), verticalAlignment = Alignment.CenterVertically) {
-        extra?.invoke()
-        WindowGlyph(Icons.Rounded.Remove, "Minimizar", hovered, accent, minimize)
-        WindowGlyph(if (maximized) Icons.Rounded.FilterNone else Icons.Rounded.CropSquare,
-            if (maximized) "Restaurar" else "Maximizar", hovered, accent, maximize)
-        WindowGlyph(Icons.Rounded.Close, "Cerrar", hovered, Color(0xFFFF737B), close)
-    }
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun WindowGlyph(icon: ImageVector, label: String, revealed: Boolean, glow: Color, onClick: () -> Unit, size: Dp = 30.dp, tint: Color? = null) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val keyboard = LocalKeyboardNav.current
-    val active = hovered || focused && keyboard
-    val ink by animateColorAsState(
-        if (active) tint ?: glow else tint ?: Color.White.copy(if (revealed) .95f else .76f), tween(130),
-    )
-    Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand)
-        .clickable(interaction, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, label, Modifier.size(size * .56f).subtleHoverScale(interaction, 1.08f), tint = ink)
-        ButtonTip(label, hovered)
-    }
-}
-
-@Composable
-private fun BoxScope.SingleScrim(label: String, dismiss: () -> Unit) {
-    Box(Modifier.matchParentSize().zIndex(10f).background(Color.Black.copy(.52f))
-        .focusProperties { canFocus = false }
-        .clickable(remember(LocalHoverEpoch.current) { MutableInteractionSource() }, null, onClickLabel = label, onClick = dismiss))
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun BoxScope.SingleSheet(title: String, dismiss: () -> Unit, fitContent: Boolean = false, body: @Composable () -> Unit) {
-    SingleScrim("Cerrar " + title, dismiss)
-    val focus = remember { FocusRequester() }
-    Surface(Modifier.align(Alignment.Center).zIndex(11f).widthIn(max = 450.dp).fillMaxWidth(.92f).fillMaxHeight(.88f)
-        .then(if (fitContent) Modifier.wrapContentHeight() else Modifier)
-        .focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
-        .pointerInput(Unit) { detectTapGestures { } },
-        shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, Border)) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 7.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = OtoType.rowTitle, modifier = Modifier.weight(1f))
-                IconButton(onClick = dismiss, modifier = Modifier.focusRequester(focus)) { Icon(Icons.Rounded.Close, "Cerrar " + title) }
-            }
-            Box(Modifier.weight(1f, fill = !fitContent)) { body() }
-        }
-    }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-}
-
-/** AnimatedVisibility sin receptores implícitos (dentro de Row/Box la llamada es ambigua). */
-@Composable
-private fun Reveal(visible: Boolean, modifier: Modifier = Modifier, enter: androidx.compose.animation.EnterTransition = fadeIn(), exit: androidx.compose.animation.ExitTransition = fadeOut(), content: @Composable () -> Unit) {
-    androidx.compose.animation.AnimatedVisibility(visible, modifier, enter, exit) { content() }
-}

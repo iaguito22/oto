@@ -28,15 +28,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.desktop.playback.*
 import io.github.iaguito22.oto.importer.songKey
 import io.github.iaguito22.oto.playback.Radio
-import io.github.iaguito22.oto.playback.CollectionPlayback
-import io.github.iaguito22.oto.playback.collectionPlayback
-import io.github.iaguito22.oto.playback.toggleCollection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.*
@@ -45,7 +41,6 @@ import kotlin.random.Random
 @Composable
 internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:DesktopPlayerConnection,prefs:Prefs,downloads:DesktopDownloads,palette:ArtworkPalette,onSave:(Heard)->Unit,onBack:()->Unit,onFind:()->Unit,onArtist:(String,String)->Unit,actions:List<ContextMenuItem>,coverGlow:Boolean=false) {
     // Igual que en el modo de ventanas en las dos interfaces (lo prefiere Iago); el hueco del dock sigue en contentPadding.
-    val immersive = false
     val scroll = rememberLazyListState()
     val scope=rememberCoroutineScope()
     val flipped by prefs.sortFlipped.collectAsState(initial=emptySet())
@@ -72,36 +67,10 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     }
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val compactHeader = immersive && maxWidth < 560.dp
-    val wideHeader = immersive && maxWidth >= 600.dp
-    val transport: @Composable () -> Unit = {
-            val source by player.source.collectAsState()
-            val now by player.state.collectAsState()
-            val playback=collectionPlayback(source,now.id,now.playing,localId=list.id)
-            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                FilledIconButton(onClick={if(!player.toggleCollection(localId=list.id))play(null)},
-                    modifier=Modifier.size(if(compactHeader)40.dp else 48.dp).semantics { contentDescription=playback.label(list.name) },
-                    colors=IconButtonDefaults.filledIconButtonColors(containerColor=palette.primary,contentColor=Color(0xFF101010))) {
-                    CollectionPlayIcon(playback==CollectionPlayback.Pause,28.dp,LocalContentColor.current)
-                }
-                HoverAction(MobileIcons.shuffle,if(shuffle) "Desactivar aleatorio" else "Activar aleatorio",onClick={player.setShuffle(!shuffle,list.id)},tint=if(shuffle)palette.primary else Color.White.copy(.6f))
-                Spacer(Modifier.weight(1f))
-                if(list.songs.size>1) TextButton(onClick={scope.launch { prefs.flipSort(list.id) }},contentPadding=PaddingValues(horizontal=6.dp)) {
-                    Text(if(newest)"Recientes" else "Tu orden",style=OtoType.rowSub,color=Color.White.copy(.65f))
-                    Icon(MobileIcons.swapVert,null,Modifier.padding(start=6.dp).size(16.dp))
-                }
-                Box {
-                    HoverAction(MobileIcons.moreHoriz,"Opciones de la lista",onClick={menuOpen=true})
-                    LibraryDropdownMenu(menuOpen,{menuOpen=false},shape=RoundedCornerShape(18.dp),modifier=Modifier.width(230.dp)) {
-                        actions.forEach { action -> DropdownMenuItem(text={Text(action.label,style=OtoType.rowSub,color=if(action.label.startsWith("Eliminar"))Danger else Color.White)},onClick={menuOpen=false;action.onClick()}) }
-                    }
-                }
-            }
-    }
     LazyColumn(Modifier.fillMaxSize(),state=scroll,contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(4.dp)) {
         item(key="header") {
-            Column(Modifier.fillMaxWidth().padding(bottom=if(immersive)8.dp else 24.dp)) {
-                if(!immersive || list.songs.isEmpty()) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth().padding(bottom=24.dp)) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     BackButton(onClick = onBack)
                     Spacer(Modifier.weight(1f))
                     Box {
@@ -111,14 +80,13 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top=if(immersive)4.dp else 12.dp,start=if(coverGlow)16.dp else if(immersive)0.dp else 8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top=12.dp,start=if(coverGlow)16.dp else 8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)) {
                     val glow = if (coverGlow) Modifier.playlistCoverGlow(palette.primary) else Modifier
-                    PlaylistMosaic(list,palette.primary,Modifier.size(if(compactHeader)80.dp else 140.dp).then(glow))
+                    PlaylistMosaic(list,palette.primary,Modifier.size(140.dp).then(glow))
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(list.name,style=if(compactHeader)OtoType.title.copy(fontSize=24.sp,lineHeight=28.sp) else OtoType.display,maxLines=if(immersive)2 else 3,overflow=TextOverflow.Ellipsis)
+                        Text(list.name,style=OtoType.display,maxLines=3,overflow=TextOverflow.Ellipsis)
                         PlaylistSubtitle(list.songs, downloaded, downloads)
-                        if(wideHeader && list.songs.isNotEmpty()) transport()
-                        if(!immersive && list.songs.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        if(list.songs.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             Button(onClick={play(null)},colors=ButtonDefaults.buttonColors(containerColor=palette.primary,contentColor=Color(0xFF101010))) {Text("Reproducir",fontWeight=FontWeight.SemiBold)}
                             HoverAction(MobileIcons.shuffle,if(shuffle) "Desactivar aleatorio" else "Activar aleatorio",onClick={player.setShuffle(!shuffle,list.id)},tint=if(shuffle)palette.primary else Color.White.copy(alpha=.6f))
                         }
@@ -126,10 +94,7 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                 }
             }
         }
-        if(immersive && !wideHeader && list.songs.isNotEmpty()) item(key="transport") {
-            transport()
-        }
-        if(!immersive && list.songs.size>1) item(key="sort") {
+        if(list.songs.size>1) item(key="sort") {
             Row(Modifier.fillMaxWidth().padding(end=8.dp),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     Row(Modifier.clip(CircleShape).clickable {scope.launch{prefs.flipSort(list.id)}}.padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {

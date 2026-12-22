@@ -2,7 +2,6 @@ package io.github.iaguito22.oto.dj
 
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Compatibilidad de «vibe» / estilo musical entre dos canciones a partir de su género (si se conoce) y su huella

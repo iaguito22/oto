@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.dj.stems
 
+import io.github.iaguito22.oto.dj.MixedRadixFft
 import io.github.iaguito22.oto.dj.DjDsp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -367,7 +368,6 @@ class MdxNetStemSeparator(
 
     companion object {
         const val MODEL_SAMPLE_RATE = 44_100
-        const val DEFAULT_N_FFT = 6144
         const val DEFAULT_HOP = 1024
         const val DEFAULT_DIM_F = 3072
         const val DEFAULT_DIM_T = 256
@@ -396,7 +396,7 @@ class MdxNetStemSeparator(
             // `padL/padR` (STFT) y `accL/accR` (ISTFT) no solapan en vida: comparten los mismos 2 arrays (−4,3 MB).
             val bufL = DoubleArray(paddedLen)
             val bufR = DoubleArray(paddedLen)
-            val fft = DjDsp.MixedRadixFft(nFft)
+            val fft = MixedRadixFft(nFft)
             val winNorm = DoubleArray(paddedLen).also { wn ->
                 val w = window ?: cachedWindow(nFft)
                 for (t in 0 until dimT) {
@@ -683,7 +683,7 @@ class MdxNetStemSeparator(
             hop: Int,
             dimF: Int,
             dimT: Int,
-            fft: DjDsp.MixedRadixFft,
+            fft: MixedRadixFft,
             window: DoubleArray,
             scratch: ChunkScratch? = null,
         ): FloatArray {
@@ -699,7 +699,7 @@ class MdxNetStemSeparator(
             hop: Int,
             dimF: Int,
             dimT: Int,
-            fft: DjDsp.MixedRadixFft,
+            fft: MixedRadixFft,
             window: DoubleArray,
             scratch: ChunkScratch?,
             out: FloatArray,
@@ -782,7 +782,7 @@ class MdxNetStemSeparator(
             dimT: Int,
             nFft: Int,
             hop: Int,
-            fft: DjDsp.MixedRadixFft,
+            fft: MixedRadixFft,
             window: DoubleArray,
             outFrames: Int,
             scratch: ChunkScratch? = null,
@@ -802,7 +802,7 @@ class MdxNetStemSeparator(
             dimT: Int,
             nFft: Int,
             hop: Int,
-            fft: DjDsp.MixedRadixFft,
+            fft: MixedRadixFft,
             window: DoubleArray,
             outFrames: Int,
             scratch: ChunkScratch?,

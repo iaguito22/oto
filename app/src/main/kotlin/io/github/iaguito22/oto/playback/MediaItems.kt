@@ -9,7 +9,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.MediaMetadata
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.Heard
-import kotlin.math.roundToInt
 
 /**
  * La URI de un MediaItem es su videoId: la URL real caduca, así que se resuelve al abrir el stream

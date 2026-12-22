@@ -162,7 +162,7 @@ class VocalHandoffTest {
         val (_, stA) = track(14.0, bpm, 110.0, voiceAHz, phraseGapEveryBeats = 8)
         val (_, stB) = track(14.0, bpm, 82.0, voiceBHz)
         val frames = stA.frames
-        val h = DjBridgeRenderer.vocalHandoff(stA.vocals, stB.vocals, frames, sr, 60_000.0 / bpm, 0.66f, 0.82f, 0.90f)
+        val h = vocalHandoff(stA.vocals, stB.vocals, frames, sr, 60_000.0 / bpm, 0.66f, 0.82f, 0.90f)
         val quiet = (60_000.0 / bpm * 0.75 / 1000.0 * sr).toInt()
         // El fundido de A acaba donde A deja de cantar (final de frase): calla justo después del corte.
         var loud = 0
@@ -181,7 +181,7 @@ class VocalHandoffTest {
         val (_, stA) = track(14.0, bpm, 110.0, voiceAHz, phraseGapEveryBeats = 8)
         val (_, stB) = track(14.0, bpm, 82.0, voiceBHz, phraseGapEveryBeats = 8, gapPhase = 4)
         for ((lo, nom, hi) in listOf(Triple(0.30f, 0.50f, 0.72f), Triple(0.66f, 0.82f, 0.90f), Triple(0.0f, 0.03f, 0.14f))) {
-            val h = DjBridgeRenderer.vocalHandoff(stA.vocals, stB.vocals, stA.frames, sr, 60_000.0 / bpm, lo, nom, hi)
+            val h = vocalHandoff(stA.vocals, stB.vocals, stA.frames, sr, 60_000.0 / bpm, lo, nom, hi)
             // Tramas en pleno fundido (ni entera ni apagada). Si A ya calla en todo el fundido (corte en su hueco de un
             // pulso), lo que cuenta es que acabe antes de su frase siguiente: alargarlo la dejaba entrar a medias (15/12).
             val fading = h.a.count { it > 0f && it < 1f }
@@ -205,7 +205,7 @@ class VocalHandoffTest {
         val (_, stA) = track(14.0, bpm, 110.0, voiceAHz, phraseGapEveryBeats = 8)
         val (_, stB) = track(14.0, bpm, 82.0, voiceBHz, phraseGapEveryBeats = 8, gapPhase = 4)
         for ((lo, nom, hi) in listOf(Triple(0.30f, 0.50f, 0.72f), Triple(0.66f, 0.82f, 0.90f))) {
-            val h = DjBridgeRenderer.vocalHandoff(stA.vocals, stB.vocals, stA.frames, sr, 60_000.0 / bpm, lo, nom, hi, gapMs = 60_000.0 / bpm * 0.75)
+            val h = vocalHandoff(stA.vocals, stB.vocals, stA.frames, sr, 60_000.0 / bpm, lo, nom, hi, gapMs = 60_000.0 / bpm * 0.75)
             val opens = h.b.indices.first { h.b[it] >= 0.05f }
             val singsInOpening = ((opens - beatFrames / 3).coerceAtLeast(0) until opens).count { kotlin.math.abs(stB.vocals[it * 2]) > 1e-4f }
             assertEquals("ventana $lo..$hi: B ya cantaba cuando se abre su voz (muestra $opens)", 0, singsInOpening)
@@ -238,10 +238,10 @@ class VocalHandoffTest {
     fun finishSustainedSyllableBeforeTheNextLine() {
         val linesA = listOf(0.0..3.0, 3.4..7.3, 7.42..10.0)
         val linesB = listOf(9.0..11.8)
-        val h = DjBridgeRenderer.vocalHandoff(
+        val h = vocalHandoff(
             voice(12.0, voiceAHz, linesA), voice(12.0, voiceBHz, linesB), 12 * sr, sr,
             670.0, 0.30f, 0.50f, 0.72f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf()),
+            cues = VocalCues(frames(linesA), frames(linesB), intArrayOf()),
             cutCost = { if (it == (7.16 * sr).toInt()) 0.0 else 10.0 },
         )
         assertTrue("Conservar la última sílaba", h.a[(7.28 * sr).toInt()] > 0.95f)
@@ -254,8 +254,8 @@ class VocalHandoffTest {
         val linesB = listOf(5.24..5.49)
         val a = voice(5.5, voiceAHz, linesA)
         val b = voice(5.5, voiceBHz, linesB)
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf())
-        val h = DjBridgeRenderer.vocalHandoff(a, b, (5.5 * sr).toInt(), sr, 500.0, 0.30f, 0.50f, 0.72f, cues = cues)
+        val cues = VocalCues(frames(linesA), frames(linesB), intArrayOf())
+        val h = vocalHandoff(a, b, (5.5 * sr).toInt(), sr, 500.0, 0.30f, 0.50f, 0.72f, cues = cues)
         assertTrue("A termina su frase", h.a[(4.96 * sr).toInt()] > 0.90f)
         assertTrue("B entra entera", h.b[(5.25 * sr).toInt()] > 0.90f)
     }
@@ -268,8 +268,8 @@ class VocalHandoffTest {
         val linesB = listOf(0.0..2.38, 2.5..4.88, 5.0..7.38, 7.5..8.63, 8.75..9.88, 10.0..12.38, 12.5..13.9)
         val a = voice(14.0, voiceAHz, linesA)
         val b = voice(14.0, voiceBHz, linesB)
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf(0, 10 * sr))
-        val h = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
+        val cues = VocalCues(frames(linesA), frames(linesB), intArrayOf(0, 10 * sr))
+        val h = vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
         val opens = h.b.indices.first { h.b[it] >= 0.05f } / sr.toDouble()
         assertTrue("B se abre a los ${"%.2f".format(opens)} s, no al empezar la estrofa (10 s)", opens in 9.7..10.0)
     }
@@ -283,8 +283,8 @@ class VocalHandoffTest {
         val a = voice(14.0, voiceAHz, linesA)
         val b = voice(14.0, voiceBHz, linesB)
         val lateB = linesB.map { (it.start + late)..(it.endInclusive + late) }
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(lateB), intArrayOf((late * sr).toInt(), ((10 + late) * sr).toInt()))
-        val h = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
+        val cues = VocalCues(frames(linesA), frames(lateB), intArrayOf((late * sr).toInt(), ((10 + late) * sr).toInt()))
+        val h = vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
         val opens = h.b.indices.first { h.b[it] >= 0.05f } / sr.toDouble()
         assertTrue("B se abre a los ${"%.2f".format(opens)} s, no al empezar la estrofa (10 s)", opens in 9.7..10.0)
     }
@@ -297,11 +297,11 @@ class VocalHandoffTest {
         val a = voice(14.0, voiceAHz, linesA)
         val b = voice(14.0, voiceBHz, linesB)
         val wrong = listOf(1.0..1.6, 3.1..6.2, 8.0..8.3, 11.0..11.6)
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(wrong), intArrayOf((3.1 * sr).toInt(), (11.0 * sr).toInt()))
+        val cues = VocalCues(frames(linesA), frames(wrong), intArrayOf((3.1 * sr).toInt(), (11.0 * sr).toInt()))
         val beatMs = 60_000.0 / 124.0
-        val with = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, beatMs, 0.30f, 0.50f, 0.72f, cues = cues)
-        val without = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, beatMs, 0.30f, 0.50f, 0.72f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0)))
+        val with = vocalHandoff(a, b, 14 * sr, sr, beatMs, 0.30f, 0.50f, 0.72f, cues = cues)
+        val without = vocalHandoff(a, b, 14 * sr, sr, beatMs, 0.30f, 0.50f, 0.72f,
+            cues = VocalCues(frames(linesA), emptyList(), IntArray(0)))
         assertEquals("apertura de B", without.bStartFrame, with.bStartFrame)
         assertEquals("corte de A", without.cutFrame, with.cutFrame)
     }
@@ -315,7 +315,7 @@ class VocalHandoffTest {
         val beatMs = 60_000.0 / bpm
         val a = voice(13.0, voiceAHz, listOf(0.0..0.4))
         val b = voice(13.0, voiceBHz, listOf(0.3..9.9, 10.2..13.0))
-        val h = DjBridgeRenderer.vocalHandoff(a, b, 13 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f)
+        val h = vocalHandoff(a, b, 13 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f)
         val opens = h.b.indices.first { h.b[it] >= 0.05f } / sr.toDouble()
         val latest = h.cutFrame / sr.toDouble() + (1.25 + 8.0) * beatMs / 1000.0 + 0.1
         assertTrue("B se abre a los ${"%.2f".format(opens)} s (corte ${h.cutFrame / sr.toDouble()} s)", opens <= latest)
@@ -325,14 +325,14 @@ class VocalHandoffTest {
     fun aFewLyricLinesAreNotMovedToFitTheVoice() {
         // Con dos versos en el cruce, cualquier desplazamiento «encaja»: o la letra cuadra tal cual o no se usa.
         val voiceLines = listOf(0.5..2.0, 3.5..5.0)
-        val env = DjBridgeRenderer.voiceEnvelope(voice(6.0, voiceAHz, voiceLines), 6 * sr, sr)
+        val env = voiceEnvelope(voice(6.0, voiceAHz, voiceLines), 6 * sr, sr)
         val late = frames(voiceLines.map { (it.start + 1.0)..(it.endInclusive + 1.0) })
-        assertEquals(null, DjBridgeRenderer.lyricShiftFrames(late, env, env.max(), (0.020 * sr).toInt(), sr))
-        assertEquals(0, DjBridgeRenderer.lyricShiftFrames(frames(voiceLines), env, env.max(), (0.020 * sr).toInt(), sr))
+        assertEquals(null, lyricShiftFrames(late, env, env.max(), (0.020 * sr).toInt(), sr))
+        assertEquals(0, lyricShiftFrames(frames(voiceLines), env, env.max(), (0.020 * sr).toInt(), sr))
         // Con más versos sí se cuadra.
         val many = listOf(0.3..1.4, 1.7..2.9, 3.2..4.3, 4.6..5.7)
-        val envMany = DjBridgeRenderer.voiceEnvelope(voice(6.0, voiceAHz, many), 6 * sr, sr)
-        val shifted = DjBridgeRenderer.lyricShiftFrames(frames(many.map { (it.start + 0.4)..(it.endInclusive + 0.4) }), envMany, envMany.max(), (0.020 * sr).toInt(), sr)
+        val envMany = voiceEnvelope(voice(6.0, voiceAHz, many), 6 * sr, sr)
+        val shifted = lyricShiftFrames(frames(many.map { (it.start + 0.4)..(it.endInclusive + 0.4) }), envMany, envMany.max(), (0.020 * sr).toInt(), sr)
         assertTrue("desfase $shifted", shifted != null && kotlin.math.abs(shifted + (0.4 * sr).toInt()) <= (0.02 * sr).toInt())
     }
 
@@ -342,8 +342,8 @@ class VocalHandoffTest {
         val linesA = listOf(0.5..5.5, 5.8..9.6, 9.9..13.0)
         val a = voice(14.0, voiceAHz, listOf(0.0..14.0))
         val b = voice(14.0, voiceBHz, emptyList())
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0))
-        val h = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
+        val cues = VocalCues(frames(linesA), emptyList(), IntArray(0))
+        val h = vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.30f, 0.50f, 0.72f, cues = cues)
         val cut = h.cutFrame / sr.toDouble()
         val inside = linesA.firstOrNull { cut > it.start + 0.15 && cut < it.endInclusive + 0.06 }
         assertTrue("el corte de A (${"%.2f".format(cut)} s) cae dentro del verso $inside", inside == null)
@@ -357,8 +357,8 @@ class VocalHandoffTest {
         val linesB = listOf(6.5..8.9, 9.0..11.4, 11.5..13.9)
         val a = voice(14.0, voiceAHz, linesA)
         val b = voice(14.0, voiceBHz, linesB)
-        for (cues in listOf(null, DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), intArrayOf((6.5 * sr).toInt())))) {
-            val h = DjBridgeRenderer.vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.66f, 0.82f, 0.90f, gapMs = 60_000.0 / 124.0 * 0.75, cues = cues)
+        for (cues in listOf(null, VocalCues(frames(linesA), frames(linesB), intArrayOf((6.5 * sr).toInt())))) {
+            val h = vocalHandoff(a, b, 14 * sr, sr, 60_000.0 / 124.0, 0.66f, 0.82f, 0.90f, gapMs = 60_000.0 / 124.0 * 0.75, cues = cues)
             val label = if (cues == null) "sin letra" else "con letra"
             val atVerse = (6.5 * sr).toInt()
             assertTrue("$label: B está al ${h.b[atVerse]} cuando empieza su estrofa (6,5 s); A ya no cantaba", h.b[atVerse] >= 0.95f)
@@ -403,8 +403,8 @@ class VocalHandoffTest {
         // de ese verso: ahí cortaba. Mejor acabar con el verso anterior, sin que se cuele el principio del siguiente.
         val linesA = listOf(1.86..8.34, 8.37..16.7)
         val a = wordyVoice(16.0, linesA, between = 0.10, dips = listOf(11.7..11.95))
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0))
-        val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), 16 * sr, sr, 500.0, 0.66f, 0.82f, 0.90f, cues = cues)
+        val cues = VocalCues(frames(linesA), emptyList(), IntArray(0))
+        val h = vocalHandoff(a, FloatArray(0), 16 * sr, sr, 500.0, 0.66f, 0.82f, 0.90f, cues = cues)
         val cut = h.cutFrame / sr.toDouble()
         val inside = linesA.firstOrNull { cut > it.start + 0.15 && cut < it.endInclusive + 0.06 }
         assertTrue("el corte de A (${"%.2f".format(cut)} s) cae dentro del verso $inside", inside == null)
@@ -414,7 +414,7 @@ class VocalHandoffTest {
         assertTrue("se cuela el segundo verso de A: ${aAt(8.5)} a los 8,5 s (corte ${"%.2f".format(cut)} s)", aAt(8.5) <= 0.02f)
         // Con un coste propio del bucle que premia cortar al principio (lo que esperan los golpes de B), A sigue acabando el
         // primer verso: perderlo entero cuesta más (render del 12/12: el bucle cortaba a los 1,4 s, antes de su primer verso).
-        val looped = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), 16 * sr, sr, 500.0, 0.66f, 0.82f, 0.90f, cues = cues,
+        val looped = vocalHandoff(a, FloatArray(0), 16 * sr, sr, 500.0, 0.66f, 0.82f, 0.90f, cues = cues,
             cutCost = { c -> if (c < 2 * sr) 0.0 else 0.45 })
         assertTrue("con el coste del bucle, A corta a los ${"%.2f".format(looped.cutFrame / sr.toDouble())} s", looped.cutFrame >= 8 * sr)
     }
@@ -426,7 +426,7 @@ class VocalHandoffTest {
 
     /** Lleva el corte de A a [at] s (lo que decidió el relevo en el render real), para probar qué hace su fundido ahí. */
     // Versos contiguos sin silencios para alinear la letra. A a?n canta tras el primer valle.
-    private fun unalignedHandoff(rebound: Boolean = false, floor: Double = 3.8, overlap: Boolean = false): DjBridgeRenderer.VocalHandoff {
+    private fun unalignedHandoff(rebound: Boolean = false, floor: Double = 3.8, overlap: Boolean = false): VocalHandoff {
         val n = 6 * sr
         val a = FloatArray(n * 2) { i ->
             val t = (i / 2).toDouble() / sr
@@ -441,8 +441,8 @@ class VocalHandoffTest {
             (level * sin(2 * PI * voiceAHz * t)).toFloat()
         }
         val lines = frames(listOf(-2.0..3.0, (if (overlap) 1.6 else 3.0)..8.0))
-        return DjBridgeRenderer.vocalHandoff(a, FloatArray(n * 2), n, sr, 500.0, 0.15f, 0.25f, 0.55f,
-            cues = DjBridgeRenderer.VocalCues(lines, emptyList(), intArrayOf()), cutCost = cutAt(1.5),
+        return vocalHandoff(a, FloatArray(n * 2), n, sr, 500.0, 0.15f, 0.25f, 0.55f,
+            cues = VocalCues(lines, emptyList(), intArrayOf()), cutCost = cutAt(1.5),
             bNotBefore = (floor * sr).toInt())
     }
 
@@ -475,8 +475,8 @@ class VocalHandoffTest {
             ((if ((t % 0.38) < 0.30) 0.16 else 0.004) * sin(2 * PI * voiceAHz * t)).toFloat()
         }
         val linesA = listOf(0.0..3.0, 3.4..6.0, 6.4..9.4, 9.8..12.2, 12.5..14.0)
-        val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), n, sr, 500.0, 0.66f, 0.82f, 0.90f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0)))
+        val h = vocalHandoff(a, FloatArray(0), n, sr, 500.0, 0.66f, 0.82f, 0.90f,
+            cues = VocalCues(frames(linesA), emptyList(), IntArray(0)))
         val cut = h.cutFrame / sr.toDouble()
         val inside = linesA.firstOrNull { cut > it.start + 0.15 && cut < it.endInclusive - 0.15 }
         assertTrue("el corte de A (${"%.2f".format(cut)} s) cae dentro del verso $inside", inside == null)
@@ -502,8 +502,8 @@ class VocalHandoffTest {
             }
         }
         val linesB = listOf(3.0..4.3, 4.6..9.0)
-        val h = DjBridgeRenderer.vocalHandoff(a, b, n, sr, 500.0, 0.0f, 0.03f, 0.14f, cutCost = cutAt(3.0),
-            cues = DjBridgeRenderer.VocalCues(emptyList(), frames(linesB), IntArray(0)))
+        val h = vocalHandoff(a, b, n, sr, 500.0, 0.0f, 0.03f, 0.14f, cutCost = cutAt(3.0),
+            cues = VocalCues(emptyList(), frames(linesB), IntArray(0)))
         val tail = (4.3 * sr).toInt() until (4.42 * sr).toInt()
         assertTrue("B abre en ${"%.2f".format(h.bStartFrame / sr.toDouble())} s", h.bStartFrame in (4.0 * sr).toInt()..(4.6 * sr).toInt())
         assertEquals("voz de B en la cola de su palabra anterior", 0f, tail.maxOf { h.b[it] }, 0f)
@@ -524,7 +524,7 @@ class VocalHandoffTest {
             ((if (inWord) 0.16 else 0.004) * sin(2 * PI * voiceAHz * t)).toFloat()
         }
         for (cutS in listOf(0.70, 1.20, 1.31)) {
-            val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), (seconds * sr).toInt(), sr, beatMs, 0.0f, 0.03f, 0.14f,
+            val h = vocalHandoff(a, FloatArray(0), (seconds * sr).toInt(), sr, beatMs, 0.0f, 0.03f, 0.14f,
                 cutCost = cutAt(cutS))
             val fadeStart = h.a.indexOfFirst { it < 0.999f } / sr.toDouble()
             for (w in onsets.filter { it > fadeStart }) {
@@ -542,8 +542,8 @@ class VocalHandoffTest {
         val beatMs = 545.0
         val linesA = listOf(19.19..22.01, 22.39..29.0)
         val a = wordyVoice(28.0, linesA, between = 0.10)
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0))
-        val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), 28 * sr, sr, beatMs, 0.66f, 0.82f, 0.90f, cues = cues, cutCost = cutAt(22.38))
+        val cues = VocalCues(frames(linesA), emptyList(), IntArray(0))
+        val h = vocalHandoff(a, FloatArray(0), 28 * sr, sr, beatMs, 0.66f, 0.82f, 0.90f, cues = cues, cutCost = cutAt(22.38))
         assertEquals("el corte forzado", 22.38, h.cutFrame / sr.toDouble(), 0.03)
         val fading = h.a.count { it > 0f && it < 1f } / sr.toDouble()
         assertTrue("A se va en ${"%.0f".format(fading * 1000)} ms", fading >= 0.6 * beatMs / 1000.0 - 0.01)
@@ -558,8 +558,8 @@ class VocalHandoffTest {
         val beatMs = 444.0
         val linesA = listOf(0.0..1.40, 1.47..3.29, 3.5..5.2)
         val a = wordyVoice(14.0, linesA, between = 0.10)
-        val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), 14 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(1.52))
+        val h = vocalHandoff(a, FloatArray(0), 14 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f,
+            cues = VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(1.52))
         assertEquals("el corte forzado", 1.52, h.cutFrame / sr.toDouble(), 0.03)
         // Entre sus dos versos solo hay 70 ms y su voz no calla en ellos (coros): A se apaga antes de que empiece el
         // siguiente, en un fundido de verdad aunque roce el final del anterior.
@@ -569,8 +569,8 @@ class VocalHandoffTest {
         assertTrue("A no acaba su verso de los 1,40 s (${h.a[(1.25 * sr).toInt()]})", h.a[(1.25 * sr).toInt()] >= 0.9f)
         // Si respira entre los dos versos, el fundido cabe en la respiración y el verso de los 1,40 s se oye entero.
         val breath = wordyVoice(14.0, linesA, between = 0.10, dips = listOf(1.40..1.47))
-        val hb = DjBridgeRenderer.vocalHandoff(breath, FloatArray(0), 14 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(1.52))
+        val hb = vocalHandoff(breath, FloatArray(0), 14 * sr, sr, beatMs, 0.0f, 0.03f, 0.14f,
+            cues = VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(1.52))
         assertEquals("A al empezar su verso de los 1,47 s, si respira", 0f, hb.a[(1.47 * sr).toInt()], 0f)
         assertTrue("A no acaba su verso si respira (${hb.a[(1.25 * sr).toInt()]})", hb.a[(1.25 * sr).toInt()] >= 0.99f)
     }
@@ -583,8 +583,8 @@ class VocalHandoffTest {
         val beatMs = 545.0
         val linesA = listOf(11.0..13.88, 13.79..15.67)
         val a = wordyVoice(16.0, linesA, between = 0.10)
-        val h = DjBridgeRenderer.vocalHandoff(a, FloatArray(0), 16 * sr, sr, beatMs, 0.66f, 0.82f, 0.90f,
-            cues = DjBridgeRenderer.VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(13.92))
+        val h = vocalHandoff(a, FloatArray(0), 16 * sr, sr, beatMs, 0.66f, 0.82f, 0.90f,
+            cues = VocalCues(frames(linesA), emptyList(), IntArray(0)), cutCost = cutAt(13.92))
         assertEquals("el corte forzado", 13.92, h.cutFrame / sr.toDouble(), 0.03)
         val fading = h.a.count { it > 0f && it < 1f } / sr.toDouble()
         assertTrue("A se va en ${"%.0f".format(fading * 1000)} ms", fading >= 0.6 * beatMs / 1000.0 - 0.01)
@@ -602,8 +602,8 @@ class VocalHandoffTest {
         val n = (17.68 * sr).toInt()
         val a = wordyVoice(17.68, linesA, between = 0.10)
         val b = voice(17.68, voiceBHz, linesB)
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(linesB), IntArray(0))
-        fun handoff(notBefore: Double) = DjBridgeRenderer.vocalHandoff(a, b, n, sr, beatMs, 0.66f, 0.82f, 0.90f,
+        val cues = VocalCues(frames(linesA), frames(linesB), IntArray(0))
+        fun handoff(notBefore: Double) = vocalHandoff(a, b, n, sr, beatMs, 0.66f, 0.82f, 0.90f,
             gapMs = beatMs * 0.75, cues = cues, bNotBefore = (notBefore * sr).toInt())
         val h = handoff(16.11)
         val aGone = h.a.indices.last { h.a[it] > 0f } / sr.toDouble()
@@ -688,8 +688,8 @@ class VocalHandoffTest {
             val v = (sin(2.0 * PI * voiceBHz * t) * level).toFloat()
             b[f * 2] = v; b[f * 2 + 1] = v
         }
-        val cues = DjBridgeRenderer.VocalCues(frames(linesA), frames(bLines), intArrayOf((7.38 * sr).toInt()))
-        val h = DjBridgeRenderer.vocalHandoff(a, b, bFrames, sr, beatMs, 0.30f, 0.50f, 0.72f, cues = cues)
+        val cues = VocalCues(frames(linesA), frames(bLines), intArrayOf((7.38 * sr).toInt()))
+        val h = vocalHandoff(a, b, bFrames, sr, beatMs, 0.30f, 0.50f, 0.72f, cues = cues)
         val opens = h.b.indices.first { h.b[it] > 0f }
         val full = h.b.indices.first { h.b[it] >= 0.999f }
         val riseMs = (full - opens) * 1000.0 / sr
@@ -774,9 +774,6 @@ class VocalHandoffTest {
         assertEquals(2, StemTiming.chunksFor(6_000L))
         assertEquals(4, StemTiming.chunksFor(20_000L))
         assertEquals(0, StemTiming.chunksFor(0L))
-        assertTrue(StemTiming.canPlanStems(120_000L, 3_000L, 9_000L))
-        assertTrue(!StemTiming.canPlanStems(40_000L, 3_000L, 9_000L))
-        assertTrue(!StemTiming.canPlanStems(120_000L, null, 12_000L))
     }
 
     private companion object {

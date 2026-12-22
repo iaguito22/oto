@@ -42,7 +42,6 @@ import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Por dónde sale el sonido ahora: el altavoz del móvil, unos cascos, un altavoz… */

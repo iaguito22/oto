@@ -35,26 +35,6 @@ object StemTiming {
     fun budgetMs(msUntilPreRoll: Long, reserveMs: Long): Long = max(0L, msUntilPreRoll - reserveMs)
 
     /**
-     * Si el planificador puede contar con stems: la mezcla con stems más larga del modo ([worstCaseChunks]) tiene que
-     * caber en el tiempo que queda hasta la mezcla. Sin medida todavía se usa [fallbackMsPerChunk].
-     */
-    fun canPlanStems(
-        msUntilMix: Long,
-        msPerChunk: Long?,
-        fallbackMsPerChunk: Long,
-        worstCaseChunks: Int = WORST_CASE_CHUNKS,
-    ): Boolean {
-        val perChunk = msPerChunk ?: fallbackMsPerChunk
-        return worstCaseChunks * perChunk + PLAN_RESERVE_MS <= msUntilMix
-    }
-
-    /** Trozos de la mezcla con stems más larga del modo Club (ClubMashup de 14 compases, ~28 s: 6 de A + 7 de B). */
-    const val WORST_CASE_CHUNKS = 13
-
-    /** Fuera del modo Club: mashup de 8 compases a ~90 BPM (~21 s: 4 de A + 5 de B). */
-    const val NORMAL_WORST_CASE_CHUNKS = 9
-
-    /**
      * Trozos del DJ Club largo (mashup de ~1 min, `DjBridgePlanner.clubLongMs`): ~13 de A y ~14 de B (estirado), con
      * margen. En el PC de Iago, 106 s de stems para uno de 58 s (12/12).
      */
@@ -95,7 +75,7 @@ object StemTiming {
         return leftToPreRollMs <= prefetchLeadMs(estimateMs, armLeadMs, maxLeadMs)
     }
 
-    /** Margen de [canPlanStems]: decodificar, renderizar y que el puente esté armado antes del preRoll. */
+    /** Margen de [longClubFromMs]: decodificar, renderizar y que el puente esté armado antes del preRoll. */
     const val PLAN_RESERVE_MS = 20_000L
 
     /** Suposición de partida antes de la primera medida (PC de Iago con carga: 2,5–4,8 s por trozo con 4 hilos). */

@@ -84,7 +84,7 @@ internal object DesktopTransitionPlanner {
         val beat = 60_000.0 / bpm
         // El eco repite el último beat antes del corte: cabe en lo que suena desde que empieza la mezcla.
         val echoDelay = minOf(spec.echoDelayMs.toLong(), pickup - 120L).coerceIn(200L, 950L).toInt()
-        // Como el puente (`DjBridgeRenderer.renderEnergyDropCut`, 11/12): A baja en su último pulso, la cola no se ahoga a
+        // Como el puente (`renderEnergyDropCut`, 11/12): A baja en su último pulso, la cola no se ahoga a
         // −36 dB (se apaga sola y cede su sitio al riser de B) y B asoma antes y entra en su «1» un poco por debajo.
         val usualFade = (beat * 0.75).toLong().coerceIn(300L, pickup)
         // Si la última palabra de A acaba tarde, el plan acorta la bajada (`DjBridgeSpec.exitFadeMs`, votos del 11/12:
@@ -93,7 +93,7 @@ internal object DesktopTransitionPlanner {
         val breath = (beat * 0.8).toLong().coerceIn(200L, gap / 2)
         val riser = maxOf((beat * 1.5).toLong(), gap * 6 / 10).coerceIn(450L, 1_800L).coerceAtMost(gap * 9 / 10)
         val fill = MixBands(echoWet = 0.001f, echoFeedback = 0.5f, echoDelayMs = echoDelay, reverbWet = 0.001f)
-        // Como el puente del móvil (`DjBridgeRenderer.renderEnergyDropCut`: 0,72 eco + 0,22 reverb): la cola, por debajo del seco.
+        // Como el puente del móvil (`renderEnergyDropCut`: 0,72 eco + 0,22 reverb): la cola, por debajo del seco.
         val tail = MixBands(overall = 0f, echoWet = 0.6f, echoFeedback = 0.5f, echoDelayMs = echoDelay, reverbWet = 0.18f)
         val fading = tail.copy(echoWet = 0.25f, reverbWet = 0.08f)
         val outgoing = listOf(

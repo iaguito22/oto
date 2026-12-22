@@ -149,7 +149,7 @@ internal object DjStretch {
         val n = sources.minOf { it.size } / 2
         val map = TimeMap(speed, outFrames)
         val outs = sources.map { FloatArray(outFrames * 2) }
-        val fft = DjDsp.Radix2Fft(size)
+        val fft = Radix2Fft(size)
         val w = DoubleArray(size) { 0.5 - 0.5 * cos(2.0 * PI * it / size) }
         // Ventana al analizar y al sumar, con 75 % de solape: sus cuadrados suman 1,5.
         val norm = 1.0 / 1.5
@@ -311,7 +311,7 @@ internal object DjStretch {
         val low = DoubleArray(n)
         val e = DoubleArray(n)
         for ((band, range) in listOf(30.0 to 140.0, 140.0 to 1_200.0, 1_200.0 to 5_000.0, 5_000.0 to 14_000.0).withIndex()) {
-            val top = DjDsp.Biquad.lowpass(range.second, sr); val bottom = DjDsp.Biquad.lowpass(range.first, sr)
+            val top = Biquad.lowpass(range.second, sr); val bottom = Biquad.lowpass(range.first, sr)
             for (k in 0 until n) {
                 var sum = 0.0
                 for (i in k * hop until (k + 1) * hop) {

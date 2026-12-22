@@ -7,7 +7,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -1429,8 +1428,6 @@ object DjBridgePlanner {
                     onGridStart(bOut.startMs, outMinMs, outMaxMs - alignedEchoDur, barsA, outgoingAudio), outMaxMs - alignedEchoDur,
                 )
                 val alignedEchoEntry = snapEntry(rawEntry)
-                val echoVocOut = DjLyricMatcher.vocalOccupancyRatio(outgoingLyrics, alignedEchoStart, alignedEchoStart + alignedEchoDur)
-                    ?: vocalOverlapSections(outgoingVocals, alignedEchoStart, alignedEchoStart + alignedEchoDur) ?: bOut.effectiveVocal
                 var echoLimit = DjTempoMatch.MAX_STRETCH_INSTRUMENTAL_PCT
                 val echoCanBeatMatch = beatReliable && phaseRoomB(alignedEchoEntry) && run {
                     val r = bpmRel.ratioOutOverIn
@@ -2081,7 +2078,6 @@ object DjBridgePlanner {
                         abs(bar.lufs - levelA.lufs) / 3.0 + abs(bar.drumEnergy - levelA.drumEnergy) / 0.25
                 } ?: cutSnap(fallbackEntry)
                 val barB = nearestBar(barsB, cutEntry)
-                val lastStyle = recentStyles.lastOrNull()
                 val brakeMs = (effBeatA * 1.15).roundToLong().coerceIn(320L, 580L)
                 val canBrake = (personality == MixPersonality.AdhdDynamic || personality == MixPersonality.ClubSession) &&
                     !hasRecentCut(recentStyles) && barB.drumEnergy >= 0.42 &&

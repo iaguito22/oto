@@ -6,7 +6,6 @@ import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.importer.Spotify
 import io.github.iaguito22.oto.importer.songKey
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test

@@ -9,7 +9,6 @@ import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.PlaybackResume
 import io.github.iaguito22.oto.playback.ResumeState
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File

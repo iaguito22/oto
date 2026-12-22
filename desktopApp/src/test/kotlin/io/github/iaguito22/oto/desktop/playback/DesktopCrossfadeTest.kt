@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.Prefs
+import io.github.iaguito22.oto.SmartMixMode
 import io.github.iaguito22.oto.dj.ArtistInfo
 import io.github.iaguito22.oto.dj.Catalog
 import io.github.iaguito22.oto.dj.DjMode
@@ -47,7 +48,7 @@ class DesktopCrossfadeTest {
         val format=AudioFormat(48000f,16,1,true,false)
         for (name in listOf("a.wav","b.wav")) AudioInputStream(ByteArrayInputStream(ByteArray(48000*2*12)),format,48000L*12).use { AudioSystem.write(it,AudioFileFormat.Type.WAVE,File(dir,name)) }
         File(dir,"index.json").writeText(JSONArray().put(JSONObject().put("id",a.id).put("file","a.wav")).put(JSONObject().put("id",b.id).put("file","b.wav")).toString())
-        prefs.setDownloadSong(a,true);prefs.setDownloadSong(b,true);prefs.setSmartMix(false);prefs.setCrossfade(3)
+        prefs.setDownloadSong(a,true);prefs.setDownloadSong(b,true);prefs.setSmartMixMode(SmartMixMode.Off);prefs.setCrossfade(3)
         val downloads=DesktopDownloads(prefs,scope).also { it.start() }
         val player=DesktopPlayerConnection(prefs,Plays(File(root,"plays")),YouTubeCatalog(File(root,"dj")),LyricsStore(File(root,"lyrics")),downloads,scope)
         try {
@@ -129,7 +130,7 @@ class DesktopCrossfadeTest {
             genreJson.put("a:${t.who}", JSONArray().put("Jazz").put(now))
         }
         File(root, "dj-genres.json").writeText(genreJson.toString())
-        prefs.setSmartMixChoice(5)
+        prefs.setSmartMixMode(SmartMixMode.Always)
 
         val offlineCatalog = object : Catalog {
             override suspend fun artist(id: String): ArtistInfo? = null

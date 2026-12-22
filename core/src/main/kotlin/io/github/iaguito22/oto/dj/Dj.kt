@@ -11,14 +11,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.concurrent.withLock
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
-import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -3599,8 +3597,6 @@ class Dj(
         private const val REGION = 12
         private const val NEAR = 0.08
         private const val FAR = 0.06
-        /** Cuántos cambios de tanda sin puente van a cualquier otra parte de lo tuyo. */
-        private const val JUMP = 0.12
         // Con «Todo»: canciones y centros de tanda de otro género que la tanda que suena (ver [looseGenreFit]).
         // 24/11: con 0,4 se colaban canciones sueltas de otro estilo en la tanda (dubstep y EDM dentro de una de Bad
         // Bunny en DJ normal); el cambio de estilo va por los cambios de tanda.
@@ -3613,7 +3609,6 @@ class Dj(
         private const val TIGHT_STRETCH_PCT = 6.5
         /** Ronda 54: con B mucho más floja de batería al entrar que el final de A (0,40–0,45 en los dos «no»; el resto ≤ 0,26). */
         private const val ENTRY_DRUM_DROP_MAX = 0.35
-        private const val ENTRY_DROP_A_TAIL_MS = 75_000L
         private const val ENTRY_DROP_B_WINDOW_MS = 60_000L
         /** Una letra sin idioma claro (o aún sin bajar) se vuelve a mirar pasado este tiempo. */
         private const val LANGUAGE_RETRY_MS = 60_000L

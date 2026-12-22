@@ -76,7 +76,7 @@ data class MenuState(
 )
 
 /**
- * Estado y acciones del Menú compartidos entre Android (`MenuViewModel`) y Desktop (`DesktopMenuSheet`).
+ * Estado y acciones del Menú compartidos entre Android (`MenuViewModel`) y Desktop (`SettingsAndAccountPane`, `SettingsSpace`).
  */
 @OptIn(FlowPreview::class)
 open class MenuController(protected val scope: CoroutineScope) {

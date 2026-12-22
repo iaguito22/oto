@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -24,7 +25,6 @@ import io.github.iaguito22.oto.dj.SongSections
 import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
-import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.DjTempoMatch
 import io.github.iaguito22.oto.dj.DjTransitionPlan
 import io.github.iaguito22.oto.dj.DjTransitionStyle
@@ -49,8 +49,6 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -160,7 +158,6 @@ class Crossfade(
     private val onIncomingSliceReleased: (trackId: String) -> Unit = {},
     private val stemSeparator: StemSeparator? = null,
     private val stemsAllowed: () -> Boolean = { false },
-    private val isSlot01Locked: (String) -> Boolean = { false },
     private val audioSessionId: () -> Int = { C.AUDIO_SESSION_ID_UNSET },
     /** Avisa al terminar un render de puente (éxito, fallo o cancelación) para reanudar precargas diferidas. */
     private val onBridgePreparationIdle: () -> Unit = {},
@@ -1334,12 +1331,6 @@ class Crossfade(
         return BridgeHandoff.LiveSwap(player.currentPosition - deck.currentPosition, 90L)
     }
 
-    private fun expLerp(start: Float, end: Float, p: Float): Float {
-        val lo = start.coerceAtLeast(20f)
-        val hi = end.coerceAtLeast(lo)
-        return exp(ln(lo) + (ln(hi) - ln(lo)) * p.coerceIn(0f, 1f))
-    }
-
     private fun resetProcessors() {
         incomingProcessor?.cutAmount = 0f
         outgoingProcessor?.cutAmount = 0f
@@ -1520,7 +1511,7 @@ class Crossfade(
                         stemsA = stemsA,
                         stemsB = stemsB,
                     )
-                    val pre12 = DjDsp.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
+                    val pre12 = DjAlign.stereoToMono12k(r.stereoPcm, 0, r.preRollFrames, r.sampleRate)
                     val totalBFrames = sB.stereoPcm.size / 2
                     val bAnchorMs = (r.handoffBTrackMs - 3_400L).coerceAtLeast(sB.originMs)
                     val syncStartFrame = (((bAnchorMs - sB.originMs) / 1000.0) * r.sampleRate)
@@ -1530,9 +1521,9 @@ class Crossfade(
                     val postFrames = r.totalFrames - r.dryBStartOffsetFrames
                     val syncPair = if (syncEndFrame - syncStartFrame >= postFrames) {
                         val originMs = sB.originMs + ((syncStartFrame * 1000.0) / r.sampleRate).roundToLong()
-                        DjDsp.stereoToMono12k(sB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to originMs
+                        DjAlign.stereoToMono12k(sB.stereoPcm, syncStartFrame, syncEndFrame - syncStartFrame, r.sampleRate) to originMs
                     } else {
-                        DjDsp.stereoToMono12k(r.stereoPcm, r.dryBStartOffsetFrames, postFrames, r.sampleRate) to r.handoffBTrackMs
+                        DjAlign.stereoToMono12k(r.stereoPcm, r.dryBStartOffsetFrames, postFrames, r.sampleRate) to r.handoffBTrackMs
                     }
                     Triple(r, pre12, syncPair)
                 }
@@ -1937,7 +1928,7 @@ class Crossfade(
             // Etapa 2: reproducir la transición DSP íntegra desde el WAV mientras B se amortigua y medimos su desfase de códec.
             var measuredShiftB: Long? = null
             var lastShiftProbeNs = 0L
-            val syncRefBDurMs = (bridge.syncRefB12k.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
+            val syncRefBDurMs = (bridge.syncRefB12k.size * 1000L) / DjAlign.SYNC_TAP_SAMPLE_RATE
             while (!abortedDuringBridge() && t.currentPosition < bridge.dryBStartOffsetMs - 40L) {
                 if (initialSeekClamped) {
                     val remNow = (bridge.dryBStartOffsetMs - t.currentPosition).coerceAtLeast(0L)
@@ -2378,14 +2369,14 @@ class Crossfade(
         val winMs = 380L
         val marginMs = 190L
         val refEndMs = refOriginTrackMs + refDurationMs
-        val liveEnd = liveOrigin + (live.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
+        val liveEnd = liveOrigin + (live.size * 1000L) / DjAlign.SYNC_TAP_SAMPLE_RATE
         val minAnchor = max(liveOrigin, refOriginTrackMs + marginMs)
         val maxAnchor = min(liveEnd - winMs, refEndMs - winMs - marginMs)
         if (maxAnchor < minAnchor) return null
         val anchors = if (maxAnchor - minAnchor >= 220L) listOf(maxAnchor, (minAnchor + maxAnchor) / 2L) else listOf(maxAnchor)
         for (anchor in anchors) {
             val res = withContext(Dispatchers.Default) {
-                DjDsp.correlateShiftMs(
+                DjAlign.correlateShiftMs(
                     liveMono12k = live,
                     liveOriginMs = liveOrigin,
                     refMono12k = refMono12k,
@@ -2528,7 +2519,6 @@ class Crossfade(
         const val ALIGN_GAIN_MS = 700f
         const val ALIGN_MAX_NUDGE = 0.20f
         const val COARSE_SEEK_THRESHOLD_MS = 250L
-        const val MIN_NUDGE_DIFF = 0.005f
         const val TEMPO_STEP_INTERVAL_MS = 80L
         const val MIN_SPEED_STEP = 0.004f
         // La saliente cambia de tempo poco a poco, mientras suena sola (la entrante aún no ha arrancado).

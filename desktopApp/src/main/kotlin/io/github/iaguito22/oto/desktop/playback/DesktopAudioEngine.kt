@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.DjAlign
 import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.RenderedDjBridge
 import kotlinx.coroutines.CancellationException
@@ -996,10 +997,10 @@ class DesktopAudioEngine(
                     val bridge = armed.bridge
                     val preSpec = bridge.spec
                     val live12k = ring12k?.let { orderedRing(it, ringPos, ringFill) } ?: FloatArray(0)
-                    val liveLenMs = (live12k.size * 1000L) / DjDsp.SYNC_TAP_SAMPLE_RATE
+                    val liveLenMs = (live12k.size * 1000L) / DjAlign.SYNC_TAP_SAMPLE_RATE
                     val liveOriginMs = (liveEndSourceMs - liveLenMs).roundToLong()
                     val anchorMs = (liveEndSourceMs.roundToLong() - 420L).coerceAtLeast(liveOriginMs + 40L)
-                    val corr = DjDsp.correlateShiftMs(
+                    val corr = DjAlign.correlateShiftMs(
                         liveMono12k = live12k,
                         liveOriginMs = liveOriginMs,
                         refMono12k = armed.preRoll12k,
@@ -1107,7 +1108,7 @@ class DesktopAudioEngine(
                                             }
                                             val corrAnchorMs = (bridge.endBTrackMs - 450L)
                                                 .coerceAtLeast(max(bSeekMs + 40L, armed.syncRefBOriginMs + 40L))
-                                            val bCorr = DjDsp.correlateShiftMs(
+                                            val bCorr = DjAlign.correlateShiftMs(
                                                 liveMono12k = mono12,
                                                 liveOriginMs = bSeekMs,
                                                 refMono12k = armed.syncRefB12k,
@@ -1295,7 +1296,7 @@ class DesktopAudioEngine(
                         val armed = armedBridge
                         if (armed != null && armed.outgoingTrackId == activeTrackId &&
                             liveEndSourceMs >= armed.bridge.spec.preRollStartMs + BRIDGE_SPLICE_MARGIN_MS &&
-                            ringFill >= DjDsp.SYNC_TAP_SAMPLE_RATE * 600 / 1000
+                            ringFill >= DjAlign.SYNC_TAP_SAMPLE_RATE * 600 / 1000
                         ) {
                             val ok = runCatching { runArmedBridge(armed) }.getOrElse { err ->
                                 currentCoroutineContext().ensureActive()
