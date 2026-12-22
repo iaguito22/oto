@@ -33,21 +33,69 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.*
 
+/**
+ * La letra que se puede enseñar con [id]. El reproductor publica el id nuevo un instante antes que su letra: mientras
+ * siga la de la canción anterior ([ownerLyrics], la misma instancia), no se enseña (como en el móvil, `Loaded.id`).
+ * [Lyrics.Missing] es un objeto único y nunca se oculta.
+ */
+internal fun lyricsForSong(id: String?, lyrics: Lyrics?, ownerId: String?, ownerLyrics: Lyrics?): Lyrics? =
+    if ((lyrics is Lyrics.Synced || lyrics is Lyrics.Plain) && ownerId != null && id != ownerId && lyrics === ownerLyrics) null
+    else lyrics
+
+/** Clave del fundido: cambia con la canción o con el tipo de vista, no con una letra reparada de la misma canción. */
+internal fun lyricsViewKey(id: String?, lyrics: Lyrics?, loading: Boolean): Pair<String?, Int> = id to when {
+    loading -> 0
+    lyrics is Lyrics.Synced -> 1
+    lyrics is Lyrics.Plain -> 2
+    else -> 3
+}
+
+/** Quién es la última letra enseñada; solo se escribe tras componer, no provoca recomposiciones. */
+private class LyricsOwner { var id: String? = null; var lyrics: Lyrics? = null }
+
+private data class LyricsView(val id: String?, val lyrics: Lyrics?, val loading: Boolean) {
+    val key = lyricsViewKey(id, lyrics, loading)
+}
+
+@Composable
+internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playing: Boolean, position: () -> Long, seek: (Long) -> Unit, store: LyricsStore, prefs: Prefs, fontScale:Float = 1f, bottomInset:Dp = 0.dp, about: io.github.iaguito22.oto.playback.NowPlaying? = null) {
+    val owner = remember { LyricsOwner() }
+    val shown = lyricsForSong(id, lyrics, owner.id, owner.lyrics)
+    SideEffect { if (shown != null) { owner.id = id; owner.lyrics = shown } }
+    val waiting = loading || (shown == null && lyrics != null)
+    val view = remember(id, shown, waiting) { LyricsView(id, shown, waiting) }
+    // Como en el móvil (`Lyrics.kt`): al cambiar de canción, la anterior se va en 150 ms y la nueva entra en 200 ms.
+    // La que se va deja su reloj quieto; con la misma clave (letra reparada) se actualiza en su sitio, sin cascada.
+    AnimatedContent(
+        targetState = view,
+        modifier = Modifier.fillMaxSize(),
+        contentKey = { it.key },
+        transitionSpec = { fadeIn(tween(200, delayMillis = 60)) togetherWith fadeOut(tween(150)) },
+        label = "lyrics",
+    ) { v ->
+        LyricsBody(v, live = v.key == view.key, playing, position, seek, store, prefs, fontScale, bottomInset, about)
+    }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playing: Boolean, position: () -> Long, seek: (Long) -> Unit, store: LyricsStore, prefs: Prefs, fontScale:Float = 1f, bottomInset:Dp = 0.dp) {
-    val clock = remember(id) { LyricsClock() }
+private fun LyricsBody(view: LyricsView, live: Boolean, playing: Boolean, position: () -> Long, seek: (Long) -> Unit, store: LyricsStore, prefs: Prefs, fontScale:Float, bottomInset:Dp, about: io.github.iaguito22.oto.playback.NowPlaying?) {
+    val id = view.id
+    val query = about?.takeIf { id != null && it.id == id }?.let { LyricsQuery(id!!, it.title, it.artist, it.album, it.durationMs) }
+    val lyrics = view.lyrics
+    val clock = remember { LyricsClock() }
     val leadMs = if(lyrics is Lyrics.Synced && !lyrics.wordByWord) 100L else 250L
-    // El ajuste a mano de esta canción (positivo: la letra va más tarde), ver [LyricsStore.offsets].
+    // El desfase guardado de esta canción (positivo: la letra va más tarde), ver [LyricsStore.offsets].
     val offsets by store.offsets.collectAsState()
     val offset = id?.let { offsets[it] } ?: 0L
     val lead = leadMs - offset
     val romanize by prefs.romanize.collectAsState(initial = true)
-    var rom by remember(id) { mutableStateOf<Map<String,String>?>(null) }
+    var rom by remember { mutableStateOf<Map<String,String>?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(id, lyrics) { rom = if (id != null && lyrics is Lyrics.Synced) store.romanized(id, lyrics) else null }
-    LaunchedEffect(id, playing, lead, lyrics is Lyrics.Synced) {
-        if (lyrics !is Lyrics.Synced) return@LaunchedEffect
+    // Solo la vista viva sigue el reloj: la que se está yendo se queda en su última línea.
+    LaunchedEffect(live, playing, lead, lyrics is Lyrics.Synced) {
+        if (!live || lyrics !is Lyrics.Synced) return@LaunchedEffect
         if (!playing) {
             while (true) { clock.ms = position() + lead; delay(500) }
         }
@@ -69,7 +117,7 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
         }
     }
     when {
-        loading -> LyricsSkeleton()
+        view.loading -> LyricsSkeleton()
         lyrics is Lyrics.Synced -> {
             val rows = remember(lyrics) { rowsOf(lyrics.lines) }
             val measurer = rememberTextMeasurer(cacheSize = 256)
@@ -79,11 +127,13 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
             val active by remember(rows) { derivedStateOf(structuralEqualityPolicy()) {
                 rows.activeIndexAt(clock.ms) { it.start }
             } }
-            val list = remember(rows) { LazyListState(active.coerceAtLeast(0)) }
+            // Una letra reparada de la misma canción (espacios de NetEase) llega después: la lista, el seguimiento y la
+            // cascada de entrada no vuelven a empezar (la vista entera es de una canción, ver [lyricsViewKey]).
+            val list = remember { LazyListState(active.coerceAtLeast(0)) }
             val dragged by list.interactionSource.collectIsDraggedAsState()
-            var following by remember(rows) { mutableStateOf(true) }
-            var syncRequest by remember(rows) { mutableIntStateOf(0) }
-            var userAt by remember(rows) { mutableLongStateOf(0L) }
+            var following by remember { mutableStateOf(true) }
+            var syncRequest by remember { mutableIntStateOf(0) }
+            var userAt by remember { mutableLongStateOf(0L) }
             LaunchedEffect(dragged) { if (dragged) { following = false; userAt = System.currentTimeMillis() } }
             // Como en el móvil: tras moverla a mano, a los 2,5 s sin tocarla vuelve sola a lo que suena.
             LaunchedEffect(following, dragged, userAt) {
@@ -92,8 +142,10 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
                 following = true; syncRequest++
             }
             fun toAnchor(i:Int):Float? = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i }?.offset?.toFloat()
-            val firstActive = remember(rows) { active }
-            val openedAt = remember(rows) { System.nanoTime() }
+            // La lista solo se coloca en píxeles enteros y al frenar se veía a saltos (#15): esto es lo que le falta.
+            var belowPixel by remember { mutableFloatStateOf(0f) }
+            val firstActive = remember { active }
+            val openedAt = remember { System.nanoTime() }
             BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
                 val fade = 40.dp.toPx()
                 val topBrush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), endY = fade)
@@ -106,19 +158,24 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
                     drawRect(botBrush, botOffset, fadeSize, blendMode = BlendMode.DstOut)
                 }
             }) {
-                LaunchedEffect(active, dragged, following, syncRequest) {
-                    if (!following || dragged || rows.isEmpty()) return@LaunchedEffect
+                LaunchedEffect(active, dragged, following, syncRequest, live) {
+                    if (!live || !following || dragged || rows.isEmpty()) return@LaunchedEffect
                     val i = active.coerceAtLeast(0)
                     if (toAnchor(i) == null) { list.scrollToItem(i); return@LaunchedEffect }
                     if (abs(toAnchor(i)!!) < 1f) return@LaunchedEffect
                     var moved = 0f
+                    // Si corta otro desplazamiento, sigue desde donde se veía.
+                    val from = belowPixel
                     Animatable(0f).animateTo(1f, tween(620, easing = EaseOutQuart)) {
                         val left = toAnchor(i) ?: return@animateTo
-                        val step = left - (1 - value) * (moved + left)
-                        moved += list.dispatchRawDelta(step)
+                        val want = (1 - value) * (moved + left + from)
+                        list.dispatchRawDelta(left - want)
+                        val now = toAnchor(i) ?: return@animateTo
+                        moved += left - now
+                        belowPixel = (want - now).takeIf { abs(it) < 1.5f } ?: 0f
                     }
                 }
-                LazyColumn(state = list, modifier = Modifier.fillMaxSize().onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { following = false; userAt = System.currentTimeMillis() }, contentPadding = PaddingValues(top = maxHeight * .3f, bottom = maxHeight * .7f)) {
+                LazyColumn(state = list, modifier = Modifier.fillMaxSize().graphicsLayer { translationY = belowPixel }.onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { following = false; userAt = System.currentTimeMillis() }, contentPadding = PaddingValues(top = maxHeight * .3f, bottom = maxHeight * .7f)) {
                     itemsIndexed(
                         rows,
                         key = { i, r -> if (r is Row.Gap) "g:$i:${r.start}" else "s:$i:${r.start}" },
@@ -136,10 +193,8 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
                         is Row.Gap -> GapDots(row, i == active, clock)
                     } }
                     item(key = "source") {
-                        LyricsSource(lyrics.source, synced = lyrics.wordByWord, offset = offset) { step ->
-                            userAt = System.currentTimeMillis(); following = false
-                            if (id != null) scope.launch { store.setOffset(id, (offset + step).coerceIn(-LYRICS_OFFSET_MAX_MS, LYRICS_OFFSET_MAX_MS)) }
-                        }
+                        LyricsSource(lyrics.source, synced = lyrics.wordByWord)
+                        if (query != null) OtherLyrics(query, lyrics, store) { userAt = System.currentTimeMillis(); following = false }
                     }
                 }
                 if (!following) {
@@ -150,8 +205,13 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
                 }
             }
         }
-        lyrics is Lyrics.Plain -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start=20.dp,end=20.dp,top=20.dp,bottom=20.dp+bottomInset), verticalArrangement = Arrangement.spacedBy(20.dp)) { items(lyrics.lines) { Text(it, style = LYRIC.copy(fontSize=LYRIC.fontSize*fontScale,lineHeight=LYRIC.lineHeight*fontScale), color = Color.White.copy(alpha = .62f)) }; item { LyricsSource(lyrics.source, synced = false) } }
-        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Instrumental o sin letra disponible", style = OtoType.rowSub, color = Color.White.copy(alpha = .36f)) }
+        lyrics is Lyrics.Plain -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start=20.dp,end=20.dp,top=20.dp,bottom=20.dp+bottomInset), verticalArrangement = Arrangement.spacedBy(20.dp)) { items(lyrics.lines) { Text(it, style = LYRIC.copy(fontSize=LYRIC.fontSize*fontScale,lineHeight=LYRIC.lineHeight*fontScale), color = Color.White.copy(alpha = .62f)) }; item { Column { LyricsSource(lyrics.source, synced = false); if (query != null) OtherLyrics(query, lyrics, store) } } }
+        else -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+            val choices by store.choices.all.collectAsState()
+            val discarded = id != null && choices[id]?.skip.orEmpty().isNotEmpty()
+            Text(if (discarded) "No hay otra letra para esta canción" else "Instrumental o sin letra disponible", style = OtoType.rowSub, color = Color.White.copy(alpha = .36f))
+            if (query != null) OtherLyrics(query, Lyrics.Missing, store)
+        }
     }
 }
 
@@ -164,31 +224,47 @@ internal fun MobileLyrics(id: String?, lyrics: Lyrics?, loading: Boolean, playin
     )
 }
 
-/** La fuente y, debajo, el ajuste a mano de la sincronía de esta canción: «Antes» / «Después», de 0,1 en 0,1 s. */
-@Composable private fun LyricsSource(source: String, synced: Boolean, offset: Long, nudge: (Long) -> Unit) {
-    Column {
-        LyricsSource(source, synced)
-        Row(Modifier.padding(start = EDGE - 8.dp, end = EDGE, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun Step(label: String, step: Long) {
-                val hover = remember { MutableInteractionSource() }
-                val hovered by hover.collectIsHoveredAsState()
-                Text(
-                    label, style = OtoType.label.copy(fontSize = 11.sp), color = Color.White.copy(alpha = if (hovered) .9f else .5f),
-                    modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                        .hoverable(hover).clickable { nudge(step) }
-                        .background(Color.White.copy(alpha = if (hovered) .12f else .06f)).padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
-            Step("Antes", -LYRICS_OFFSET_STEP_MS)
-            Text(
-                lyricsOffsetLabel(offset), style = OtoType.label.copy(fontSize = 11.sp), color = Color.White.copy(alpha = .5f),
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-            Step("Después", LYRICS_OFFSET_STEP_MS)
+/**
+ * «Esta letra no es»: prueba la siguiente fuente, en los dos dispositivos. Con alguna descartada, «Volver a la primera».
+ * La búsqueda no depende de esta vista: cerrar la letra a medias no la deja sin cambiar.
+ */
+@Composable private fun OtherLyrics(q: LyricsQuery, current: Lyrics, store: LyricsStore, onTap: () -> Unit = {}) {
+    val choices by store.choices.all.collectAsState()
+    val discarded = choices[q.id]?.skip.orEmpty().isNotEmpty()
+    var busy by remember(q.id) { mutableStateOf(false) }
+    var failed by remember(q.id) { mutableStateOf(false) }
+    fun run(action: suspend () -> Boolean) {
+        onTap()
+        if (busy) return
+        busy = true; failed = false
+        lyricsActions.launch {
+            failed = !runCatching { action() }.getOrDefault(false)
+            busy = false
         }
+    }
+    @Composable fun Pill(label: String, action: () -> Unit) {
+        val hover = remember { MutableInteractionSource() }
+        val hovered by hover.collectIsHoveredAsState()
+        Text(
+            label, style = OtoType.label.copy(fontSize = 11.sp), color = Color.White.copy(alpha = if (hovered) .9f else .5f),
+            modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                .hoverable(hover).clickable(onClick = action)
+                .background(Color.White.copy(alpha = if (hovered) .12f else .06f)).padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+    Column(Modifier.padding(start = EDGE - 8.dp, end = EDGE, top = 8.dp), Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (busy) Pill("Buscando otra…") {}
+            else {
+                if (current != Lyrics.Missing) Pill("Esta letra no es") { run { store.discard(q, current) != LyricsStore.Other.Failed } }
+                if (discarded) Pill("Volver a la primera") { run { store.restoreFirst(q) } }
+            }
+        }
+        if (failed) Text("No se pudo buscar. Inténtalo luego.", style = OtoType.label.copy(fontSize = 11.sp), color = Color.White.copy(alpha = .5f))
     }
 }
 
+private val lyricsActions = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
 private const val USER_HOLD_MS = 2500L
 
@@ -205,6 +281,17 @@ private val SKELETON_SHAPE = androidx.compose.foundation.shape.RoundedCornerShap
     }
 }
 private const val ROM_MS = 420
+
+/**
+ * Un giro que no se ve (0,2 px de punta a punta). Con el texto recto, Skia pega cada letra a un píxel entero en vertical:
+ * con la densidad de un monitor, la subida de una palabra (~2 px) iba a saltos y en el móvil no (#15). Menos de 0,029°
+ * lo redondea a cero y vuelve a pegarlas.
+ */
+private const val UNSNAP = 0.032f
+
+/** Lo que Compose da a `Modifier.blur(radius)`. Se anima esto y no el radio: con cualquier radio suma 0,5 y al llegar a cero saltaría. */
+private fun blurSigma(density: Density, radius: Dp): Float = with(density) { radius.toPx() } * 0.57735f + 0.5f
+private const val MIN_SIGMA = 0.03f
 private const val GAP_MS = 6000L
 private const val GAP_INTRO_MS = 3500L
 private val EDGE = 20.dp
@@ -268,7 +355,10 @@ private fun SungLine(
     }
     val alpha = animateFloatAsState(alphaTarget, tween(if (dist == 0) dur / 2 else if (dist < 0) (dur * 1.4f).toInt() else dur, easing = EaseOutQuart), label = "lineAlpha")
     val scale = animateFloatAsState(if (dist == 0) 1.03f else 1f, tween(if (dist == 0) dur else (dur * 1.2f).toInt(), easing = EaseOutQuart), label = "lineScale")
-    val blur = if (browsing) 0.dp else when (abs(dist)) { 0, 1 -> 0.dp; 2 -> 1.2.dp; else -> 2.dp }
+    // Las líneas lejanas se desenfocan, y el enfoque cambia poco a poco: de golpe, daba un salto en cada línea (#15).
+    val density = LocalDensity.current
+    val blurTarget = if (browsing) 0f else when (abs(dist)) { 0, 1 -> 0f; 2 -> blurSigma(density, 1.2.dp); else -> blurSigma(density, 2.dp) }
+    val blur = animateFloatAsState(blurTarget, tween(dur, easing = EaseOutQuart), label = "lineBlur")
     // Al abrir la letra las líneas suben en cascada desde la activa ([order]: su turno; null, ya en su sitio).
     val enter = remember { Animatable(if (order == null) 1f else 0f) }
     LaunchedEffect(Unit) {
@@ -295,13 +385,16 @@ private fun SungLine(
                 translationY = (1 - e) * 46.dp.toPx()
                 val s = scale.value * lerp(0.965f, 1f, e)
                 scaleX = s; scaleY = s
+                rotationZ = UNSNAP
+                renderEffect = blur.value.takeIf { it > MIN_SIGMA }?.let {
+                    org.jetbrains.skia.ImageFilter.makeBlur(it, it, org.jetbrains.skia.FilterTileMode.DECAL).asComposeRenderEffect()
+                }
                 // La capa va de borde a borde, con el margen dentro: mientras su opacidad no es 1 se pinta aparte y
                 // recortada a sus límites, y la primera letra, que crece desde su centro, perdía su lado de fuera
                 // (la H de «Heartbreaker»). Crece desde donde empieza el texto, no desde el borde de la capa.
                 val edge = if (size.width > 0f) EDGE.toPx() / size.width else 0f
                 transformOrigin = TransformOrigin(if (line.duet) 1f - edge else edge, 0.5f)
             }
-            .let { if (blur > 0.dp) it.blur(blur) else it }
             .combinedClickable(interaction, null, onLongClick = onHold, onClick = onTap)
             .padding(horizontal = EDGE, vertical = 9.dp),
         horizontalAlignment = align,

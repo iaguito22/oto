@@ -13,6 +13,11 @@ import org.junit.Test
  * nada en toda la noche. Ahora la cola se analiza por adelantado, como hace el móvil al precargarla.
  */
 class DjScoutTest {
+    @Test fun djRequiresAudioEvenWhenTempoRemainsIndexed() {
+        assertTrue(DjScout.known(null, true))
+        assertFalse(DjScout.known(null, true, needsAudio = true))
+        assertTrue(DjScout.known(AudioMetrics.VERSION, false, needsAudio = true))
+    }
     private val none: (String) -> Boolean = { false }
 
     @Test

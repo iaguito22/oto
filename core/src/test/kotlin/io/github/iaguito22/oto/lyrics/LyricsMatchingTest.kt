@@ -42,9 +42,6 @@ class LyricsMatchingTest {
             assertEquals(900L, again.offsetMs("a"))
             assertEquals(0L, again.offsetMs("b"))
             assertFalse("0 no se guarda", again.offsets.value.containsKey("b"))
-            assertEquals("Letra +0,9 s", lyricsOffsetLabel(900L))
-            assertEquals("Letra −1,2 s", lyricsOffsetLabel(-1_200L))
-            assertEquals("Sincronía: tal cual", lyricsOffsetLabel(0L))
             val shifted = (LyricsSource.parseYrc("[1000,1600](1000,300,0)Keep (1300,450,0)that (1750,90,0)in (1840,760,0)mind").let { Lyrics.Synced(it, "NetEase") }).shifted(900L)
             assertEquals(1_900L, shifted.lines.single().words.first().start)
         } finally {

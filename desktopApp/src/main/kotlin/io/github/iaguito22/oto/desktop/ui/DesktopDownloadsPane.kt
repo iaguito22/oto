@@ -110,7 +110,7 @@ internal fun DownloadsPane(
         item(key = "head") {
             Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RoundButton(MobileIcons.arrowBack, "Volver", onBack)
+                    BackButton(onClick = onBack)
                     Spacer(Modifier.width(10.dp))
                     Text("Descargas", style = OtoType.title, color = Color(0xFFFFFFFF))
                 }

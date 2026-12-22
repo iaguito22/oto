@@ -4,6 +4,14 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.*
+import io.github.iaguito22.oto.desktop.DesktopSearchField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -48,6 +56,20 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     val newest=(list.id==LIKED_ID) != (list.id in flipped)
     val downloaded=list.id in wanted
     fun play(index:Int?) {player.playLocal(shown,index,newest)}
+    // La búsqueda de esta lista: null con la lupa cerrada. Solo filtra lo que se ve; lo que suena sigue siendo la lista entera.
+    var find by remember(list.id){mutableStateOf<String?>(null)}
+    val rows=remember(shown,find){findInList(shown.songs,find.orEmpty())}
+    val playingAt=remember(shown,currentId){shown.songs.indexOfFirst{it.id==currentId}}
+    val listActions=if(playingAt<0) actions else {
+        val goToPlaying=ContextMenuItem("Ir a la que suena") {
+            find=null
+            // Cabecera y fila de orden van delante; se deja a la vista la canción anterior.
+            scope.launch { withFrameNanos{};scroll.animateScrollToItem((playingAt+(if(shown.songs.size>1)2 else 1)-1).coerceAtLeast(0)) }
+        }
+        // «Eliminar» se queda siempre la última.
+        val (delete,rest)=actions.partition{it.label.startsWith("Eliminar")}
+        rest+goToPlaying+delete
+    }
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compactHeader = immersive && maxWidth < 560.dp
@@ -80,12 +102,12 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
         item(key="header") {
             Column(Modifier.fillMaxWidth().padding(bottom=if(immersive)8.dp else 24.dp)) {
                 if(!immersive || list.songs.isEmpty()) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    HoverAction(MobileIcons.arrowBack,"Volver",onClick=onBack)
+                    BackButton(onClick = onBack)
                     Spacer(Modifier.weight(1f))
                     Box {
                         HoverAction(MobileIcons.moreHoriz,"Opciones de la lista",onClick={menuOpen=true})
                         LibraryDropdownMenu(menuOpen,{menuOpen=false},shape=RoundedCornerShape(18.dp),modifier=Modifier.width(230.dp)) {
-                            actions.forEach { action -> DropdownMenuItem(text={Text(action.label,style=OtoType.rowSub,color=if(action.label.startsWith("Eliminar"))Danger else Color.White)},onClick={menuOpen=false;action.onClick()}) }
+                            listActions.forEach { action -> DropdownMenuItem(text={Text(action.label,style=OtoType.rowSub,color=if(action.label.startsWith("Eliminar"))Danger else Color.White)},onClick={menuOpen=false;action.onClick()}) }
                         }
                     }
                 }
@@ -108,10 +130,18 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
             transport()
         }
         if(!immersive && list.songs.size>1) item(key="sort") {
-            Row(Modifier.clip(CircleShape).clickable {scope.launch{prefs.flipSort(list.id)}}.padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Icon(MobileIcons.swapVert,null,Modifier.size(18.dp),tint=Color.White.copy(alpha=.5f))
-                Text(if(newest)"Lo último que añadiste, arriba" else "Lo primero que añadiste, arriba",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+            Row(Modifier.fillMaxWidth().padding(end=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Row(Modifier.clip(CircleShape).clickable {scope.launch{prefs.flipSort(list.id)}}.padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Icon(MobileIcons.swapVert,null,Modifier.size(18.dp),tint=Color.White.copy(alpha=.5f))
+                        Text(if(newest)"Lo último que añadiste, arriba" else "Lo primero que añadiste, arriba",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                }
+                ListFinder(find,{find=it},palette.primary) { rows.firstOrNull()?.let{play(it.index)} }
             }
+        }
+        if(rows.isEmpty() && list.songs.isNotEmpty()) item(key="nothing") {
+            Text("Nada con «${find.orEmpty().trim()}» en esta lista",Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=28.dp),style=OtoType.body,color=Color.White.copy(alpha=.5f))
         }
         if(list.songs.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(36.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -119,7 +149,7 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                 if(list.id==LIKED_ID)Text("Toca dos veces la carátula de lo que suena para añadirla.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f)) else TextButton(onClick=onFind){Text("Buscar canciones")}
             }
         }
-        itemsIndexed(shown.songs,key={i,h->"${h.id}:$i"}) { i,h ->
+        items(rows,key={"${it.value.id}:${it.index}"}) { (i,h) ->
             val actions=songActions(h,list.id)
             PlaylistContextMenu(actions) {
                 // Como en Oto: carátula, título y artista; sin columnas de tabla.
@@ -139,8 +169,38 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                 }
             }
         }
-        if(list.songs.isNotEmpty()) item(key="suggestions") { PlaylistSuggestions(list,currentId,player,prefs,palette,songActions) }
+        if(list.songs.isNotEmpty() && find.isNullOrBlank()) item(key="suggestions") { PlaylistSuggestions(list,currentId,player,prefs,palette,songActions) }
     }
+    }
+}
+
+/**
+ * Buscar en la lista: una lupa pequeña que al pulsarla se estira en un campo. Se cierra con Esc o con la misma lupa, e
+ * Intro reproduce la primera. [query] es null con la lupa cerrada.
+ */
+@Composable internal fun ListFinder(query:String?,onQuery:(String?)->Unit,accent:Color,onFirst:()->Unit) {
+    val open=query!=null
+    val width by animateDpAsState(if(open)220.dp else 36.dp,spring(.78f,420f),label="lupa")
+    val fill by animateFloatAsState(if(open)1f else 0f,tween(180),label="fondoLupa")
+    // Solo se pide el foco al abrirla: al volver a subir por la lista con algo escrito no se lo quita a nadie.
+    var opened by remember{mutableStateOf(false)}
+    Row(Modifier.width(width.coerceAtLeast(36.dp)).height(36.dp).clip(CircleShape).background(Color.White.copy(alpha=.07f*fill)).border(1.dp,Color.White.copy(alpha=.08f*fill),CircleShape),verticalAlignment=Alignment.CenterVertically) {
+        HoverAction(MobileIcons.search,if(open)"Cerrar la búsqueda (Esc)" else "Buscar en esta lista",onClick={opened=!open;onQuery(if(open)null else "")},tint=if(open)accent else Color.White.copy(alpha=.5f))
+        if(query!=null) {
+            val focus=remember{FocusRequester()}
+            LaunchedEffect(Unit){if(opened){opened=false;focus.requestFocus()}}
+            DesktopSearchField(query,{onQuery(it)},Modifier.weight(1f).padding(end=14.dp).focusRequester(focus).semantics{contentDescription="Buscar en esta lista"}.onPreviewKeyEvent { e ->
+                if(e.type!=KeyEventType.KeyDown) false
+                else if(e.key==Key.Escape) {onQuery(null);true}
+                else if(e.key==Key.Enter && query.isNotBlank()) {onFirst();true}
+                else false
+            },textStyle=OtoType.rowSub.copy(color=Color.White),cursorBrush=SolidColor(accent),decorationBox={ field ->
+                Box(contentAlignment=Alignment.CenterStart) {
+                    if(query.isEmpty()) Text("Título o artista",style=OtoType.rowSub,color=Color.White.copy(alpha=.38f),maxLines=1,softWrap=false)
+                    field()
+                }
+            })
+        }
     }
 }
 
@@ -171,7 +231,7 @@ private fun Modifier.playlistCoverGlow(accent: Color) = drawWithCache {
 @Composable internal fun PlaylistMosaic(list:LocalPlaylist,accent:Color,modifier:Modifier=Modifier,radius:Dp=14.dp) {
     val arts=remember(list){list.songs.take(4).map{it.artwork}}
     Box(modifier.clip(RoundedCornerShape(radius)).background(Color.White.copy(alpha=.04f)),contentAlignment=Alignment.Center) {
-        if(list.id==LIKED_ID) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(accent,lerp(accent,Color(0xFF121212),.55f)))),contentAlignment=Alignment.Center){Icon(MobileIcons.favorite,null,Modifier.fillMaxSize(.42f),tint=Color(0xFF121212))}
+        if(list.id==LIKED_ID) LikedCover(list,accent,Modifier.fillMaxSize())
         else if(arts.size>1) Column(Modifier.fillMaxSize()) { for(row in 0..1) Row(Modifier.weight(1f)) { for(col in 0..1) LibraryArt(arts.getOrNull(row*2+col),Modifier.weight(1f).fillMaxHeight(),rounded=false) } }
         else if(arts.isNotEmpty()) LibraryArt(arts.first(),Modifier.fillMaxSize(),rounded=false)
         else Icon(MobileIcons.libraryMusic,null,Modifier.size(38.dp),tint=Color.White.copy(alpha=.22f))

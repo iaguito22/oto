@@ -37,7 +37,7 @@ internal fun SmartSpace(list: LocalPlaylist, currentId: String?, player: Desktop
     LazyColumn(Modifier.fillMaxSize(), contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item(key = "header") {
             Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-                HoverAction(MobileIcons.arrowBack, "Volver", onClick = onBack)
+                BackButton(onClick = onBack)
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp, start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     PlaylistMosaic(list, palette.primary, Modifier.size(140.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {

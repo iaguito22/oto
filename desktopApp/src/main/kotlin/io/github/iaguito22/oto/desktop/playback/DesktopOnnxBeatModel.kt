@@ -18,9 +18,10 @@ import java.nio.FloatBuffer
  * El modelo de pulsos (Beat This! final0 en int8, empaquetado en `:core`) con ONNX Runtime en CPU.
  *
  * - Carga el modelo desde disco ([NeuralBeats.bundledModelFile]) para evitar picos de ~65 MB en heap JVM.
- * - Evalúa varios trozos de 30 s en paralelo sobre una única sesión compartida ([ParallelBeatModel], p. ej. 4×2 hilos
- *   en 16 hilos lógicos): medido en Ryzen 7 5800H **2,13× más rápido** (17,3 s → 8,1 s) con residuo **0,00e+00**
- *   y sin subir la RAM nativa.
+ * - Trozos de 30 s sobre una única sesión compartida ([ParallelBeatModel]): dos a la vez si una mezcla espera el
+ *   análisis ([urgent]) y uno si es por adelantado. Cada trozo a la vez suma ~320 MB nativos de pico y gasta más CPU en
+ *   total (21/12, 4 trozos: 4 a la vez +1335 MB, 47 s de CPU, 12,6 s; 2 → +687 MB, 42 s, 15,4 s; 1 → +361 MB, 33 s,
+ *   20,8 s). La salida es la misma bit a bit.
  * - Mantiene desactivados la arena BFC y el mem-pattern de ORT (evita retener ~600–780 MB nativos de activaciones del
  *   Transformer) y `allow_spinning=0` para no competir con la UI a 120 Hz.
  */
@@ -34,7 +35,8 @@ internal class DesktopOnnxBeatModel private constructor(
     private val activeRunOpts = HashSet<OrtSession.RunOptions>()
     private val shape = longArrayOf(1L, NeuralBeatTracker.CHUNK.toLong(), NeuralBeatTracker.BANDS.toLong())
 
-    override val maxConcurrency: Int = computeWorkers(Runtime.getRuntime().availableProcessors())
+    private val maxWorkers = computeWorkers(Runtime.getRuntime().availableProcessors())
+    override val maxConcurrency: Int get() = if (urgent()) maxWorkers else 1
 
     /** Búfer directo por hilo (768 KB) para ejecutar varios trozos a la vez sobre la misma sesión `OrtSession`. */
     private val threadInput = ThreadLocal.withInitial<FloatBuffer> {
@@ -45,7 +47,7 @@ internal class DesktopOnnxBeatModel private constructor(
 
     init {
         val cores = Runtime.getRuntime().availableProcessors()
-        val intra = computeIntraThreads(cores, maxConcurrency)
+        val intra = computeIntraThreads(cores)
         val opts = OrtSession.SessionOptions().apply {
             setInterOpNumThreads(1)
             setIntraOpNumThreads(intra)
@@ -108,13 +110,12 @@ internal class DesktopOnnxBeatModel private constructor(
     }
 
     companion object {
-        internal fun computeWorkers(logicalCores: Int): Int = (logicalCores / 4).coerceIn(1, 4)
+        /** Si algo espera el análisis en marcha (una mezcla, el DJ rápido). Lo pone [DesktopPlayerConnection]. */
+        @Volatile var urgent: () -> Boolean = { true }
 
-        internal fun computeIntraThreads(logicalCores: Int, workers: Int): Int = when {
-            workers >= 4 -> 2
-            logicalCores >= 4 -> 2
-            else -> 1
-        }
+        internal fun computeWorkers(logicalCores: Int): Int = (logicalCores / 4).coerceIn(1, 2)
+
+        internal fun computeIntraThreads(logicalCores: Int): Int = if (logicalCores >= 4) 2 else 1
 
         /** Lo deja listo para el análisis (se carga la primera vez que hace falta). */
         fun install(log: (String) -> Unit) {

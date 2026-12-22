@@ -28,7 +28,8 @@ class DjPrefsTest {
             val prefs = Prefs(store("main"), store("lists"))
             assertFalse(prefs.shouldOfferStems(updating = false))
             assertFalse(prefs.shouldOfferStems(updating = true))
-            assertEquals(StemMixMode.DjOnly, prefs.stemMixMode.first())
+            // De fábrica, también en listas y radio (22/12).
+            assertEquals(StemMixMode.Always, prefs.stemMixMode.first())
         } finally {
             job.cancelAndJoin()
             dir.deleteRecursively()

@@ -6,7 +6,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +27,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.dj.DjMood
 import io.github.iaguito22.oto.dj.DjReaction
+import io.github.iaguito22.oto.playback.SongArtists
 import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.playback.StreamInfo
 import io.github.iaguito22.oto.playback.videoArtwork
@@ -158,12 +158,10 @@ import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoTheme
 import io.github.iaguito22.oto.ui.theme.OtoType
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import io.github.iaguito22.oto.remote.RemoteNow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * La pantalla única de Oto: la carátula sobre su propio color desenfocado y, abajo, la gota. Todo lo demás
@@ -869,15 +867,12 @@ private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit, sea
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     // Las listas guardadas (y el espejo del PC) solo traen los nombres juntos y el id del primero:
     // se separan al momento y se piden a YouTube los de verdad para que cada artista abra su página.
-    val looked by produceState(LOOKED_UP[song.id], song.id, song.artists) {
+    val looked by produceState(SongArtists.known(song.id), song.id, song.artists) {
         val id = song.id
-        if (value != null || !needsLookup(song.artists)) return@produceState
-        value = withContext(Dispatchers.IO) { YouTube.queue(listOf(id)).getOrNull()?.firstOrNull() }
-            ?.artists?.filter { it.name.isNotBlank() }?.map { it.name to it.id }
-            ?.takeIf { found -> found.any { it.second != null } }
-            ?.also { LOOKED_UP[id] = it }
+        if (value != null || !SongArtists.needsLookup(song.artists)) return@produceState
+        value = SongArtists.lookup(id)
     }
-    val artists = looked ?: splitJoined(song.artists)
+    val artists = looked ?: SongArtists.split(song.artists)
     val text = remember(artists, c.text) {
         buildAnnotatedString {
             artists.forEachIndexed { i, (name, id) ->
@@ -893,23 +888,6 @@ private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit, sea
         text, style = style, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() },
     )
-}
-
-/** Un solo artista con nombres juntos («A, B») o sin id: viene de una lista guardada y falta saber quién es quién. */
-private fun needsLookup(artists: List<Pair<String, String?>>) =
-    artists.size == 1 && (artists[0].second == null || ", " in artists[0].first)
-
-/** «A, B» → A (con el id que hubiera, que es el del primero) y B, mientras YouTube no diga los de verdad. */
-private fun splitJoined(artists: List<Pair<String, String?>>): List<Pair<String, String?>> {
-    val one = artists.singleOrNull() ?: return artists
-    val names = one.first.split(", ").filter { it.isNotBlank() }
-    if (names.size < 2) return artists
-    return names.mapIndexed { i, n -> n to one.second.takeIf { i == 0 } }
-}
-
-/** Artistas ya pedidos a YouTube por canción: volver a una no repite la petición. */
-private val LOOKED_UP = object : LinkedHashMap<String, List<Pair<String, String?>>>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Pair<String, String?>>>?) = size > 64
 }
 
 /** Dónde está guardada una canción: en Me gusta (corazón), solo en alguna lista tuya (marca) o en ninguna. */

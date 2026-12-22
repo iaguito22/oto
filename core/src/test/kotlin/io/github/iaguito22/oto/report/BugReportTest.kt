@@ -59,4 +59,15 @@ class BugReportTest {
         assertEquals(GitHubReporter.Poll.SlowDown(10), GitHubReporter.parsePoll(JSONObject().put("error", "slow_down").put("interval", 10), 5))
         assertTrue(GitHubReporter.parsePoll(JSONObject().put("error", "expired_token"), 5) is GitHubReporter.Poll.Failed)
     }
+
+    @Test
+    fun personalFoldersNeverShowTheUserName() {
+        // Los issues #8–#11 salieron con la ruta de un programa que Oto solo copia al registro.
+        val clean = LogScrub.clean(
+            """falló: C:\Users\pepe\Documents\x.jar, C:/Users/pepe/a, C:\\Users\\pepe\\b, C:\Users\Pepe Luis\c, /home/pepe/.local, C:\Users\pepe""" + "\n/Users/pepe/d",
+        )
+        assertFalse(clean, clean.contains("pepe", ignoreCase = true))
+        assertTrue(clean, "[carpeta personal]\\Documents\\x.jar" in clean)
+        assertEquals("https://ejemplo.com/home/algo", LogScrub.clean("https://ejemplo.com/home/algo"))
+    }
 }

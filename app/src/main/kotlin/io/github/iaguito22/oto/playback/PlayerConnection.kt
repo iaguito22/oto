@@ -16,6 +16,7 @@ import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import io.github.iaguito22.oto.DEFAULT_SMART_MIX
+import io.github.iaguito22.oto.DEFAULT_STEM_MIX
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.OtoApp
@@ -121,21 +122,30 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     private val _djMode = MutableStateFlow(DjMode.Club)
     val djMode: StateFlow<DjMode> = _djMode.asStateFlow()
     // La sesión de Media3 y el menú comparten esta excepción, nunca se escribe en DataStore.
-    private val _wholeTracks = MutableStateFlow(false)
-    internal val localWholeTracks = _wholeTracks.asStateFlow()
+    private val _mixChoice = MutableStateFlow<Boolean?>(null)
+    /** Lo elegido en «Mezclas | Enteras» para lo que suena (null: lo que digan los Ajustes), ver [QueueMix]. */
+    internal val mixChoice = _mixChoice.asStateFlow()
+    /** El aleatorio de este teléfono (el de la lista que suena), aunque se esté mostrando el PC. */
+    internal val localShuffle: Boolean get() = _shuffle.value
+    /** Moviste algo de la cola a mano: ese orden manda hasta otra lista u otro barajado ([ListMixOrder]). */
+    @Volatile internal var queueTouched = false
+        private set
+    /** Los Ajustes ya mezclan listas y radio. */
     internal val listMixAvailable = kotlinx.coroutines.flow.combine(prefs.smartMixMode, prefs.crossfade) { mode, fade ->
         mode.enabled(null) || fade > 0
     }.stateIn(scope, SharingStarted.Eagerly, true)
+    internal val localWholeTracks = kotlinx.coroutines.flow.combine(_mixChoice, listMixAvailable, QueueMix::whole)
+        .stateIn(scope, SharingStarted.Eagerly, false)
     private val _remoteWholeTracks = MutableStateFlow<Boolean?>(null)
     val remoteWholeTracks = _remoteWholeTracks.asStateFlow()
 
     fun setWholeTracks(on: Boolean) {
         mirror?.let { return it.send("wholeTracks") { json -> json.put("value", on) } }
-        _wholeTracks.value = on
+        _mixChoice.value = on
     }
 
     internal fun resetQueueOptions(inDj: Boolean) {
-        _wholeTracks.value = false
+        _mixChoice.value = null
         _djGenre.value = savedGenre
         if (!inDj) _djMode.value = savedDjMode
     }
@@ -144,7 +154,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     val smartMix: StateFlow<Boolean> = _smartMix.asStateFlow()
     private val app get() = context.applicationContext as OtoApp
     val stemModelState: StateFlow<StemModelState> get() = app.stemModelManager.state
-    private val _stemMixMode = MutableStateFlow(StemMixMode.DjOnly)
+    private val _stemMixMode = MutableStateFlow(DEFAULT_STEM_MIX)
     val stemMixMode: StateFlow<StemMixMode> = _stemMixMode.asStateFlow()
     /** El género al que se ciñe el DJ (null: todo lo tuyo). */
     private val _djGenre = MutableStateFlow<String?>(null)
@@ -183,6 +193,8 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     private var original: List<MediaItem>? = null
     private var ages: List<Float?> = emptyList()
     private var currentListId: String? = null
+    /** Sube con cada cola nueva: lo quitado de una no se devuelve a otra (ver [undoRemove]). */
+    private var queueEpoch = 0
 
     init {
         scope.launch(Dispatchers.Main) { _source.collect { if (mirror == null) _shownSource.value = it } }
@@ -251,6 +263,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     override fun play(song: SongItem) = withController {
         // Una lista que aún se estaba barajando ya no tiene que ponerse.
         shuffling?.cancel()
+        queueEpoch++
         currentListId = null
         _source.value = Source("Radio", song.title)
         original = null
@@ -421,7 +434,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         radioSeed: String? = null,
         source: Source? = null,
     ) = withController { c ->
-        shuffling?.cancel(); currentListId = null
+        shuffling?.cancel(); currentListId = null; queueEpoch++
         _shuffle.value = shuffled
         val request = MediaItem.RequestMetadata.Builder().setExtras(Bundle().apply {
             putBoolean("oto_exact_transfer", true)
@@ -432,6 +445,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             if (i == 0) item.buildUpon().setRequestMetadata(request).build() else item
         }
         original = items; ages = List(items.size) { null }
+        queueTouched = false
         c.playWhenReady = false
         c.setMediaItems(items, index.coerceIn(items.indices), positionMs)
         c.prepare()
@@ -458,12 +472,14 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
      */
     private fun playList(listId: String?, items: List<MediaItem>, itemAges: List<Float?>, start: Int?) {
         currentListId = listId
+        queueEpoch++
         val mode = listId?.let { _modes.value[it] } ?: PlaylistMode(_defaultShuffle.value, defaultLoopMode())
         _shuffle.value = mode.shuffle
         _loopMode.value = mode.loop
         if (listId != null && listId !in _modes.value) saveMode(listId, mode)
         original = items
         ages = itemAges
+        queueTouched = false
         shuffling?.cancel()
         if (!_shuffle.value) return withController { setList(it, items, start ?: 0) }
         val shuffleItems = shuffleItems(items.indices.toList())
@@ -499,6 +515,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         }
         if (listId != null && listId != currentListId) return
         _shuffle.value = on
+        queueTouched = false
         shuffling?.cancel()
         withController { c ->
             if (c.shuffleModeEnabled) {
@@ -689,6 +706,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             shuffling?.cancel()
             val before = _source.value
             val beforeId = currentListId
+            queueEpoch++
             currentListId = null
             _source.value = djSource(mode)
             original = null
@@ -736,6 +754,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         shuffling?.cancel()
         val before = _source.value
         val beforeId = currentListId
+        queueEpoch++
         currentListId = null
         _source.value = djSource(mode)
         original = null
@@ -774,6 +793,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
     /** Mueve una de la cola a otro sitio ([from] y [to]: posiciones en la lista del reproductor, como [QueueEntry.index]). */
     override fun move(from: Int, to: Int) {
         mirror?.let { m -> if (from != to) m.send("move") { it.put("from", from).put("to", to) }; return }
+        if (from != to) queueTouched = true
         withController { if (from != to) it.moveMediaItem(from, to) }
     }
 
@@ -797,6 +817,7 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
 
     private fun moveInQueue(c: MediaController, from: Int, to: Int) {
         if (from !in 0 until c.mediaItemCount || to !in 0 until c.mediaItemCount || from == to) return
+        queueTouched = true
         if (c.shuffleModeEnabled) {
             c.sendCustomCommand(MOVE_SHUFFLED_CMD, Bundle().apply {
                 putInt("from", from)
@@ -821,6 +842,56 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             ages = ages.filterIndexed { i, _ -> i != at }
         }
         it.removeMediaItem(index)
+    }
+
+    /** Lo que hace falta para devolver a su sitio una canción quitada de la cola de este teléfono. */
+    internal class Removed(
+        val item: MediaItem,
+        val spot: QueueSpot,
+        val epoch: Int,
+        /** Su sitio en la lista que se rebaraja, si estaba en ella. */
+        val listed: Listed?,
+    ) {
+        class Listed(val at: Int, val item: MediaItem, val age: Float?)
+    }
+
+    /** Como [remove], pero devuelve cómo deshacerlo. Solo la cola de aquí: la del ordenador, con [removeRemote]. */
+    internal fun removeWithUndo(index: Int): Removed? {
+        val c = controller?.takeIf { mirror == null } ?: return null
+        if (index !in 0 until c.mediaItemCount || index == c.currentMediaItemIndex) return null
+        val order = c.queueOrder()
+        val item = c.getMediaItemAt(index)
+        val spot = QueueSpot.of(order.map { c.getMediaItemAt(it).mediaId }, order.indexOf(c.currentMediaItemIndex), order.indexOf(index))
+        val listed = original?.indexOfFirst { it.mediaId == item.mediaId }?.takeIf { it >= 0 }
+            ?.let { Removed.Listed(it, original!![it], ages.getOrNull(it)) }
+        removeHere(index)
+        return Removed(item, spot, queueEpoch, listed)
+    }
+
+    /** Vuelve a su sitio aunque la cola haya avanzado; si ya suena otra cosa, nada. */
+    internal fun undoRemove(removed: Removed) {
+        if (removed.epoch != queueEpoch) return
+        removed.listed?.let { l ->
+            original = original?.toMutableList()?.apply { add(l.at.coerceAtMost(size), l.item) }
+            ages = ages.toMutableList().apply { add(l.at.coerceAtMost(size), l.age) }
+        }
+        withController { c ->
+            c.sendCustomCommand(RESTORE_QUEUE_CMD, removed.spot.toBundle().apply { putBundle(EXTRA_QUEUE_SONG, removed.item.toBundle()) })
+        }
+    }
+
+    /**
+     * Quita [entry] de la cola del ordenador. Se le manda al acabar el plazo de «Deshacer», y su cola ha podido
+     * avanzar: se busca dónde está ahora. Si ya suena o ya no está, nada.
+     */
+    internal fun removeRemote(entry: QueueEntry) {
+        if (mirror == null) return
+        _queue.value.nearest(entry)?.let { remove(it.index) }
+    }
+
+    /** Para el temporizador: si lo que suena es el ordenador, se pausa él. */
+    internal fun pauseRemote() {
+        mirror?.takeIf { _state.value.playing }?.send("pause")
     }
 
     internal fun setLocalPlaying(playing: Boolean) = withController { it.playWhenReady = playing }

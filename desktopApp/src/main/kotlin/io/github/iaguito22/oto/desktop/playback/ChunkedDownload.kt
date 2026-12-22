@@ -56,7 +56,7 @@ suspend fun downloadChunked(
                     offset = 0L
                 }
                 if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code en el trozo $offset-$end")
+                    throw StreamRejected(code, "HTTP $code en el trozo $offset-$end")
                 }
                 if (total < 0L) {
                     val range = conn.getHeaderField("Content-Range")

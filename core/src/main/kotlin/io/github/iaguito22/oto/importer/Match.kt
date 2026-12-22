@@ -45,7 +45,10 @@ object Matcher {
         val songs = YouTube.search(q, YouTube.SearchFilter.FILTER_SONG).getOrThrow().items.filterIsInstance<SongItem>()
         val best = best(t, songs.take(CANDIDATES))
         if (best != null && best.score >= GOOD) return@runCatching best
-        val videos = YouTube.search(q, YouTube.SearchFilter.FILTER_VIDEO).getOrNull()?.items?.filterIsInstance<SongItem>().orEmpty()
+        val asked = YouTube.search(q, YouTube.SearchFilter.FILTER_VIDEO)
+        // Si falla justo esta y no hay canción que valga, no se puede decir que no exista.
+        if (best == null || best.score < ACCEPT) asked.getOrThrow()
+        val videos = asked.getOrNull()?.items?.filterIsInstance<SongItem>().orEmpty()
         listOfNotNull(best, best(t, videos.take(CANDIDATES), video = true)).maxByOrNull { it.score }?.takeIf { it.score >= ACCEPT }
     }
 

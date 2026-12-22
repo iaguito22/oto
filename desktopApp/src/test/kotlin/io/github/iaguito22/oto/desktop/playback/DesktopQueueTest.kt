@@ -13,9 +13,10 @@ import java.io.File
 import java.nio.file.Files
 
 class DesktopQueueTest {
+    private val dispatcher = StandardTestDispatcher()
     private fun withPlayer(test: (DesktopPlayerConnection) -> Unit) {
         val root = Files.createTempDirectory("oto-queue").toFile()
-        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
         OtoDirs.init(root, File(root, "cache"))
         val prefs = Prefs(
             PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(root, "prefs.preferences_pb") }),
@@ -53,6 +54,84 @@ class DesktopQueueTest {
         assertFalse(player.wholeTracks.value)
         assertEquals(saved.shuffle, player.shuffle.value)
         assertEquals(saved.loop, player.loopMode.value)
+    }
+
+    private fun DesktopPlayerConnection.mixes() = javaClass.getDeclaredMethod("getSmartMixEnabled").apply { isAccessible = true }.invoke(this) as Boolean
+
+    /** #14: el control sale también en la radio y en listas aunque en Ajustes solo mezcle el DJ. */
+    @Test fun mixChoiceWorksInRadioAndWhenSettingsOnlyMixTheDj() = withPlayer { player ->
+        val prefs = player.javaClass.getDeclaredField("prefs").apply { isAccessible = true }.get(player) as Prefs
+        fun settle(done: () -> Boolean) {
+            val limit = System.nanoTime() + 5_000_000_000L
+            while (!done()) { assertTrue("no llega", System.nanoTime() < limit); dispatcher.scheduler.runCurrent(); Thread.sleep(5) }
+        }
+        player.play(song("radio"))
+        assertEquals("Radio", player.source.value?.kind)
+        assertFalse(player.wholeTracks.value)
+        player.setWholeTracks(true)
+        assertTrue(player.wholeTracks.value)
+        assertFalse(player.mixes())
+        val saved = CoroutineScope(Dispatchers.IO).launch { prefs.setSmartMixMode(SmartMixMode.FastDj); prefs.setCrossfade(0) }
+        settle { saved.isCompleted }
+        val list = LocalPlaylist("lista", "Prueba", listOf(Heard("a", "A", "Prueba", null), Heard("b", "B", "Prueba", null)))
+        settle { !player.mixes() }
+        player.playLocal(list, 0, false)
+        // Los Ajustes no mezclan listas: se enseña «Enteras», y «Mezclas» las pone solo para esta reproducción.
+        settle { player.wholeTracks.value && !player.mixes() }
+        player.setWholeTracks(false)
+        assertFalse(player.wholeTracks.value)
+        assertTrue(player.mixes())
+        player.playLocal(list, 0, false)
+        assertTrue(player.wholeTracks.value)
+        assertFalse(player.mixes())
+    }
+
+    /** Mide por adelantado las canciones de la cola con un tempo inventado. */
+    private fun DesktopPlayerConnection.measure(bpm: (String) -> Double) {
+        val cache = javaClass.getDeclaredField("analysisCache").apply { isAccessible = true }.get(this) as io.github.iaguito22.oto.dj.AudioAnalysisCache
+        queue.value.forEach { e ->
+            val beat = 60_000.0 / bpm(e.id)
+            cache.put(io.github.iaguito22.oto.dj.AudioMetrics(trackId = e.id, bpm = bpm(e.id), bpmConfidence = 0.9, camelot = "8A",
+                keyConfidence = 0.85, beatStrength = 0.7, durationMs = 200_000L, analyzedMs = 200_000L,
+                beatGrid = (0 until 12).map { it * 8_000L },
+                bars = (0 until 16).map { i -> (i * 4 * beat).toLong().let { s ->
+                    io.github.iaguito22.oto.dj.BarFeature(startMs = s, endMs = (s + 4 * beat).toLong(), kickOnBeat = 0.7) } }))
+        }
+    }
+
+    @Test fun shuffledListIsNudgedForMixesWithoutLosingSongsNorItsOriginalOrder() = withPlayer { player ->
+        val list = LocalPlaylist("lista", "Prueba", (0 until 30).map { Heard("s$it", "S$it", "Artista $it", null) })
+        player.playLocal(list, 0, false)
+        if (!player.shuffle.value) player.setShuffle(true)
+        val slow = player.queue.value.withIndex().filter { it.index % 2 == 0 }.mapTo(HashSet()) { it.value.id }
+        player.measure { if (it in slow) 90.0 else 128.0 }
+        val before = player.queue.value.map { it.id }
+        fun jumps(ids: List<String>) = ids.zipWithNext().count { (a, b) -> (a in slow) != (b in slow) }
+
+        assertFalse("sin el modelo de voz instalado no se toca", player.orderListForMixes())
+        assertEquals(before, player.queue.value.map { it.id })
+
+        assertTrue(player.orderListForMixes { true })
+        val after = player.queue.value.map { it.id }
+        assertEquals("la que suena y la siguiente no se mueven", before.take(2), after.take(2))
+        assertEquals("solo cambian las 8 de detrás", before.drop(10), after.drop(10))
+        assertEquals(before.toSet(), after.toSet())
+        assertTrue("$before -> $after", jumps(after.take(10)) < jumps(before.take(10)))
+
+        player.setShuffle(false)
+        val rest = player.queue.value.map { it.id }.drop(1)
+        assertEquals(list.songs.map { it.id }.filter { it in rest }, rest)
+    }
+
+    @Test fun nudgeStopsAtSongsAddedByHand() = withPlayer { player ->
+        val list = LocalPlaylist("lista", "Prueba", (0 until 12).map { Heard("s$it", "S$it", "Artista $it", null) })
+        player.playLocal(list, 0, false)
+        if (!player.shuffle.value) player.setShuffle(true)
+        player.playNext(song("mía"))
+        player.measure { if (it.last().code % 2 == 0) 90.0 else 128.0 }
+        val before = player.queue.value.map { it.id }
+        assertFalse(player.orderListForMixes { true })
+        assertEquals(before, player.queue.value.map { it.id })
     }
 
     @Test fun transferKeepsWhereTheMusicCameFrom() = withPlayer { player ->

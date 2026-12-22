@@ -1,0 +1,12 @@
+<!-- Las tres líneas de ic_playlist_add con un play: «Reproducir a continuación». -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <group android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M160-320q-17 0-28.5-11.5T120-360q0-17 11.5-28.5T160-400h320q17 0 28.5 11.5T520-360q0 17-11.5 28.5T480-320H160Zm0-160q-17 0-28.5-11.5T120-520q0-17 11.5-28.5T160-560h360q17 0 28.5 11.5T560-520q0 17-11.5 28.5T520-480H160Zm0-160q-17 0-28.5-11.5T120-680q0-17 11.5-28.5T160-720h560q17 0 28.5 11.5T760-680q0 17-11.5 28.5T720-640H160Zm480 420q-13 8 -26.5 0.5 T600-243v-234q0-16 13.5-23.5T640-500l183 117q12 8 12 23t-12 23L640-220Z" />
+    </group>
+</vector>

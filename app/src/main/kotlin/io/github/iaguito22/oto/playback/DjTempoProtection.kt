@@ -43,6 +43,16 @@ internal fun androidDjShortlistBudget(saver: Boolean, metered: Boolean): Int = w
 }
 
 /**
+ * Lista en aleatorio con todas las mezclas activadas ([io.github.iaguito22.oto.dj.ListMixOrder]): cuántas se pueden bajar
+ * (el principio, para medir su tempo) por canción que suena. Con Ahorro de datos y datos móviles, ninguna.
+ */
+internal fun androidListScoutBudget(saver: Boolean, metered: Boolean): Int = when {
+    saver && metered -> 0
+    metered -> 1
+    else -> 3
+}
+
+/**
  * La siguiente candidata del selector por analizar: ni en la cola (eso lo precarga [PlaybackService.prefetch]), ni ya
  * analizada, ni intentada antes con esta canción; sin presupuesto, solo si está descargada.
  */

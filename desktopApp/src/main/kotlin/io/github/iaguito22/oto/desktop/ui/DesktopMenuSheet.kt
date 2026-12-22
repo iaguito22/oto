@@ -30,6 +30,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -735,29 +739,15 @@ fun DesktopMenuSheet(
                             // Botón Atrás cuando estamos en subvista o búsqueda activa (en listas y álbumes va arriba a la derecha junto al título)
                             val showTopBack = isDeepNav && topPage == null
                             if (showTopBack) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable {
-                                            when {
-                                                subView == MenuSubView.Import -> subView = MenuSubView.Settings
-                                                subView != MenuSubView.None -> subView = MenuSubView.None
-                                                showAllLists -> showAllLists = false
-                                                menuState.query.isNotBlank() -> menu.onQuery("")
-                                                else -> onToggleOpen(false)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MobileIcons.arrowBack,
-                                        contentDescription = "Volver",
-                                        tint = Color.White.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
+                                BackButton(onClick = {
+                                    when {
+                                        subView == MenuSubView.Import -> subView = MenuSubView.Settings
+                                        subView != MenuSubView.None -> subView = MenuSubView.None
+                                        showAllLists -> showAllLists = false
+                                        menuState.query.isNotBlank() -> menu.onQuery("")
+                                        else -> onToggleOpen(false)
+                                    }
+                                })
                             }
 
                             // Buscador central en píldora (.sheet-search en core.css:782-826)
@@ -1947,21 +1937,7 @@ private fun AllListsSubPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MobileIcons.arrowBack,
-                    contentDescription = "Volver",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+            BackButton(onClick = onBack)
             Text(
                 text = "Todas tus listas",
                 style = OtoType.title,
@@ -2772,21 +2748,7 @@ private fun FolderDetailPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MobileIcons.arrowBack,
-                        contentDescription = "Volver",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
+                BackButton(onClick = onBack)
                 Box(
                     modifier = Modifier
                         .size(92.dp)
@@ -3198,22 +3160,8 @@ private fun LocalPlaylistDetailPane(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    // Botón ATRÁS desnudo (sin fondo ni borde, solo la flechita) a la altura del título arriba derecha
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = MobileIcons.arrowBack,
-                            contentDescription = "Volver",
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+                    // Volver, a la altura del título, arriba a la derecha
+                    BackButton(onClick = onBack)
                 }
                 Text(
                     text = "Lista · ${list.songs.size} canciones",
@@ -3607,22 +3555,8 @@ private fun RemoteDetailPane(
                     } else {
                         Spacer(Modifier.width(1.dp))
                     }
-                    // Botón ATRÁS desnudo (sin fondo ni borde, solo la flechita) a la altura del título arriba derecha
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = MobileIcons.arrowBack,
-                            contentDescription = "Volver",
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+                    // Volver, a la altura del título, arriba a la derecha
+                    BackButton(onClick = onBack)
                 }
                 Text(
                     text = page.item.title,
@@ -4263,12 +4197,16 @@ internal fun QueuePane(
         if (fromIdx < currentUpcoming || toIdx < currentUpcoming) return@rememberReorderableLazyListState
         commitMove(fromIdx, toIdx)
     }
-    val dragging = reorderState.isAnyItemDragging
+    // Una ventana: la siguiente va en su tarjeta y el resto, bajo «Después». El DJ ya tiene sus propios puestos.
+    val nextCard = refined && panelHeader != null && !djActive
+    val laterCount = (visibleQueue.size - 1).coerceAtLeast(0)
     // «Oír esta entera» está en la cola (no en el panel DJ) y a la vista en ambos modos, junto a «DJ rápido».
     val canPlayFull = djActive && djMode == DjMode.Adhd && onPlayDjFullOnce != null
     @Composable fun MixControl() {
         if (!djActive && onWholeTracks != null) {
-            MenuTabPill(if (wholeTracks) "Temas completos" else "Mezclas", wholeTracks, palette.primary) {
+            if (refined) ChoiceSelector(listOf("Mezclas", "Enteras"), if (wholeTracks) 1 else 0, 66.dp, palette.primary) { choice ->
+                if ((choice == 1) != wholeTracks) onWholeTracks(choice == 1)
+            } else MenuTabPill(if (wholeTracks) "Temas completos" else "Mezclas", wholeTracks, palette.primary) {
                 onWholeTracks(!wholeTracks)
             }
         }
@@ -4277,9 +4215,7 @@ internal fun QueuePane(
         if (!refined || queue.size <= 1) return
         var options by remember { mutableStateOf(false) }
         Box(contentAlignment = Alignment.Center) {
-            Box(Modifier.size(30.dp).trackLink({ options = true }, "Opciones de la cola"), contentAlignment = Alignment.Center) {
-                Icon(MobileIcons.moreHoriz, null, Modifier.size(18.dp), tint = Color.White.copy(.75f))
-            }
+            PanelIconButton(MobileIcons.moreHoriz, "Opciones de la cola", 32.dp) { options = true }
             DropdownMenu(options, { options = false }, shape = RoundedCornerShape(16.dp)) {
                 DropdownMenuItem(text = { Text("Vaciar cola") },
                     onClick = { options = false; onClearQueue() })
@@ -4293,11 +4229,16 @@ internal fun QueuePane(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row((if (refined) Modifier.fillMaxWidth() else Modifier).widthIn(min = 128.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (refined) 8.dp else 0.dp)) {
                 Column(if (refined) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (djActive) "Cola del DJ" else "A continuación",
+                            text = when {
+                                djActive -> "Cola del DJ"
+                                nextCard && visibleQueue.isNotEmpty() -> "Después"
+                                else -> "A continuación"
+                            },
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = if (refined) OtoType.rowTitle else OtoType.section,
                             color = Color.White,
@@ -4324,6 +4265,8 @@ internal fun QueuePane(
                             djActive -> {
                                 djMoodPillLabel(djTanda).takeIf { it != "Otro ambiente" } ?: "Sesión inteligente"
                             }
+                            nextCard && visibleQueue.size == 1 -> "Nada más en la cola"
+                            nextCard && visibleQueue.isNotEmpty() -> songCount(laterCount)
                             refined -> songCount(visibleQueue.size)
                             queue.isEmpty() -> "Nada en cola"
                             else -> "${queue.size} canciones en total"
@@ -4403,6 +4346,60 @@ internal fun QueuePane(
             }
         }
     }
+    // El relleno propio de la fila (8 dp) sale hacia fuera: la portada queda alineada con el título.
+    val queueRowPadding = if (panelHeader != null) Modifier.padding(horizontal = 10.dp) else Modifier
+    // Todas las filas salen de la misma lista (null: la cabecera «Después»): si la siguiente fuera aparte, al arrastrar
+    // una canción hasta ella o desde ella se volvería a crear y el arrastre se cortaría.
+    val queueRows: List<QueueRowItem?> = remember(visibleQueue, nextCard) {
+        if (nextCard && visibleQueue.isNotEmpty()) listOf(visibleQueue.first(), null) + visibleQueue.drop(1) else visibleQueue
+    }
+    @Composable fun LazyItemScope.QueueSong(row: QueueRowItem, asNext: Boolean) {
+        val entry = row.entry
+        val origIdx = entry.index
+        val movable = visibleQueue.size >= 2 && origIdx >= upcomingFrom
+        ReorderableItem(reorderState, row.key, enabled = movable) { dragging ->
+            val isCurrent = if (currentIndex != null) origIdx == currentIndex else entry.id == currentMediaId
+            val mix = nextMix?.takeIf { curIdx != null && origIdx == curIdx + 1 && it.nextId == entry.id }
+            val song: @Composable () -> Unit = {
+                // Clic derecho: lo propio de la cola (saltar, subir, quitar) y lo común de la canción.
+                SongContextMenu({
+                    val common = currentSongMenu ?: return@SongContextMenu emptyList()
+                    queueSongMenu(
+                        isCurrent = isCurrent,
+                        canPlayNext = origIdx > upcomingFrom,
+                        onPlayNow = { onSkipTo(origIdx) },
+                        onPlayNext = { onMove(origIdx, upcomingFrom) },
+                        onRemove = { onRemove(origIdx) },
+                        onVeto = null,
+                        common = common(Heard(entry.id, entry.title, entry.artist, entry.artwork, entry.artistId)),
+                    )
+                }) {
+                    QueueRowDesktop(
+                        refined = refined,
+                        movable = movable,
+                        index = origIdx + 1,
+                        title = entry.title,
+                        subtitle = entry.artist,
+                        onArtist = onArtist?.let { open -> { open(entry.artist, entry.artistId) } },
+                        artwork = entry.artwork,
+                        isCurrent = isCurrent,
+                        accent = palette.primary,
+                        isDragging = dragging,
+                        onClick = { onSkipTo(origIdx) },
+                        onRemove = { onRemove(origIdx) },
+                    )
+                }
+            }
+            // Se mueve pulsando la fila y arrastrando (ratón o trackpad), sin esperar ni botones.
+            val handle = if (movable) Modifier.draggableHandle() else Modifier
+            Column((if (asNext) Modifier.padding(horizontal = 14.dp) else queueRowPadding).then(handle)) {
+                NextUpCard(palette.primary, active = asNext, expanded = !reorderState.isAnyItemDragging, mix = mix, song = song)
+                if (!asNext && mix != null && mix.ready) {
+                    MixBadgeDesktop(mix, palette.primary, Modifier.padding(start = 52.dp, top = 2.dp, bottom = 4.dp))
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compactDj) 8.dp else 14.dp)) {
         if (panelHeader == null) header()
         LazyColumn(
@@ -4413,7 +4410,7 @@ internal fun QueuePane(
         ) {
             if (panelHeader != null) {
                 item(key = "now_playing") { panelHeader() }
-                item(key = "queue_header") {
+                if (!nextCard || visibleQueue.isEmpty()) item(key = "queue_header") {
                     Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, bottom = 8.dp)) { header() }
                 }
             }
@@ -4444,45 +4441,9 @@ internal fun QueuePane(
                     }
                 }
             }
-            items(visibleQueue, key = { it.key }) { (key, entry) ->
-                val origIdx = entry.index
-                val movable = visibleQueue.size >= 2 && origIdx >= upcomingFrom
-                ReorderableItem(reorderState, key, enabled = movable) { dragging ->
-                    // Se mueve pulsando la fila y arrastrando (ratón o trackpad), sin esperar ni botones.
-                    Column(rowPadding.then(if (movable) Modifier.draggableHandle() else Modifier)) {
-                        val isCurrent = if (currentIndex != null) origIdx == currentIndex else entry.id == currentMediaId
-                        // Clic derecho: lo propio de la cola (saltar, subir, quitar) y lo común de la canción.
-                        SongContextMenu({
-                            val common = currentSongMenu ?: return@SongContextMenu emptyList()
-                            queueSongMenu(
-                                isCurrent = isCurrent,
-                                canPlayNext = origIdx > upcomingFrom,
-                                onPlayNow = { onSkipTo(origIdx) },
-                                onPlayNext = { onMove(origIdx, upcomingFrom) },
-                                onRemove = { onRemove(origIdx) },
-                                onVeto = null,
-                                common = common(Heard(entry.id, entry.title, entry.artist, entry.artwork, entry.artistId)),
-                            )
-                        }) {
-                        QueueRowDesktop(
-                            refined = refined,
-                            index = origIdx + 1,
-                            title = entry.title,
-                            subtitle = entry.artist,
-                            onArtist = onArtist?.let { open -> { open(entry.artist, entry.artistId) } },
-                            artwork = entry.artwork,
-                            isCurrent = isCurrent,
-                            accent = palette.primary,
-                            isDragging = dragging,
-                            onClick = { onSkipTo(origIdx) },
-                            onRemove = { onRemove(origIdx) },
-                        )
-                        }
-                        if (nextMix != null && nextMix.ready && curIdx != null && origIdx == curIdx + 1 && nextMix.nextId == entry.id) {
-                            MixBadgeDesktop(nextMix, palette.primary, Modifier.padding(start = 52.dp, top = 2.dp, bottom = 4.dp))
-                        }
-                    }
-                }
+            items(queueRows, key = { it?.key ?: "queue_header" }) { row ->
+                if (row == null) Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) { header() }
+                else QueueSong(row, asNext = nextCard && row.key == visibleQueue.firstOrNull()?.key)
             }
             if (djActive && djNextUp.isNotEmpty()) {
                 if (!compactDj) item(key = "dj_nextup_header") {
@@ -4579,6 +4540,7 @@ private fun MixBadgeDesktop(
 @Composable
 private fun QueueRowDesktop(
     refined: Boolean = false,
+    movable: Boolean = false,
     index: Int,
     title: String,
     subtitle: String,
@@ -4698,13 +4660,23 @@ private fun QueueRowDesktop(
                 )
             }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
+        // En el panel los controles salen al pasar el ratón o con el foco, y solo entonces ocupan sitio.
+        if (!refined || hoverAmount > .01f) Row(
+            Modifier.graphicsLayer { alpha = if (refined) hoverAmount * (1f - dragAmount) else 1f },
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Toda la fila se arrastra; el asa lo enseña y, si solo se pulsa, no salta a la canción.
+            if (refined && movable) Box(
+                Modifier.size(28.dp).pointerHoverIcon(PointerIcon(java.awt.Cursor(java.awt.Cursor.MOVE_CURSOR)))
+                    .pointerInput(Unit) { detectTapGestures { } },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.DragIndicator, "Arrastra para mover", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .graphicsLayer { alpha = if (refined) hoverAmount * (1f - dragAmount) else 1f }
                     .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (refined) .10f else 0f))
                     .trackLink(onRemove, "Quitar"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -5284,7 +5256,7 @@ private fun humanBytes(n: Long): String =
 private fun importSummary(s: ImportState): String = when (s) {
     ImportState.Idle -> "Trae tus listas públicas, privadas y «Canciones que te gustan» desde Spotify."
     is ImportState.Running -> "Importando: ${if (s.total > 0) (s.done * 100 / s.total) else 0}% · lista ${s.index + 1} de ${s.lists} (${s.list})"
-    is ImportState.Done -> if (s.stopped) "Parado a medias: ${s.songs} canciones guardadas" else if (s.failed.isNotEmpty()) "Sin importar: ${s.failed.size} listas" else "Hecho: ${s.lists} listas y ${s.songs} canciones importadas"
+    is ImportState.Done -> if (s.stopped) "Parado a medias: ${s.songs} canciones guardadas" else if (s.unreachable > 0) "A medias: faltan ${s.unreachable} canciones por la conexión" else if (s.failed.isNotEmpty()) "Sin importar: ${s.failed.size} listas" else "Hecho: ${s.lists} listas y ${s.songs} canciones importadas"
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -5627,7 +5599,7 @@ internal fun ImportPane(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 14.dp),
+                            .padding(top = 14.dp, bottom = LocalFloatingDockInset.current), // En «Una ventana» el dock flota encima.
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -5697,7 +5669,9 @@ internal fun ImportPane(
                         }
                     }
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 20.dp),
+                        // Centrado en lo que deja libre el dock; si la ventana es baja, se desplaza.
+                        modifier = Modifier.fillMaxSize().padding(bottom = LocalFloatingDockInset.current)
+                            .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -5749,6 +5723,10 @@ internal fun ImportPane(
                         if (s.missing > 0) {
                             Spacer(Modifier.height(4.dp))
                             Text("${s.missing} sin encontrar en YouTube Music", fontSize = 12.sp, color = palette.secondary)
+                        }
+                        if (s.unreachable > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("${s.unreachable} sin buscar por la conexión", fontSize = 12.sp, color = palette.secondary)
                         }
                         if (s.savedLists > 0) {
                             Spacer(Modifier.height(8.dp))
@@ -5815,8 +5793,8 @@ internal fun ImportPane(
                                     color = Color.White.copy(alpha = 0.62f),
                                 )
                                 if (s.failed.isNotEmpty()) {
-                                    Text("No se pudieron importar: " + s.failed.joinToString { it.name }, color = Color.White)
-                                    MenuTabPill("Reintentar las fallidas", true, palette.primary) { requestImport(s.retryLists()) }
+                                    Text(io.github.iaguito22.oto.importer.importFailure(s), fontSize = 13.sp, color = Color.White)
+                                    MenuTabPill("Reintentar las fallidas", true, palette.primary) { importer.retry() }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     MenuTabPill("Ir a tu música", true, palette.primary) {

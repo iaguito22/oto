@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -49,9 +50,24 @@ object LyricsSource {
     /** [final]: false si alguna fuente no contestó (sin red, cupo agotado). Entonces no se guarda y se vuelve a pedir. */
     data class Fetched(val lyrics: Lyrics?, val final: Boolean)
 
-    suspend fun fetch(q: LyricsQuery): Fetched = withContext(Dispatchers.IO) {
+    /** Las cuatro fuentes, como se guardan al descartar una ([LyricsChoices.Choice.skip]). */
+    const val LYRICSPLUS = "lyricsplus"
+    const val NETEASE = "netease"
+    const val LRCLIB = "lrclib"
+    const val YOUTUBE = "youtube"
+
+    /** La fuente que dio una letra, a partir del nombre que se enseña. lyricsplus reúne varias (Apple Music, Musixmatch…). */
+    fun providerOf(source: String): String = when (source) {
+        "NetEase" -> NETEASE
+        "LRCLIB" -> LRCLIB
+        "YouTube Music" -> YOUTUBE
+        else -> LYRICSPLUS
+    }
+
+    /** [skip]: fuentes que has descartado para esta canción. */
+    suspend fun fetch(q: LyricsQuery, skip: Set<String> = emptySet()): Fetched = withContext(Dispatchers.IO) {
         val transient = AtomicBoolean(false)
-        suspend fun <T> attempt(name: String, block: suspend () -> T?): T? = try {
+        suspend fun <T> attempt(name: String, block: suspend () -> T?): T? = if (name in skip) null else try {
             block()
         } catch (e: CancellationException) {
             throw e
@@ -64,34 +80,78 @@ object LyricsSource {
             null
         }
         val title = cleanTitle(q.title)
-        // Las tres a la vez en un coroutineScope cancelable: en cuanto una da tiempos por palabra,
-        // se cancelan las demás peticiones HTTP en curso (ahorra red, batería y CPU en cada cambio de canción).
+        fun Lyrics?.ofThisSong(name: String): Lyrics? = this?.takeIf {
+            LyricsTiming.fits(it, q.durationMs).also { ok -> if (!ok) Timber.d("Letra: la de %s es de otra versión (%s)", name, q.id) }
+        }
+        // Las tres a la vez en un coroutineScope cancelable: en cuanto una da tiempos por palabra, se cancela la que
+        // sobra. LRCLIB se espera un poco también entonces: dice cuándo se canta cada línea en una grabación que dura
+        // lo mismo que la tuya, y con eso se corrige la que venga de otra edición.
         coroutineScope {
-            val lpA = async { attempt("lyricsplus") { lyricsPlus(title, q) } }
-            val neA = async { attempt("netease") { netease(title, q) } }
-            val lrcA = async { attempt("lrclib") { lrclib(title, q) } }
+            val lpA = async { attempt(LYRICSPLUS) { lyricsPlus(title, q) } }
+            val neA = async { attempt(NETEASE) { netease(title, q) }.ofThisSong(NETEASE) }
+            val sheetsA = async { attempt(LRCLIB) { lrclibSheets(title, q) } }
+            suspend fun aligned(l: Lyrics.Synced): Fetched {
+                val sheets = if (q.align && q.durationMs > 0) withTimeoutOrNull(ALIGN_WAIT_MS) { sheetsA.await() } else null
+                sheetsA.cancel()
+                val found = sheets?.all.orEmpty().mapNotNull { s -> s.syncedOrNull()?.let { s.optDouble("duration") to parseLrc(it) } }
+                val moved = LyricsTiming.shiftMs(l, found, q.durationMs)
+                if (moved != 0L) Timber.d("Letra: %s de otra edición, se mueve %d ms (%s)", l.source, moved, q.id)
+                return Fetched(l.shifted(moved), q.durationMs > 0)
+            }
             val lp = lpA.await()
-            if (lp.byWord()) {
-                neA.cancel(); lrcA.cancel()
-                return@coroutineScope Fetched(lp, true)
+            if (lp != null && lp.fits && lp.lyrics.byWord()) {
+                neA.cancel()
+                return@coroutineScope aligned(lp.lyrics as Lyrics.Synced)
             }
             val ne = neA.await()
-            if (ne.byWord()) {
-                lrcA.cancel()
-                return@coroutineScope Fetched(ne, true)
-            }
-            val lrc = lrcA.await()
-            listOf(lp, lrc, ne).firstOrNull { it is Lyrics.Synced }?.let { return@coroutineScope Fetched(it, !transient.get()) }
-            val plain = listOf(lp, lrc).firstOrNull { it is Lyrics.Plain } ?: attempt("youtube") { youtube(q.id) }
+            if (ne.byWord()) return@coroutineScope aligned(ne as Lyrics.Synced)
+            // Sin la duración no se puede saber si es la de tu grabación: se enseña, pero no se guarda.
+            if (q.durationMs <= 0) transient.set(true)
+            val lrc = sheetsA.await()?.let(::lrclibLyrics).ofThisSong(LRCLIB)
+            val found = choose(lp, ne, lrc)
+            if (found is Lyrics.Synced) return@coroutineScope Fetched(found, !transient.get())
+            val plain = found ?: attempt(YOUTUBE) { youtube(q.id) }
             Fetched(plain ?: if (transient.get()) null else Lyrics.Missing, !transient.get())
         }
+    }
+
+    /**
+     * Lo que dio lyricsplus y cuánto se aparta la duración de esa canción de la nuestra (null: no lo dice). Se le manda
+     * la duración, pero no la respeta: con 200 s devuelve la de 354 s (comprobado el 21/12).
+     */
+    internal class Hit(val lyrics: Lyrics, val gapMs: Long?) {
+        val fits get() = gapMs == null || gapMs <= LP_SAME_MS
+        val near get() = gapMs == null || gapMs <= LP_NEAR_MS
+    }
+
+    /**
+     * La mejor cuando nadie más tiene tiempos por palabra: antes las que cuadran con la duración. La de lyricsplus de
+     * otra versión parecida queda como último recurso sincronizado; si se aparta mucho, sus tiempos no valen y solo se
+     * usa el texto.
+     */
+    internal fun choose(lp: Hit?, ne: Lyrics?, lrc: Lyrics?): Lyrics? {
+        val sure = lp?.takeIf { it.fits }?.lyrics
+        listOf(sure, lrc, ne, lp?.takeIf { it.near }?.lyrics).firstOrNull { it is Lyrics.Synced }?.let { return it }
+        listOf(sure, lrc).firstOrNull { it is Lyrics.Plain }?.let { return it }
+        return when (val l = lp?.lyrics) {
+            is Lyrics.Synced -> Lyrics.Plain(l.lines.map { it.text.ifEmpty { it.bgText } }, l.source)
+            else -> l
+        }
+    }
+
+    /** La diferencia con la duración de la canción que eligió lyricsplus; null si no la dice o no sabemos la nuestra. */
+    internal fun versionGapMs(response: JSONObject, durationMs: Long): Long? {
+        if (durationMs <= 0) return null
+        val d = response.optJSONObject("processingTime")?.optJSONObject("selectedSongMetadata")?.optDouble("duration") ?: return null
+        if (d.isNaN() || d <= 0) return null
+        return abs((if (d > 10_000) d else d * 1000).toLong() - durationMs)
     }
 
     private fun Lyrics?.byWord() = this is Lyrics.Synced && wordByWord
 
     // ---- lyricsplus -------------------------------------------------------------------------------
 
-    internal suspend fun lyricsPlus(title: String, q: LyricsQuery): Lyrics? {
+    internal suspend fun lyricsPlus(title: String, q: LyricsQuery): Hit? {
         val params = buildString {
             append("title=").append(enc(title)).append("&artist=").append(enc(firstArtist(q.artist)))
             append("&album=").append(enc(q.album.orEmpty()))
@@ -123,6 +183,11 @@ object LyricsSource {
         }
         // Ninguno contestó (o los dos están en pausa): no es que no la tenga.
         val d = json ?: throw IOException("lyricsplus no contesta", failed)
+        // Aunque diga que dura lo mismo (o no lo diga): si sigue cantando cuando la canción ya ha acabado, es de otra versión.
+        return parseLyricsPlus(d, title, q)?.let { Hit(it, if (LyricsTiming.fits(it, q.durationMs)) versionGapMs(d, q.durationMs) else Long.MAX_VALUE) }
+    }
+
+    private fun parseLyricsPlus(d: JSONObject, title: String, q: LyricsQuery): Lyrics? {
         val arr = d.optJSONArray("lyrics") ?: return null
         val meta = d.optJSONObject("metadata")
         val resultTitle = meta?.optString("title").orEmpty()
@@ -199,17 +264,24 @@ object LyricsSource {
         val r = JSONObject(get("https://music.163.com/api/song/lyric?id=${best.optLong("id")}&lv=1&kv=1&tv=-1&yv=1") ?: return null)
         val yrc = r.optJSONObject("yrc")?.optString("lyric").orEmpty()
         val lines = parseYrc(yrc)
-        if (lines.isNotEmpty()) return Lyrics.Synced(lines, "NetEase")
+        if (lines.isNotEmpty()) return Lyrics.Synced(dropClosingCredits(lines), "NetEase")
         // Sin tiempos por palabra, su lrc por líneas (sin los créditos del principio ni el «纯音乐» de las instrumentales).
         val lrc = r.optJSONObject("lrc")?.optString("lyric").orEmpty()
         val byLine = parseLrc(lrc).filterIndexed { i, l -> !(i < 12 && CREDIT.containsMatchIn(l.text)) }
-        return if (byLine.isEmpty() || byLine.any { "纯音乐" in it.text }) null else Lyrics.Synced(byLine, "NetEase")
+        return if (byLine.isEmpty() || byLine.any { "纯音乐" in it.text }) null else Lyrics.Synced(dropClosingCredits(byLine), "NetEase")
     }
 
     private val YRC_LINE = Regex("""^\[(\d+),(\d+)](.*)$""")
     private val YRC_WORD = Regex("""\((\d+),(\d+),-?\d+\)""")
     // Las primeras líneas de Netease son créditos («作词 : …»): no se cantan.
     private val CREDIT = Regex("""^[^:：]{1,24}\s*[:：]""")
+
+    // Y a veces también las últimas («母带工程师 : …»), después de la canción. Solo con el oficio en chino: una frase
+    // cantada puede llevar dos puntos.
+    private val CLOSING_CREDIT = Regex("""^[^:：]*[\u4e00-\u9fff][^:：]{0,20}\s*[:：]""")
+
+    internal fun dropClosingCredits(lines: List<Line>): List<Line> =
+        lines.dropLastWhile { CLOSING_CREDIT.containsMatchIn(it.text) }.ifEmpty { lines }
 
     /** `[ini,dur](ini,dur,0)palabra (ini,dur,0)otra …` → líneas, con lo que va entre paréntesis como coro. */
     internal fun parseYrc(src: String): List<Line> = src.lines().mapIndexedNotNull { idx, raw ->
@@ -263,7 +335,14 @@ object LyricsSource {
 
     // ---- LRCLIB -----------------------------------------------------------------------------------
 
-    internal suspend fun lrclib(title: String, q: LyricsQuery): Lyrics? = coroutineScope {
+    /** Lo que tiene LRCLIB de esta canción con su duración: la que pide exacta y las encontradas. */
+    internal class LrclibSheets(val exact: JSONObject?, val found: List<JSONObject>, val secs: Int) {
+        val all: List<JSONObject> get() = (listOfNotNull(exact) + found).distinctBy { it.optLong("id", it.hashCode().toLong()) }
+    }
+
+    internal suspend fun lrclib(title: String, q: LyricsQuery): Lyrics? = lrclibLyrics(lrclibSheets(title, q))
+
+    internal suspend fun lrclibSheets(title: String, q: LyricsQuery): LrclibSheets = coroutineScope {
         val secs = (q.durationMs / 1000.0).roundToInt()
         val artist = firstArtist(q.artist)
         fun matches(item: JSONObject): Boolean {
@@ -288,14 +367,17 @@ object LyricsSource {
                 ?.let { runCatching { JSONArray(it) }.getOrNull() }
             if (arr == null) emptyList() else (0 until arr.length()).map(arr::getJSONObject).filter(::matches)
         }
-        val hit = pickLrclib(exact, found, secs) ?: return@coroutineScope null
-        val synced = hit.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
-        if (synced != null) {
+        LrclibSheets(exact, found, secs)
+    }
+
+    private fun lrclibLyrics(sheets: LrclibSheets): Lyrics? {
+        val hit = pickLrclib(sheets.exact, sheets.found, sheets.secs) ?: return null
+        hit.syncedOrNull()?.let { synced ->
             val lines = parseLrc(synced)
-            if (lines.isNotEmpty()) return@coroutineScope Lyrics.Synced(lines, "LRCLIB")
+            if (lines.isNotEmpty()) return Lyrics.Synced(lines, "LRCLIB")
         }
-        val plain = hit.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" } ?: return@coroutineScope null
-        Lyrics.Plain(plain.trim().lines(), "LRCLIB")
+        val plain = hit.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" } ?: return null
+        return Lyrics.Plain(plain.trim().lines(), "LRCLIB")
     }
 
     private fun JSONObject.syncedOrNull(): String? = optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
@@ -605,7 +687,15 @@ object LyricsSource {
     /** «Ariana Grande, Nicki Minaj» → «Ariana Grande»: las webs de letras guardan al principal. */
     private fun firstArtist(a: String) = a.split(", ", " & ").first().trim()
 
-    private fun norm(t: String) = t.lowercase().filter { it.isLetterOrDigit() }
+    // Las tildes no cuentan: «Despechá» y «Despecha» son la misma. Solo las que se escriben encima de letras latinas o
+    // cirílicas: en japonés quitar el dakuten cambiaría la letra.
+    private val ACCENTS = Regex("[\\u0300-\\u036f]")
+    private fun norm(t: String): String {
+        val low = t.lowercase()
+        val plain = if (low.all { it.code < 128 }) low
+            else java.text.Normalizer.normalize(java.text.Normalizer.normalize(low, java.text.Normalizer.Form.NFD).replace(ACCENTS, ""), java.text.Normalizer.Form.NFC)
+        return plain.filter { it.isLetterOrDigit() }
+    }
 
     internal fun sameTrackTitle(requested: String, found: String): Boolean {
         val a=norm(cleanTitle(requested)); val b=norm(cleanTitle(found))
@@ -630,4 +720,8 @@ object LyricsSource {
     private const val LP_QUOTA_MS = 30_000L
     private const val LP_WAIT_MS = 5_000L
     private const val LP_ERROR_MS = 60_000L
+    private const val LP_SAME_MS = 3_000L
+    private const val LP_NEAR_MS = 10_000L
+    /** Lo que se espera a LRCLIB cuando ya hay letra palabra a palabra: suele contestar en menos de uno. */
+    private const val ALIGN_WAIT_MS = 4_000L
 }

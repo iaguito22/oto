@@ -40,7 +40,7 @@ internal fun AlbumSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerC
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(4.dp)) {
         item(key="header") {Column(Modifier.fillMaxWidth().padding(bottom=24.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                HoverAction(MobileIcons.arrowBack,"Volver",onClick=onBack);Spacer(Modifier.weight(1f))
+                BackButton(onClick = onBack);Spacer(Modifier.weight(1f))
                 HoverAction(MobileIcons.share,"Copiar enlace",onClick={runCatching{Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(album.shareLink),null)}})
             }
             Row(Modifier.fillMaxWidth().padding(top=12.dp,start=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)) {

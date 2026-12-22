@@ -309,7 +309,7 @@ private class MonotonicHolder(var pairId: String? = null, var fraction: Float? =
 private data class SmoothFraction(val target: Float?, val animated: Float?)
 
 /**
- * Ticker ligero compartido (~20 Hz) para pulso y shimmer en fase de dibujo (`Canvas`).
+ * Tic común (~17 Hz, [awaitUiTick]) para pulso y shimmer en fase de dibujo (`Canvas`).
  * Duerme en [Dispatchers.Default] para no spamear `javax.swing.Timer` en el EDT;
  * cero corrutinas activas y cero `InfiniteTransition` cuando [animating] es `false`.
  */
@@ -321,7 +321,7 @@ private fun rememberMixPrepTicker(animating: Boolean): FloatState {
         val t0 = System.nanoTime()
         while (true) {
             phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
-            withContext(Dispatchers.Default) { delay(50L) }
+            awaitUiTick()
         }
     }
     return phase
@@ -731,6 +731,8 @@ internal fun MixPrepCompactStrip(
     accent: Color,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    bar: Boolean = true,
+    shortPhrase: String? = null,
 ) {
     when (state) {
         is MixPrepUiState.Mixing -> {
@@ -768,8 +770,8 @@ internal fun MixPrepCompactStrip(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     MixPrepSpark(accent = accent, phase = phase, animating = animating, size = 10.dp)
-                    AnimatedMixPhrase(
-                        phrase = phrase,
+                    if (shortPhrase != "") AnimatedMixPhrase(
+                        phrase = shortPhrase ?: phrase,
                         style = OtoType.rowSub.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
                         color = accent.copy(alpha = 0.94f),
                         modifier = Modifier.weight(1f, fill = false),
@@ -782,7 +784,7 @@ internal fun MixPrepCompactStrip(
                             maxLines = 1,
                         )
                     }
-                    MixPrepProgressBar(
+                    if (bar || percent == null) MixPrepProgressBar(
                         fraction = smooth.animated,
                         accent = accent,
                         phase = phase,

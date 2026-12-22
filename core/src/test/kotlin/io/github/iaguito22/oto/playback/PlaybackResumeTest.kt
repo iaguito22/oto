@@ -26,6 +26,24 @@ class PlaybackResumeTest {
     }
 
     @Test
+    fun desktopDetailsSurviveRoundTrip() {
+        val state = ResumeState(songs(4), index = 1, positionMs = 9_000L, shuffle = true, repeatMode = 2, durationMs = 200_000L,
+            listId = "lista", source = Source("DESDE TU LISTA", "Rock", local = "lista"), original = listOf("id3", "id0", "id1", "id2"),
+            manual = setOf(2), auto = setOf("id3"))
+        assertEquals(state, PlaybackResume.decode(PlaybackResume.encode(state)))
+    }
+
+    @Test
+    fun rewritingReplacesTheFile() {
+        val file = java.io.File.createTempFile("oto-resume", ".json")
+        PlaybackResume.write(file, ResumeState(songs(5), 3, 1_000L))
+        PlaybackResume.write(file, ResumeState(songs(2), 1, 2_000L))
+        assertEquals(ResumeState(songs(2), 1, 2_000L), PlaybackResume.read(file))
+        assertEquals(false, java.io.File(file.path + ".tmp").exists())
+        file.delete()
+    }
+
+    @Test
     fun brokenOrEmptyFileResumesNothing() {
         assertNull(PlaybackResume.decode("{roto"))
         assertNull(PlaybackResume.decode("""{"songs":[]}"""))

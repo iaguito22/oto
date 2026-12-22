@@ -33,6 +33,38 @@ class DesktopAudioEngineTest {
             assertTrue(engine.state.value.positionMs >= position)
         } finally { engine.stop(); scope.cancel(); delay(200); root.deleteRecursively() }
     }
+    @Test fun theCoverBeatsWithWhatIsHeard(): Unit = runBlocking {
+        assumeTrue(System.getenv("OTO_AUDIO_INTEGRATION") == "1")
+        val root = Files.createTempDirectory("oto-latido").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = DesktopAudioEngine(root, scope, {}, {})
+        try {
+            // Un bombo de 60 ms cada medio segundo (a los 250, 750, 1250 ms…), sin volumen: el latido no depende de él.
+            val pcm = ByteArray(48000 * 2 * 6)
+            for (i in 0 until 48000 * 6) {
+                val t = (i + 12000) % 24000
+                val v = if (t < 2880) (kotlin.math.sin(2 * Math.PI * 80 * t / 48000) * kotlin.math.exp(-t / 900.0) * 24000).toInt() else 0
+                pcm[i * 2] = v.toByte(); pcm[i * 2 + 1] = (v shr 8).toByte()
+            }
+            val file = File(root, "bombos.wav")
+            AudioInputStream(ByteArrayInputStream(pcm), AudioFormat(48000f, 16, 1, true, false), 48000L * 6).use {
+                AudioSystem.write(it, AudioFileFormat.Type.WAVE, file)
+            }
+            engine.setGain(0f)
+            engine.loadLocalFile(file, 6000)
+            withTimeout(6000) { engine.state.first { !it.buffering && it.positionMs > 200 } }
+            val heard = HashMap<Long, Long>()
+            while (engine.currentPositionMs() < 5000) {
+                val beat = engine.beat(0L)
+                val at = engine.currentPositionMs()
+                if (beat > .6f) heard.putIfAbsent((at + 100) / 500, (at + 100) % 500 - 350)
+                delay(8)
+            }
+            println("latidos (retraso en ms sobre el bombo): ${heard.toSortedMap().values}")
+            assertTrue("bombos vistos: ${heard.size}", heard.size >= 8)
+            assertTrue("a su hora: $heard", heard.values.all { it in -90L..90L })
+        } finally { engine.stop(); scope.cancel(); delay(200); root.deleteRecursively() }
+    }
     @Test fun windowsLocalAudioPausesSeeksResumesAndEndsWithoutOrphans(): Unit = runBlocking {
         assumeTrue(System.getenv("OTO_AUDIO_INTEGRATION") == "1")
         val root = Files.createTempDirectory("oto-audio ñ ").toFile()

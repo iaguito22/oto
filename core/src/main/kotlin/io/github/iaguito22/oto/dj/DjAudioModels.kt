@@ -533,6 +533,18 @@ data class DjBridgeSpec(
      */
     val pulseLoopFromMs: Long = -1L,
     val pulseLoopUntilBMs: Long = -1L,
+    /**
+     * Relevo suave ([DjBridgePlanner.withSoftRelay], elegido por Iago el 22/12): B asoma desde el principio, la voz de A
+     * acaba antes, en un final de frase, y la música de A sigue más baja hasta que B canta.
+     */
+    val softRelay: Boolean = false,
+    /**
+     * Drop de A entero ([DjBridgePlanner.dropCut], elegido por Iago el 22/12): B entra de golpe, con todo, en
+     * [bassSwapFrac], donde acaba el drop de A y empieza la parte fuerte de B.
+     */
+    val dropCut: Boolean = false,
+    /** Semitonos que se mueve la voz de A (no su base) cuando los tonos chocan ([DjBridgePlanner.withVoiceShift]). */
+    val voiceShiftA: Int = 0,
 ) {
     /** Nombre para la cola y `oto.mix`. */
     val label: String get() = if (phraseEndCut) PHRASE_END_CUT_LABEL else style.label

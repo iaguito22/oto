@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,19 +49,24 @@ import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.awt.ComposeWindow
 import io.github.iaguito22.oto.desktop.DesktopGraphics
+import io.github.iaguito22.oto.desktop.RamSaverRules
+import io.github.iaguito22.oto.desktop.RamSaverState
 import io.github.iaguito22.oto.desktop.playback.AudioTap
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.desktop.ui.artworkUrl
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Image
 import timber.log.Timber
 import java.io.File
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -124,12 +130,14 @@ internal object WallpaperStatus {
 @Composable
 internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolean = false, onLike: ((Boolean) -> Unit)? = null) {
     if (!wallpaperSupported) return
-    val enabled by WallpaperStore.enabled.collectAsState()
+    val chosen by WallpaperStore.enabled.collectAsState()
     val settings by WallpaperStore.settings.collectAsState()
+    // En pausa con el ahorro de RAM: como apagado (Windows recupera su fondo), sin tocar lo elegido en Extras.
+    val saving by RamSaverState.active.collectAsState()
+    val paused = RamSaverRules.extrasPaused(saving)
+    val enabled = chosen && !paused
     DisposableEffect(enabled) {
-        AudioTap.active = enabled
         onDispose {
-            AudioTap.active = false
             // al apagarlo (o salir de Oto), que Windows vuelva a pintar el fondo de siempre
             if (enabled) WallpaperHost.refreshWallpaper()
         }
@@ -139,6 +147,7 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
     val actions = remember { WidgetActions(player, { like }, { on -> likeAction?.invoke(on) }) }
     // ¿Otro fondo animado detrás (Wallpaper Engine…)? Se consulta en IO para no bloquear la composición inicial.
     var foreign by remember { mutableStateOf(false) }
+    if (paused) return
     if (enabled || settings.reloj || settings.controles) LaunchedEffect(Unit) {
         while (isActive) {
             val now = withContext(Dispatchers.IO) { WallpaperHost.foreignWallpaper() }
@@ -167,26 +176,84 @@ internal fun LiveWallpaperWindows(player: DesktopPlayerConnection, liked: Boolea
     }
     // «Tu fondo actual» con otro fondo animado: ventana transparente para que se vea a través
     val transparent = foreign && settings.fondo == "actual"
-    for (m in monitors) key(m, transparent) { WallpaperWindow(m, player, actions, transparent) }
+    // Con todas las ventanas cerradas por estar tapadas tampoco hace falta copiar el audio.
+    val asleep = remember { mutableStateMapOf<Monitor, Boolean>() }
+    val listening = monitors.any { asleep[it] != true }
+    DisposableEffect(listening) {
+        AudioTap.active = listening
+        onDispose { AudioTap.active = false }
+    }
+    for (m in monitors) key(m) { WallpaperSlot(m, player, actions, transparent) { asleep[m] = it } }
+}
+
+/**
+ * Cuándo cerrar la ventana del fondo vivo: cuando el escritorio lleva [afterMs] tapado sin parar. Dejar de pintar no
+ * devuelve la memoria (~200 MB, casi toda de la gráfica); cerrarla, sí. La espera evita cerrar y abrir a cada cambio
+ * de ventana.
+ */
+internal class CoveredSleep(private val afterMs: Long = 60_000L) {
+    private var since: Long? = null
+
+    /** true: la ventana debe estar cerrada. Se llama en cada consulta, con un reloj que no retroceda. */
+    fun update(covered: Boolean, nowMs: Long): Boolean {
+        if (!covered) { since = null; return false }
+        val start = since ?: nowMs.also { since = it }
+        return nowMs - start >= afterMs
+    }
+}
+
+/** La última carátula cargada: al reabrir la ventana con la misma canción no se vuelve a bajar. */
+private class LastCover { var url: String? = null; var image: ImageBitmap? = null; var colors: CoverColors? = null }
+
+/** El fondo vivo de un monitor: mira si está tapado y cierra o reabre su ventana ([CoveredSleep]). */
+@Composable
+private fun WallpaperSlot(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean, onAsleep: (Boolean) -> Unit) {
+    // ¿Tapado (pantalla completa o una ventana maximizada)? Se mira aparte, una vez por segundo: antes el bucle de
+    // cuadros esperaba a esa consulta y cada segundo se perdía un cuadro.
+    val hidden = remember { AtomicBoolean(false) }
+    var asleep by remember { mutableStateOf(false) }
+    val cover = remember { LastCover() }
+    LaunchedEffect(Unit) {
+        val sleep = CoveredSleep()
+        while (isActive) {
+            val h = WallpaperStore.settings.value.pausaCompleta && withContext(Dispatchers.IO) { WallpaperHost.desktopHidden(monitor) }
+            hidden.set(h)
+            val close = sleep.update(h, System.nanoTime() / 1_000_000L)
+            if (close != asleep) {
+                Timber.i(if (close) "Fondo vivo: tapado un rato, se cierra su ventana" else "Fondo vivo: destapado, se vuelve a abrir")
+                asleep = close; onAsleep(close)
+            }
+            // cerrada se mira más a menudo: es lo que tarda en volver
+            delay(if (close) 400 else if (h) 700 else 1000)
+        }
+    }
+    if (!asleep) key(transparent) { WallpaperWindow(monitor, player, actions, transparent, hidden, cover) }
 }
 
 @Composable
-private fun WallpaperWindow(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean) {
+private fun WallpaperWindow(monitor: Monitor, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean, hidden: AtomicBoolean, cover: LastCover) {
+    val ready = remember { CompletableDeferred<Unit>() }
     DesktopWindow("Oto · Fondo", dedicated = true, transparent = transparent) {
         LaunchedEffect(window) {
             delay(150)
+            // Se prepara fuera de la pantalla, a su tamaño y con tu fondo ya pintado, y luego se cuelga: al colgarla
+            // pequeña y estirarla a la vista salía un fogonazo blanco cada vez que se reabría (22/12).
+            WallpaperHost.prepare(window, monitor)
+            withTimeoutOrNull(3000) { ready.await() }
+            withTimeoutOrNull(500) { repeat(4) { withFrameNanos { } } }
             val ok = WallpaperHost.attach(window, monitor)
             WallpaperStatus.issue = if (ok) null else "Windows no dejó poner el fondo detrás de los iconos."
             if (!ok) window.isVisible = false
             if (FrameTrace.enabled) { delay(1000); FrameTrace.note("gráfica: " + skiaLayerOf(window)?.renderInfo?.lineSequence()?.firstOrNull { "Video card" in it }) }
             if (ok && transparent) keepUnlayered(window)
         }
-        WallpaperContent(player, monitor, window, actions, transparent)
+        WallpaperContent(player, monitor, window, actions, transparent, hidden, cover) { ready.complete(Unit) }
     }
 }
 
 @Composable
-private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, window: java.awt.Window, actions: WidgetActions, transparent: Boolean) {
+private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, window: java.awt.Window, actions: WidgetActions, transparent: Boolean,
+    hidden: AtomicBoolean, last: LastCover, onReady: () -> Unit) {
     val settings by WallpaperStore.settings.collectAsState()
     val p by rememberUpdatedState(settings)
     val np by player.state.collectAsState()
@@ -212,16 +279,20 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         val demo = System.getenv("OTO_FONDO_DEMO_COVER")
         val url = np.artwork
         if (demo == null && url == null) return@LaunchedEffect scene.setCover(null)
+        val key = demo ?: url
+        if (last.image != null && last.url == key) { scene.setCover(last.image, last.colors); widgets.cover = last.image; return@LaunchedEffect }
         val (img, cols) = withContext(Dispatchers.IO) {
             val i = if (demo != null) loadFile(File(demo)) else loadImage(runCatching { artworkUrl(url!!, 544) }.getOrDefault(url!!))
             i to i?.let(::coverColors)
         }
+        last.url = key; last.image = img; last.colors = cols
         scene.setCover(img, cols); widgets.cover = img
     }
     // tu fondo de pantalla de siempre (se vuelve a mirar cada 30 s por si cambia o es una presentación)
     var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
     var fit by remember { mutableStateOf("rellenar") }
     LaunchedEffect(Unit) {
+        if (transparent || p.fondo != "actual") onReady()   // no hay imagen que esperar
         if (transparent) return@LaunchedEffect   // se ve el otro fondo animado: no hace falta la imagen
         var key = ""
         while (isActive) {
@@ -232,17 +303,8 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
                 val kf = wallpaperKey(f, fit)
                 if (kf != key) { key = kf; wallpaper = desktopWallpaper(monitor, f, fit) }
             }
+            onReady()
             delay(30_000)
-        }
-    }
-    // ¿Tapado (pantalla completa o una ventana maximizada)? Se mira aparte, una vez por segundo: antes el bucle de
-    // cuadros esperaba a esa consulta y cada segundo se perdía un cuadro.
-    val hidden = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            val h = p.pausaCompleta && withContext(Dispatchers.IO) { WallpaperHost.desktopHidden(monitor) }
-            hidden.set(h)
-            delay(if (h) 700 else 1000)
         }
     }
     // el reloj: limita los fps, ahorra sin música y se para con algo a pantalla completa
@@ -442,6 +504,7 @@ private fun DesktopWindow(title: String, dedicated: Boolean, transparent: Boolea
             isUndecorated = true; isResizable = false; isAlwaysOnTop = false; focusableWindowState = false
             // transparente (alfa por píxel): deja ver otro fondo animado que haya detrás (Wallpaper Engine…)
             if (transparent) isTransparent = true
+            else { background = java.awt.Color.BLACK; contentPane.background = java.awt.Color.BLACK }   // lo que se ve antes del primer cuadro (era blanco)
             defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
             setBounds(-32000, -32000, 64, 64)
         }

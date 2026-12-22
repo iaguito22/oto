@@ -334,6 +334,7 @@ class DjEnhancementsTest {
             assertTrue("Mood Descubrir debe superar el 45% de descubrimientos (fue ${(discShare * 100).toInt()}%)", discShare >= 0.45)
 
             // Guardar y recargar Memory: las canciones recientes sobreviven.
+            memory.flush()
             val reloaded = Memory(memFile)
             val firstTrack = dj.picks.first().track
             assertTrue(reloaded.isRecent(firstTrack, now + 60_000L))

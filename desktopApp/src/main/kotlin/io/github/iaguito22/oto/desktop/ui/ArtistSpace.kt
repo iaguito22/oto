@@ -45,7 +45,7 @@ internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayer
                 ArtistHero(page, palette, !songs.isNullOrEmpty(), shuffle, onBack, { play(null) }, { player.setShuffle(!shuffle,page.item.id) })
             } else Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    HoverAction(MobileIcons.arrowBack,"Volver",onClick=onBack)
+                    BackButton(onClick = onBack)
                     Spacer(Modifier.weight(1f))
                     HoverAction(MobileIcons.share,"Copiar enlace del artista",onClick={runCatching{Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection("https://music.youtube.com/channel/${page.item.id}"),null)}})
                 }
@@ -118,7 +118,7 @@ private fun ArtistHero(page: Page.Remote, palette: ArtworkPalette, playable: Boo
                 LibraryArt(page.item.thumbnail, Modifier.fillMaxSize(), rounded = false, alignment = Alignment.TopCenter)
                 Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.12f), Color.Transparent, Color(0xFF17181B)))))
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    HoverAction(MobileIcons.arrowBack, "Volver", onClick = onBack)
+                    BackButton(onClick = onBack)
                     Spacer(Modifier.weight(1f))
                     HoverAction(MobileIcons.share, "Copiar enlace del artista", onClick = {
                         runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(page.item.shareLink), null) }

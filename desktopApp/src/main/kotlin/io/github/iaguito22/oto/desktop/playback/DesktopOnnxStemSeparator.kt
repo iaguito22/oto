@@ -95,6 +95,7 @@ class DesktopOnnxStemSeparator(
         private val modelFile: File,
         private val onProviderChanged: (String) -> Unit,
     ) : OnnxTensorRunner {
+        private val gate = DesktopSessionGate()
         private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
         @Volatile private var session: OrtSession
         @Volatile private var usingGpu: Boolean
@@ -191,8 +192,8 @@ class DesktopOnnxStemSeparator(
             shape: LongArray,
             outputNchw: FloatArray?,
             shrinkArena: Boolean,
-        ): FloatArray {
-            return try {
+        ): FloatArray = gate.run {
+            try {
                 cancelledFlag = false
                 executeRun(inputNchw, shape, outputNchw, shrinkArena).also {
                     if (usingGpu && !gpuVerified) {
@@ -243,25 +244,46 @@ class DesktopOnnxStemSeparator(
                     }
                 }
             } finally {
-                activeRunOpts.compareAndSet(runOpts, null)
-                runCatching { runOpts.close() }
+                synchronized(activeRunOpts) {
+                    activeRunOpts.compareAndSet(runOpts, null)
+                    runCatching { runOpts.close() }
+                }
                 if (shrinkArena) directInputBuf = null
             }
         }
 
         override fun cancelActive() {
             cancelledFlag = true
-            runCatching { activeRunOpts.get()?.setTerminate(true) }
+            synchronized(activeRunOpts) { runCatching { activeRunOpts.get()?.setTerminate(true) } }
         }
 
         override fun close() {
             cancelActive()
-            directInputBuf = null
-            runCatching { session.close() }
+            gate.close {
+                directInputBuf = null
+                runCatching { session.close() }
+            }
         }
     }
 
     private companion object {
         private const val DESKTOP_IDLE_CLOSE_MS = 35_000L
+    }
+}
+
+// El cierre de ONNX debe esperar incluso si la cancelación tardó más que el plazo del separador compartido.
+// cancelActive no usa este monitor para poder interrumpir una inferencia que se está ejecutando.
+internal class DesktopSessionGate {
+    private var closed = false
+
+    @Synchronized fun <T> run(block: () -> T): T {
+        check(!closed) { "La sesión de separación ya se cerró" }
+        return block()
+    }
+
+    @Synchronized fun close(release: () -> Unit) {
+        if (closed) return
+        closed = true
+        release()
     }
 }

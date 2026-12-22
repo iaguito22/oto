@@ -101,7 +101,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     var devicesOpen by remember { mutableStateOf(false) }
     val connectionScope = rememberCoroutineScope()
     var deviceRevision by remember { mutableIntStateOf(0) }
-    val devices = remember(deviceRevision) { DeviceConnection(player, prefs, account, connectionScope) }
+    val devices = remember(deviceRevision) { DeviceConnection(player, prefs, account, connectionScope, lyricsStore) }
     DisposableEffect(devices) { onDispose { devices.close() } }
     var lyricsOpen by remember { DockVisibility(docking,DockId.Lyrics) }
     // Solo en perfiles de prueba aislados (marcador + variable): pone una canción con la letra abierta, deja que
@@ -166,14 +166,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     val mirrored by devices.mirror.state.collectAsState()
     val nowPlaying = mirrored?.now ?: localNow
     val queue by player.queue.collectAsState()
-    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
-    LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
     val nothingShown = windowsHidden || (!playerOpen && !menuOpen && !lyricsOpen && !queueOpen && !devicesOpen && savingTrack == null)
-    val extrasOnScreen = rememberExtrasOnScreen()
-    LaunchedEffect(ramSaver, nothingShown, extrasOnScreen) {
-        if (RamSaverRules.trimWhileHidden(ramSaver, nothingShown, extrasOnScreen)) RamSaver.whileHidden()
-        else if (!ramSaver && nothingShown && !extrasOnScreen) RamSaver.whileHiddenGentle()
-    }
+    val ramSaver = rememberRamSaver(prefs, windowsHidden = nothingShown)
     val nextArtwork = if(ramSaver) emptyList() else queue.filter { it.index > localNow.index }.take(2).mapNotNull { it.artwork }
     LaunchedEffect(nextArtwork) {
         nextArtwork.forEach { ArtworkLoader.load(it) }
@@ -439,12 +433,16 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             SmallAction(Icons.Rounded.Add,"Letra más grande") { changeLyricsScale(.1f) }
         }
     }) {
+        // Con el móvil a la vista, la letra es la de lo que suena allí.
+        val lyricNow = mirrored?.now ?: localNow
+        val phoneLyrics = rememberRemoteLyrics(lyricsStore, mirrored?.now, lyricsOpen && !windowsHidden && !lyricsWindow.isMinimized)
+        val lyricMirror by rememberUpdatedState(devices.mirror)
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
             Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                LibraryArt(localNow.artwork,Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                LibraryArt(lyricNow.artwork,Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
                 Column(Modifier.weight(1f)) {
-                    Text(localNow.title, style = OtoType.rowTitle, maxLines = 1)
-                    Text(localNow.artist, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f),maxLines=1)
+                    Text(lyricNow.title, style = OtoType.rowTitle, maxLines = 1)
+                    Text(lyricNow.artist, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f),maxLines=1)
                 }
             }
             val romanize by prefs.romanize.collectAsState(initial=true)
@@ -454,7 +452,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 ContextMenuItem("Letra más pequeña") { changeLyricsScale(-.1f) },
                 ContextMenuItem("Restablecer tamaño") { lyricsScale=1.2f; kv.putString("lyrics_scale","1.2") },
             )) {
-                MobileLyrics(localNow.id, lyrics, lyricsLoading, localNow.playing && !localNow.buffering && !lyricsWindow.isMinimized, player::position, player::seekTo, lyricsStore, prefs, lyricsScale)
+                MobileLyrics(lyricNow.id, if(mirrored==null) lyrics else phoneLyrics.lyrics, if(mirrored==null) lyricsLoading else phoneLyrics.loading, lyricNow.playing && !lyricNow.buffering && !lyricsWindow.isMinimized,
+                    { lyricMirror.let { if(it.state.value!=null) it.position.value else player.position() } }, ::seek, lyricsStore, prefs, lyricsScale, about = lyricNow)
             }
         }
     }
@@ -474,7 +473,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
                 player::move, player::remove, player::clearQueue, player::skipTo,
                 wholeTracks = wholeTracks,
-                onWholeTracks = if ((listMixAvailable || wholeTracks) && localNow.id != null && source?.kind != "Radio" && source?.kind != "DJ") player::setWholeTracks else null,
+                onWholeTracks = if (listMixAvailable && localNow.id != null && source?.kind != "DJ") player::setWholeTracks else null,
                 currentIndex = localNow.index, loopMode = loopMode,
                 djActive = djActive && mirrored == null,
                 djMode = djMode,

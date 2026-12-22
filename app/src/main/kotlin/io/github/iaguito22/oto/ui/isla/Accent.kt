@@ -125,7 +125,11 @@ fun rememberAccent(artwork: String?): State<Color> {
 
 private suspend fun accentOf(context: Context, artwork: String): Color? {
     val request = ImageRequest.Builder(context).data(smallArtwork(artwork)).allowHardware(false).build()
-    val bitmap = context.imageLoader.execute(request).image?.toBitmap() ?: return null
+    return accentOf(context.imageLoader.execute(request).image?.toBitmap() ?: return null)
+}
+
+/** También para el widget, que ya tiene la carátula cargada. */
+internal fun accentOf(bitmap: android.graphics.Bitmap): Color? {
     val palette = Palette.from(bitmap).maximumColorCount(16).generate()
     val swatch = palette.vibrantSwatch?.takeIf { it.population > 40 }
         ?: palette.lightVibrantSwatch

@@ -58,7 +58,7 @@ private val barTimings = listOf(520, 680, 440, 600)
 @Composable
 internal fun SoundBars(size: Dp, tint: Color, decorative: Boolean = false) {
     val active = LocalWindowDrawing.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    // Ticker ligero (~20 Hz) en lugar de rememberInfiniteTransition (120 Hz): 6× menos despertares de Skiko
+    // Tic común (~17 Hz, [awaitUiTick]) en lugar de rememberInfiniteTransition (120 Hz): 6× menos despertares de Skiko
     // para 4 barritas de ~3 px, y 0 Hz cuando el panel está oculto o la ventana no tiene foco.
     val phase = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     androidx.compose.runtime.LaunchedEffect(active) {
@@ -66,7 +66,7 @@ internal fun SoundBars(size: Dp, tint: Color, decorative: Boolean = false) {
         val t0 = System.nanoTime()
         while (true) {
             phase.floatValue = ((System.nanoTime() - t0) / 1_000_000_000.0).toFloat()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(65L) }
+            awaitUiTick()
         }
     }
     Canvas(Modifier.size(size).semantics { if (!decorative) contentDescription = "Sonando" }) {

@@ -104,6 +104,12 @@ import org.json.JSONArray
 
 internal data class LibraryJump(val version:Int=0,val item:YTItem?=null,val local:String?=null,val artistId:String?=null,val artistName:String="")
 
+/** Las opciones de una lista o carpeta, para abrirlas también desde el panel izquierdo. Las pone [LibrarySpace], que tiene sus diálogos. */
+internal class LibraryMenus {
+    @Volatile var items: (Shelved) -> List<ContextMenuItem> = { emptyList() }
+    val open: (Shelved) -> List<ContextMenuItem> = { items(it) }
+}
+
 internal val LocalFloatingDockInset = staticCompositionLocalOf { 0.dp }
 
 private data class LibraryEdit(val kind:String,val id:String="",val value:String="")
@@ -135,7 +141,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
     account:Account,cloud:Cloud,login:BrowserLogin,downloads:DesktopDownloads,palette:ArtworkPalette,onSave:(Heard)->Unit,onDevices:()->Unit,navigation:Pair<Int,Int> = 0 to 0,jump:LibraryJump=LibraryJump(),artworkBackground:Boolean=false,onArtworkBackground:(Boolean)->Unit={},onAccountFromMobile:()->Unit={},floatingPanel:Boolean=false,backdropOpacity:Float=1f,onBackdropOpacity:(Float)->Unit={},onSource:()->Unit={},shortcut:String="CTRL + ALT + O",shortcutIssue:String?=null,onShortcut:(String)->Unit={},playerVisible:Boolean=false,remoteLink:io.github.iaguito22.oto.remote.LocalLink?=null,following:io.github.iaguito22.oto.playback.NowPlaying?=null,showVolume:Boolean=true,embedded:Boolean=false,onEmbeddedSearch:()->Unit={},onEmbeddedLocation:(Int,String?)->Unit={ _,_ -> },
     embeddedBack:Int=0,embeddedRecents:Boolean=false,onEmbeddedRecentsDismiss:()->Unit={},onEmbeddedRecentsFocus:(Boolean)->Unit={},onQuit:(()->Unit)?=null,
     searchRequested: Boolean = false, onSearchRequested: () -> Unit = {},
-    embeddedGridWidth:Dp?=null) {
+    embeddedGridWidth:Dp?=null, menus:LibraryMenus?=null) {
     val lists by prefs.playlists.collectAsState(initial=emptyList())
     val liked by prefs.likedList.collectAsState(initial=LocalPlaylist(LIKED_ID,"Me gusta",emptyList()))
     val history by prefs.history.collectAsState(initial=emptyList())
@@ -285,7 +291,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
             "Ajustes" -> SettingsSpace(prefs, player, palette, session, importState, artworkBackground, onArtworkBackground,
                 backdropOpacity, onBackdropOpacity, shortcut, shortcutIssue, onShortcut,
                 onAccount = { openPreferences("Cuenta") }, onImport = { openPreferences("Importar") }, onQuit = onQuit,
-                onImportYouTube = { openPreferences(IMPORT_YOUTUBE) })
+                onImportYouTube = { openPreferences(IMPORT_YOUTUBE) }, sessionLocked = account.locked.collectAsState().value)
             "Cuenta" -> SettingsAndAccountPane(prefs, importer, account, cloud, login, session, cloudState, importState, quality,
                 dataSaver, shuffle, loop, player::setShuffle, player::setLoop, palette, { openPreferences("Importar") },
                 accountOnly = true, onAccountFromMobile = onAccountFromMobile)
@@ -344,6 +350,8 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
         ContextMenuItem(if(list.id in wanted)"Quitar descarga" else "Descargar") {scope.launch {prefs.setDownloadList(list.id,list.id !in wanted)}},
         ContextMenuItem("Eliminar lista…") {deleting=list}
     )
+    fun likedMenu()=listOf(ContextMenuItem(if(LIKED_ID in wanted) "Quitar la descarga" else "Descargar") {scope.launch { prefs.setDownloadList(LIKED_ID,LIKED_ID !in wanted) }})
+    if(menus!=null) SideEffect { menus.items={ e -> when { e.special==LIKED_ID->likedMenu();e.folder!=null->folderMenu(e.folder);e.special==null->e.lists.firstOrNull()?.let(::listMenu).orEmpty();else->emptyList() } } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide=maxWidth>800.dp
         val contentWidth=maxWidth-(if(embedded)0.dp else if(wide)176.dp else 62.dp)-44.dp
@@ -513,7 +521,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                     screen.folder==null && screen.smart==null && !screen.recap && !screen.dj && !showRecents
                 Column(Modifier.fillMaxSize().then(pagePadding).focusProperties {
                     onEnter = { if (screen.key != destination.key) cancelFocusChange() }
-                }.focusGroup(), verticalArrangement = Arrangement.spacedBy(if (!libraryHome) 20.dp else if (embedded) 4.dp else 12.dp)) {
+                }.focusGroup(), verticalArrangement = Arrangement.spacedBy(if (embedded && (preferencesPage != null || screen.section == "Descargas" || screen.folder != null)) 10.dp else if (!libraryHome) 20.dp else if (embedded) 4.dp else 12.dp)) {
                 val title=preferencesPage ?: when {
                     state.query.isNotBlank()->"Resultados";page!=null->page.item.title;selected!=null->selected.name
                     else->screen.folder ?: screen.section
@@ -526,9 +534,15 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                     embedded && screen.section == "Descargas" && state.query.isBlank() && page == null -> ({ home("Tu música") })
                     else -> null
                 }
-                if (backAction != null) HoverAction(MobileIcons.arrowBack, "Volver", onClick = backAction)
+                // Ajustes, Cuenta, Importar, Descargas y carpetas: volver y título en una sola línea, para que lo útil empiece arriba.
+                val compactTitle = embedded && (preferencesPage != null || backAction != null)
+                if (backAction != null && !compactTitle) BackButton(onClick = backAction)
                 if(!(embedded && preferencesPage==null && (state.query.isNotBlank() || screen.section=="Explorar" && page==null)) && (preferencesPage!=null || selected==null && screen.smart==null && !screen.recap && !screen.dj && !showRecents && page?.item !is ArtistItem && page?.item !is AlbumItem && page?.item !is PlaylistItem)) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text(title,style=OtoType.display,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+                    if (compactTitle && backAction != null) {
+                        BackButton(onClick = backAction)
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Text(title,style=if(compactTitle) OtoType.title else OtoType.display,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
                     if(preferencesPage==null && screen.section=="Tu música"&&selected==null&&page==null&&state.query.isBlank()){
                         Box {
                             HoverAction(Icons.Rounded.GridView,"Tamaño de las listas",onClick={sizeMenu=true})
@@ -569,7 +583,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                             if(embedded)onEmbeddedRecentsDismiss()
                             if(item==null) menu.onQuery(r.title) else { focusManager.clearFocus();openItem(item) }
                         },onForget={ r -> scope.launch { memory.forget(r) } }) }
-                        state.query.isNotBlank() -> SearchSpace(state,lists,np.id,player,menu,prefs,palette,onSave,onOpen=::openItem,onLocal={local=it;menu.onQuery("")},onArtist=::openArtist,onRemember=::rememberSearch)
+                        state.query.isNotBlank() -> SearchSpace(state,lists,np.id,player,menu,prefs,palette,onSave,onOpen=::openItem,onLocal={local=it;menu.onQuery("")},onArtist=::openArtist,onRemember=::rememberSearch,liked=liked)
                         screen.dj -> DjSpace(player,palette,onBack={djOpen=false},onFail={ m -> scope.launch{snackbar.showSnackbar(m)} },embedded=embedded)
                         screen.recap && recap!=null -> {
                             val art=remember(lists,liked,history) { (history+liked.songs+lists.flatMap{it.songs}).filter{it.artwork!=null}.associate{it.id to it.artwork} }
@@ -579,7 +593,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                         selected!=null -> LocalPlaylistView(selected,np.id,player,prefs,downloads,palette,onSave,
                             onBack={local=null},onFind={home("Tu música");if(embedded)onEmbeddedSearch() else searchFocus.requestFocus()},
                             onArtist={id,name->home("Tu música");menu.openArtist(id,name)},
-                            actions=if(selected.id==LIKED_ID) listOf(ContextMenuItem(if(selected.id in wanted) "Quitar la descarga" else "Descargar") {scope.launch { prefs.setDownloadList(selected.id,selected.id !in wanted) }}) else listMenu(selected),
+                            actions=if(selected.id==LIKED_ID) likedMenu() else listMenu(selected),
                             coverGlow=embedded)
                         page!=null && page.item is ArtistItem -> ArtistSpace(page,np.id,player,prefs,palette,onSave,onBack={menu.closeDetail()},onOpen=::openItem,onArtist={id,name->menu.openArtist(id,name)})
                         page!=null && (page.item is AlbumItem || page.item is PlaylistItem) -> AlbumSpace(page,np.id,player,prefs,palette,onSave,onBack={menu.closeDetail()},onArtist={id,name->menu.openArtist(id,name)})
@@ -671,9 +685,9 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         lifted=dragging,
                                         onPlay={player.playDj(DjMode.Club) {scope.launch{snackbar.showSnackbar("No se pudo iniciar el DJ")}}}
                                     ) {djOpen=true}
-                                    e.special!=null -> PlaylistContextMenu(listOf(ContextMenuItem(if(LIKED_ID in wanted) "Quitar la descarga" else "Descargar") {scope.launch { prefs.setDownloadList(LIKED_ID,LIKED_ID !in wanted) }})) {
+                                    e.special!=null -> PlaylistContextMenu(likedMenu()) {
                                         val playback = localPlayback(LIKED_ID)
-                                        PlaylistCard("Me gusta",songCount(liked.songs.size),null,modifier,special="liked",accent=palette.primary,lifted=dragging,
+                                        PlaylistCard("Me gusta",songCount(liked.songs.size),null,modifier,playlist=liked,accent=palette.primary,lifted=dragging,
                                             playback=playback,onPlay=if(liked.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(liked)}}else null) {local=LIKED_ID}
                                     }
                                     e.folder!=null -> PlaylistContextMenu(folderMenu(e.folder)) {
@@ -749,7 +763,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 if(inFolder!=null && folderLists.isEmpty())item(span={GridItemSpan(maxLineSpan)}){EmptyLibrary("Esta carpeta está vacía. Añade listas con «Añadir o quitar listas».")}
                                 if(inFolder==null && history.isNotEmpty()) {
                                     item(key="recent-title",span={GridItemSpan(maxLineSpan)}) {Text("Oído hace poco",style=OtoType.section)}
-                                    items(history.distinctBy{it.id}.take(8),key={"recent:${it.id}"},span={GridItemSpan(maxLineSpan)}) {h->val actions=songActions(h,null);PlaylistContextMenu(actions){LibraryLine(h.title,h.artist,h.artwork,{player.play(h.toSong())}){if(h.id==np.id)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title,actions)}}}
+                                    items(history.distinctBy{it.id},key={"recent:${it.id}"},span={GridItemSpan(maxLineSpan)}) {h->val actions=songActions(h,null);PlaylistContextMenu(actions){LibraryLine(h.title,h.artist,h.artwork,{player.play(h.toSong())}){if(h.id==np.id)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title,actions)}}}
                                 }
                             }
                         }
@@ -1026,11 +1040,8 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
                 shape=CardShape;clip=true
             }.then(if(lifted) Modifier.border(2.dp,accent.copy(alpha=.65f),LineShape) else Modifier),contentAlignment=Alignment.Center) {
                 when(special) {
-                    "liked" -> Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(accent,lerp(accent,Color(0xFF121212),.55f)))),contentAlignment=Alignment.Center) {Icon(MobileIcons.favorite,null,Modifier.fillMaxSize(.42f),tint=Color(0xFF121212))}
                     "folder" -> FolderArt(folderLists,Modifier.fillMaxSize())
-                    "dj" -> Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(lerp(accent,Color(0xFF121212),.25f),lerp(accent,Color(0xFF121212),.8f)))),contentAlignment=Alignment.Center) {
-                        Box(Modifier.fillMaxSize(.72f).background(Color(0xFF121212),CircleShape),contentAlignment=Alignment.Center) {Box(Modifier.fillMaxSize(.36f).background(accent,CircleShape))}
-                    }
+                    "dj" -> DjCover(accent,Modifier.fillMaxSize())
                     "dj_adhd" -> Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(lerp(accent,Color(0xFF121212),.18f),lerp(accent,Color(0xFF121212),.78f)))),contentAlignment=Alignment.Center) {
                         Box(Modifier.fillMaxSize(.74f).border(2.dp,Color(0xFF121212),CircleShape),contentAlignment=Alignment.Center) {
                             Box(Modifier.fillMaxSize(.58f).background(Color(0xFF121212),CircleShape),contentAlignment=Alignment.Center) {

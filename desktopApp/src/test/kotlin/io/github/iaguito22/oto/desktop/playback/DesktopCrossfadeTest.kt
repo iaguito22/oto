@@ -158,13 +158,17 @@ class DesktopCrossfadeTest {
             assertTrue("Las dos pistas DJ deben solaparse durante el fundido", player.crossfadeActive)
             assertTrue("mixing debe ser true durante el fundido DJ", player.mixing.value)
             // Esperar fin del fundido para comprobar transición limpia y caché de análisis PCM
-            withTimeout(6_000) { while (player.crossfadeActive) delay(50) }
+            // LoopRollOut puede durar 6 s más el drenaje de la línea (160 ms).
+            withTimeout(8_000) { while (player.crossfadeActive) delay(50) }
             assertFalse("mixing debe volver a false al finalizar el fundido DJ", player.mixing.value)
             delay(200)
             assertTrue("La segunda pista debe seguir sonando sin cortes ni silencios", player.state.value.playing)
             assertTrue("positionMs debe avanzar tras el fundido", player.position() > 1_000L)
             val cacheFile = File(root, "cache/dj/audio-analysis.json")
-            assertTrue("AudioAnalysisCache debe persistir métricas reales en $cacheFile", cacheFile.exists() && cacheFile.length() > 10L)
+            // La caché actual guarda un archivo por pista. Reabrirla comprueba también que se pueda leer.
+            val saved = io.github.iaguito22.oto.dj.AudioAnalysisCache(cacheFile)
+            assertNotNull("Falta el análisis de la saliente", saved.get(seed.id))
+            assertNotNull("Falta el análisis de la entrante", saved.get(expectedSecondId))
 
             // Probar salto de ambiente real en vivo
             val tandaBefore = player.djTanda.value

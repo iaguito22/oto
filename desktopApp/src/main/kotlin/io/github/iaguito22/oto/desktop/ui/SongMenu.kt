@@ -234,6 +234,7 @@ internal fun SongContextMenu(
     items: () -> List<ContextMenuItem>,
     modifier: Modifier = Modifier,
     floating: Boolean = false,
+    color: (String) -> Color = ::songMenuColor,
     content: @Composable () -> Unit,
 ) {
     var shown by remember { mutableStateOf<List<ContextMenuItem>?>(null) }
@@ -261,7 +262,7 @@ internal fun SongContextMenu(
                 offset = with(density) { DpOffset(at.x.toDp(), (at.y - height).toDp()) }) {
                 list.forEach { item ->
                     DropdownMenuItem(
-                        text = { Text(item.label, style = OtoType.rowSub, color = songMenuColor(item.label)) },
+                        text = { Text(item.label, style = OtoType.rowSub, color = color(item.label)) },
                         onClick = { shown = null; item.onClick() },
                     )
                 }
@@ -270,7 +271,10 @@ internal fun SongContextMenu(
     }
 }
 
-private fun songMenuColor(label: String) = if (label.startsWith("Quitar de")) Danger else Color.White.copy(alpha = .85f)
+/** En una lista o carpeta lo delicado es eliminarla; «Quitar de arriba» no lo es. */
+internal fun listMenuColor(label: String) = if (label.startsWith("Eliminar")) Danger else Color.White.copy(alpha = .85f)
+
+internal fun songMenuColor(label: String) = if (label.startsWith("Quitar de")) Danger else Color.White.copy(alpha = .85f)
 
 private const val FloatingRow = 38
 private const val FloatingWidth = 236
@@ -328,7 +332,7 @@ private fun FloatingSongMenu(items: List<ContextMenuItem>, at: java.awt.Point?, 
 internal fun SongMenuButton(title: String, actions: List<ContextMenuItem>) {
     var open by remember { mutableStateOf(false) }
     Box {
-        HoverAction(MobileIcons.moreHoriz, "Opciones de $title", onClick = { open = true })
+        HoverAction(MobileIcons.moreHoriz, "Opciones de $title", onClick = { open = true }, tip = false)
         LibraryDropdownMenu(open, { open = false }, shape = RoundedCornerShape(18.dp), modifier = Modifier.width(240.dp)) {
             actions.forEach { item ->
                 DropdownMenuItem(

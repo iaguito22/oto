@@ -65,23 +65,22 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
         if: steps.tareas.outputs.tareas != ''
+      # La versión y su suma están en el script: al cambiarlo, la caché se renueva sola.
+      - name: FFmpeg guardado
+        if: steps.tareas.outputs.tareas != ''
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-ci
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/ci-ffmpeg.sh') }}
       - name: Preparar FFmpeg
         if: steps.tareas.outputs.tareas != ''
-        # Evita apt y sus espejos: usa el del runner o el mismo respaldo estático de antes.
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
-          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
-            ffmpeg -version
-            ffprobe -version
-          else
-            curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 60 \
-              https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -o "$RUNNER_TEMP/ffmpeg.tar.xz"
-            mkdir -p "$RUNNER_TEMP/ffmpeg"
-            tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
-            "$RUNNER_TEMP/ffmpeg/ffmpeg" -version
-            "$RUNNER_TEMP/ffmpeg/ffprobe" -version
-            echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
-          fi
+          bash tools/ci-ffmpeg.sh "$HOME/ffmpeg-ci"
+          "$HOME/ffmpeg-ci/ffmpeg" -version
+          "$HOME/ffmpeg-ci/ffprobe" -version
+          echo "$HOME/ffmpeg-ci" >> "$GITHUB_PATH"
       - name: Tests de los módulos afectados
         if: steps.tareas.outputs.tareas != ''
         env:

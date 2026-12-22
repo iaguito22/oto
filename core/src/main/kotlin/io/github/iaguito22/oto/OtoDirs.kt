@@ -2,8 +2,12 @@ package io.github.iaguito22.oto
 
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
@@ -37,12 +41,23 @@ object OtoDirs {
         migrations: (DataStore<Preferences>) -> List<DataMigration<Preferences>> = { emptyList() },
     ): DataStore<Preferences> = stores.getOrPut(name) {
         val dir = File(filesDir, "datastore").apply { mkdirs() }
-        val file = File(dir, "$name.preferences_pb")
-        PreferenceDataStoreFactory.createWithPath(
-            migrations = if (name == "oto_lists") migrations(dataStore("oto")) else emptyList(),
-            produceFile = { file.toOkioPath() },
-        )
+        safeStore(name, File(dir, "$name.preferences_pb"), LibraryVault.default, if (name == "oto_lists") migrations(dataStore("oto")) else emptyList())
     }
+
+    /** Un almacén que, si su archivo está roto, lo guarda aparte y sigue con la última copia en vez de fallar siempre. */
+    internal fun safeStore(
+        name: String, file: File, vault: LibraryVault, migrations: List<DataMigration<Preferences>> = emptyList(),
+        scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    ): DataStore<Preferences> = PreferenceDataStoreFactory.createWithPath(
+        corruptionHandler = ReplaceFileCorruptionHandler {
+            // La sesión de YouTube no se deja suelta en otra carpeta.
+            if (name != "oto_account") runCatching { vault.setAside(name, file.readBytes()) }
+            recoveredPreferences(name, vault.newest())
+        },
+        migrations = migrations,
+        scope = scope,
+        produceFile = { file.toOkioPath() },
+    )
 
     private val kvStores = ConcurrentHashMap<String, KeyValueFile>()
 
@@ -158,6 +173,9 @@ class MemCache<K : Any, V : Any>(private var maxSize: Int) {
 
     @Synchronized
     fun put(key: K, value: V): V? = map.put(key, value)
+
+    @Synchronized
+    fun remove(key: K): V? = map.remove(key)
 
     @Synchronized
     fun clear() = map.clear()

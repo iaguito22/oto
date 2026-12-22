@@ -112,6 +112,14 @@ internal object WallpaperHost {
         return out.sortedByDescending { it.primary }
     }
 
+    /** Da a [window] su tamaño final sin sacarla a la vista, para que al colgarla ([attach]) ya esté pintada. */
+    fun prepare(window: Window, monitor: Monitor) {
+        if (!wallpaperSupported) return
+        runCatching {
+            User32.INSTANCE.SetWindowPos(WinDef.HWND(Native.getWindowPointer(window)), null, -32000, -32000, monitor.w, monitor.h, SWP_NOACTIVATE or 0x0004 /* SWP_NOZORDER */)
+        }.onFailure { Timber.w(it, "No se pudo preparar la ventana del fondo vivo") }
+    }
+
     /** Cuelga [window] detrás de los iconos ocupando [monitor]. Devuelve false si no se pudo (y la ventana se oculta). */
     fun attach(window: Window, monitor: Monitor): Boolean {
         if (!wallpaperSupported) return false

@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.net.DatagramSocket
 import java.net.InetAddress
 
-internal class DeviceConnection(val player: DesktopPlayerConnection, private val prefs: Prefs, private val account: Account, parentScope: CoroutineScope) : AutoCloseable {
+internal class DeviceConnection(val player: DesktopPlayerConnection, private val prefs: Prefs, private val account: Account, parentScope: CoroutineScope, private val lyrics: io.github.iaguito22.oto.lyrics.LyricsStore? = null) : AutoCloseable {
     private var accountRequest: Job? = null
     @Volatile private var acceptingAccount = false
     private val accountStatusMutable = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -39,7 +39,7 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
             return JSONObject().put("name", "Oto Desktop").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
                 .put("playing", player.wantsPlayback()).put("buffering", s.buffering).put("duration", s.durationMs).put("position", player.position())
                 .put("volume",player.volume.value).put("index", s.index).put("shuffle", player.shuffle.value).put("loop", player.loop.value)
-                .put("wholeTracks", player.wholeTracks.value.takeIf { it || player.listMixAvailable.value })
+                .put("wholeTracks", player.wholeTracks.value.takeIf { player.listMixAvailable.value })
                 .put("queue", queueJson(player.queue.value))
                 .put("radioSeed", player.radioSeed())
                 .put("sourceKind", player.source.value?.kind).put("sourceTitle", player.source.value?.title).put("sourceLocal", player.source.value?.local)
@@ -76,9 +76,10 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     val syncNotice = replica.notice
     private val bridge = LinkedPlayback(adapter)
     internal val mirror: RemoteMirror by lazy { RemoteMirror(link.remote, player.state, scope) }
-    val link = LocalLink(scope, { adapter.snapshot().put("libraryHash", replica.digest()) }) { command ->
+    val link = LocalLink(scope, { adapter.snapshot().put("libraryHash", replica.digest()).put("lyricsHash", lyrics?.choices?.digest()) }) { command ->
         when (command.optString("action")) {
             "library" -> replica.export()
+            "lyrics" -> lyrics?.choices?.export() ?: JSONObject()
             "sendAccount" -> {
                 check(acceptingAccount) { "Abre el acceso desde el móvil en Oto Desktop primero" }
                 acceptingAccount = false
@@ -114,6 +115,8 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
             } else { syncIssueMutable.value = null }
         }
     }
+    // Desfases y letras descartadas. Un Oto anterior no manda el resumen y no se le pide nada.
+    private val lyricsSync = lyrics?.let { scope.launch(Dispatchers.IO) { it.syncChoices(link) } }
     // Solo suena un equipo: al empezar aquí se pausa el móvil, y si empieza él se pausa esto (ver OneAtATime).
     private val turn = OneAtATime()
     private val oneAtATime = scope.launch(Dispatchers.Main) {

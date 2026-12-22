@@ -106,10 +106,10 @@ internal fun RemoteActions(link: LocalLink, queueInitiallyExpanded: Boolean = fa
         val upcoming = remember(queue, current, remote.optBoolean("loop")) { remoteUpcoming(total, current, remote.optBoolean("loop")) }
         val count = upcoming.size
         RemoteDisclosure("Cola", if(count==1) "1 canción" else "$count canciones", expanded, { expanded = !expanded })
-        if (expanded && hasSong && remote.has("wholeTracks") && remote.optString("sourceKind") !in listOf("", "DJ", "Radio")) {
+        if (expanded && hasSong && remote.has("wholeTracks") && remote.optString("sourceKind") !in listOf("", "DJ")) {
             val whole = remote.optBoolean("wholeTracks")
             TextButton(enabled = !pending, onClick = { send("wholeTracks") { it.put("value", !whole) } }) {
-                Text(if (whole) "Temas completos" else "Mezclas", color = accent)
+                Text(if (whole) "Canciones enteras" else "Mezclas", color = accent)
             }
         }
         AnimatedVisibility(expanded) {

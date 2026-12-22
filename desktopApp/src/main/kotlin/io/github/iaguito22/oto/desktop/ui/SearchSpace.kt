@@ -24,13 +24,18 @@ import io.github.iaguito22.oto.ui.menu.*
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:String?,player:DesktopPlayerConnection,menu:MenuController,prefs:Prefs,palette:ArtworkPalette,onSave:(Heard)->Unit,onOpen:(YTItem)->Unit,onLocal:(String)->Unit,onArtist:(String,String)->Unit={_,_->},onRemember:(YTItem?)->Unit={}) {
+internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:String?,player:DesktopPlayerConnection,menu:MenuController,prefs:Prefs,palette:ArtworkPalette,onSave:(Heard)->Unit,onOpen:(YTItem)->Unit,onLocal:(String)->Unit,onArtist:(String,String)->Unit={_,_->},onRemember:(YTItem?)->Unit={},liked:LocalPlaylist=LocalPlaylist(LIKED_ID,"Me gusta",emptyList())) {
     val scope=rememberCoroutineScope()
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
     val source by player.source.collectAsState()
     val now by player.state.collectAsState()
     var loading by remember {mutableStateOf<String?>(null)}
     val local=if(state.filter==Filter.All||state.filter==Filter.Lists)lists.filter{it.name.contains(state.query,true)} else emptyList()
+    // Tus canciones: tres como mucho y en una línea cada una. Salen al momento, sin esperar a YouTube.
+    val topCard=state.filter==Filter.All
+    val mine=remember(state.query,state.filter,liked,lists) {if(topCard||state.filter==Filter.Songs)ownSongs(state.query,liked,lists) else emptyList()}
+    val (own,results,topWhere)=remember(mine,state.results,topCard) {mergeOwn(mine,state.results,topCard)}
+    val nothing=results.isEmpty() && local.isEmpty() && own.isEmpty()
     fun playItem(item:YTItem) {
         onRemember(item)
         if(item is SongItem){player.play(item);return}
@@ -54,14 +59,22 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
             Filter.entries.forEach {f->Text(f.label,Modifier.clip(CircleShape).background(if(state.filter==f)palette.primary.copy(alpha=.22f) else Color.White.copy(alpha=.05f)).clickable{menu.onFilter(f)}.padding(horizontal=14.dp,vertical=8.dp),style=OtoType.rowSub,color=if(state.filter==f)palette.primary else Color.White.copy(alpha=.6f))}
         }
         when {
-            state.searching && state.results.isEmpty() && local.isEmpty() -> LinearProgressIndicator(Modifier.fillMaxWidth(),color=palette.primary)
-            state.searchError!=null && state.results.isEmpty() && local.isEmpty() -> Text("La búsqueda falló · ${state.searchError}",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
-            state.query.trim().length<2 && state.results.isEmpty() && local.isEmpty() -> Text("Sigue escribiendo. Con dos letras ya busca.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
-            state.results.isEmpty() && local.isEmpty() -> Text("Sin resultados. Prueba con otro nombre o artista.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+            state.searching && nothing -> LinearProgressIndicator(Modifier.fillMaxWidth(),color=palette.primary)
+            state.searchError!=null && nothing -> Text("La búsqueda falló · ${state.searchError}",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+            state.query.trim().length<2 && nothing -> Text("Sigue escribiendo. Con dos letras ya busca.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+            nothing -> Text("Sin resultados. Prueba con otro nombre o artista.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
             else -> LazyColumn(contentPadding=PaddingValues(bottom=20.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 items(local,key={"local:${it.id}"}) {list->SearchLine(list.name,"Tu lista · ${list.songs.size} canciones",list.songs.firstOrNull()?.artwork,false,{onRemember(null);onLocal(list.id)})}
-                itemsIndexed(state.results,key={i,item->"$i:${item.id}"}) {i,item->
-                    val subtitle=when(item){is SongItem->"Canción · "+item.artists.joinToString{it.name};is ArtistItem->"Artista";is AlbumItem->listOfNotNull("Álbum",item.artists?.joinToString{it.name}?.takeIf{it.isNotBlank()},item.year?.toString()).joinToString(" · ");is PlaylistItem->listOfNotNull("Lista",item.author?.name).joinToString(" · ");else->""}
+                if(own.isNotEmpty()) item(key="own") {
+                    Column(Modifier.padding(bottom=8.dp)) {
+                        Text("En tu música",Modifier.padding(start=8.dp,top=2.dp,bottom=4.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f))
+                        own.forEach { o -> PlaylistContextMenu(songActions(o.song,null)) {
+                            OwnSongLine(o,o.song.id==currentId,palette.primary) {onRemember(o.song.toSong());player.play(o.song.toSong())}
+                        } }
+                    }
+                }
+                itemsIndexed(results,key={i,item->"$i:${item.id}"}) {i,item->
+                    val subtitle=when(item){is SongItem->"Canción · "+item.artists.joinToString{it.name};is ArtistItem->"Artista";is AlbumItem->listOfNotNull("Álbum",item.artists?.joinToString{it.name}?.takeIf{it.isNotBlank()},item.year?.toString()).joinToString(" · ");is PlaylistItem->listOfNotNull("Lista",item.author?.name).joinToString(" · ");else->""}.let{if(i==0 && topWhere!=null)"$it · En $topWhere" else it}
                     val open={onRemember(item);if(item is SongItem)player.play(item) else onOpen(item)}
                     if(i==0 && state.filter==Filter.All) {
                         val isCollection = item is AlbumItem || item is PlaylistItem
@@ -85,6 +98,19 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
                 }
             }
         }
+    }
+}
+
+/** Una canción tuya en una sola línea: carátula pequeña, título, artista y, al fondo, la lista donde está. */
+@Composable private fun OwnSongLine(own:OwnSong,current:Boolean,accent:Color,click:()->Unit) {
+    val h=own.song
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick=click).padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(32.dp).clip(RoundedCornerShape(7.dp))){LibraryArt(h.artwork,Modifier.fillMaxSize(),rounded=false)}
+        Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(h.title,Modifier.weight(1f,fill=false),style=OtoType.rowTitle,color=if(current)accent else Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(h.artist,Modifier.widthIn(max=130.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        Text(own.where,Modifier.widthIn(max=150.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.38f),maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 

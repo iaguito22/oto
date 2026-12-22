@@ -32,7 +32,7 @@ internal fun StemUpdate(player: DesktopPlayerConnection, prefs: Prefs, existing:
     val accent = palette.primary
     DialogWindow(onCloseRequest = ::close, title = "Oto · Separación vocal", resizable = false,
         undecorated = true, transparent = true,
-        state = rememberDialogState(width = 504.dp, height = 438.dp)) {
+        state = rememberDialogState(width = 504.dp, height = 520.dp)) {
         LaunchedEffect(window) {
             if (window.isShowing) {
                 window.toFront()

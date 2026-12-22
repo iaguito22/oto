@@ -128,6 +128,8 @@ class Crossfade(
     private val onFadeIn: (Float) -> Unit,
     /** Mezcla inteligente tipo Apple Music (curva S equal-power + cruce de graves). */
     private val smartMix: () -> Boolean = { true },
+    /** La que suena tiene que llegar a su final sin mezclarse (temporizador «al acabar la canción»). */
+    private val hold: () -> Boolean = { false },
     private val djActive: () -> Boolean = { false },
     /** Plan personalizado de transición para el ítem actual (p. ej. modo ADHD). */
     private val transitionPlan: (MediaItem, Long) -> TransitionPlan? = { _, _ -> null },
@@ -548,7 +550,7 @@ class Crossfade(
         if (pairKey == null || (preparedAnalysisFor != null && preparedAnalysisFor != pairKey)) {
             preparedAnalysisFor = null
         }
-        if (nextItem == null || pairKey == null || !mixNext(me.second, nextIndex)) {
+        if (nextItem == null || pairKey == null || hold() || !mixNext(me.second, nextIndex)) {
             mixAttempt.watch(null)
             stopTail()
             clearBridge()

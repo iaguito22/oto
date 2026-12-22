@@ -40,7 +40,10 @@ internal object AudioTap {
 
     /** Un trozo PCM estéreo s16le (4 bytes por fotograma) tal y como va a la línea. Sin bloqueo con la UI. */
     fun write(owner: Any, pcm: ByteArray, len: Int) {
-        if (!active || line !== owner) return
+        if (line !== owner) return
+        // Apagado solo se cuenta: al encenderlo a mitad de canción (el fondo vivo se reabre al destaparse), [read] sigue
+        // sabiendo qué está sonando. Sin contarlo, el visualizador iba adelantado lo que guarda la línea (~128 ms).
+        if (!active) { written += len / 4; return }
         val buf = ensureRing()
         var i = 0
         var w = written

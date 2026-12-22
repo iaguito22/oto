@@ -6,6 +6,7 @@ import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
 import androidx.compose.ui.window.application
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.YouTubeLocale
+import io.github.iaguito22.oto.LibraryVault
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.account.Account
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import timber.log.Timber
 import java.io.File
 import java.util.Locale
@@ -64,18 +66,22 @@ fun main() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val existingProfile = File(OtoDirs.filesDir, "datastore/oto.preferences_pb").isFile
-    val prefs = Prefs()
-    val account = Account(prefs, appScope)
+    val prefs = Prefs(vault = LibraryVault.default)
+    appScope.launch(Dispatchers.IO) { LibraryVault.default.keepDaily(prefs) }
+    val account = Account(prefs, appScope, secrets = desktopSecrets())
     val cloud = Cloud(prefs, account, appScope)
     val importer = Importer(prefs, appScope)
     val login = BrowserLogin(account, appScope)
     val plays = Plays(File(OtoDirs.filesDir, "plays.jsonl"))
     val djCatalog = YouTubeCatalog(File(OtoDirs.cacheDir, "dj"))
-    val lyricsStore = LyricsStore(File(OtoDirs.cacheDir, "lyrics"))
+    val lyricsDir = File(OtoDirs.cacheDir, "lyrics")
+    val lyricsStore = LyricsStore(lyricsDir, io.github.iaguito22.oto.lyrics.LyricsChoices(File(OtoDirs.filesDir, "letras.json"), legacy = File(lyricsDir, "desfases.json")))
     val downloads = DesktopDownloads(prefs, appScope)
     downloads.start()
     val player = DesktopPlayerConnection(prefs, plays, djCatalog, lyricsStore, downloads, appScope)
-    Runtime.getRuntime().addShutdownHook(Thread { player.closeStemSeparator() })
+    val resume = io.github.iaguito22.oto.desktop.playback.DesktopResume(player, OtoDirs.filesDir, appScope).also { it.start() }
+    val shutdown = Thread { resume.save(); appScope.cancel(); player.closeStemSeparator() }
+    Runtime.getRuntime().addShutdownHook(shutdown)
     io.github.iaguito22.oto.desktop.playback.VisualsBridge.attach(player)
     val menu = MenuController(appScope)
 
@@ -88,7 +94,8 @@ fun main() {
             appScope.launch(Dispatchers.IO) {
                 YouTube.visitorData()
                     .onSuccess {
-                        YouTube.visitorData = it
+                        // La sesión puede haber llegado entre medias (el llavero tardó en abrirse).
+                        if (account.session.value == null) YouTube.visitorData = it
                         visitor.putString("visitorData", it)
                     }
                     .onFailure { Timber.w(it, "No se pudo pedir visitorData en Desktop") }
@@ -110,13 +117,16 @@ fun main() {
     }
 
     prepareDesktopWindows()
-    application {
+    application(exitProcessOnExit = false) {
         val updates = rememberDesktopUpdates(prefs, ::exitApplication)
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides ErrorLog.windows, LocalDesktopUpdate provides updates) {
             if (ShellMode.startedSingle) SingleDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication, existingProfile)
             else ModularDesktop(player, prefs, menu, importer, account, cloud, login, downloads, lyricsStore, ::exitApplication, existingProfile)
         }
     }
+    // El proveedor WebGPU aún puede estar en OrtSession.run. Drenarlo antes de que la JVM descargue las DLL.
+    if (Runtime.getRuntime().removeShutdownHook(shutdown)) shutdown.run()
+    kotlin.system.exitProcess(0)
 }
 
 private fun prepareDesktopWindows() {

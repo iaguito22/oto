@@ -78,6 +78,7 @@ import io.github.iaguito22.oto.importer.Matcher
 import io.github.iaguito22.oto.importer.SourceList
 import io.github.iaguito22.oto.importer.Spotify
 import io.github.iaguito22.oto.importer.YouTubeImport
+import io.github.iaguito22.oto.importer.importFailure
 import io.github.iaguito22.oto.importer.YouTubeLink
 import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
@@ -101,6 +102,7 @@ fun importSummary(s: ImportState, source: ImportSource = ImportSource.Spotify): 
         }
         is ImportState.Done -> if (s.source != source) idle else {
             if (s.stopped) "Parado a medias: ${num(s.songs)} canciones guardadas"
+            else if (s.unreachable > 0) "A medias: faltan ${num(s.unreachable)} canciones por la conexión"
             else if (s.failed.isNotEmpty()) "Sin importar: ${s.failed.size} listas"
             else "Hecho: ${lists(s.lists)} y ${num(s.songs)} canciones"
         }
@@ -238,7 +240,7 @@ fun Import(onBack: () -> Unit, onLists: () -> Unit, youtube: Boolean = false) {
                 }
                 Step.Running -> (state as? ImportState.Running)?.let { Progress(it, onStop = importer::stop, onLists = onLists) }
                 Step.Done -> (state as? ImportState.Done)?.let {
-                    Summary(it, onRetry = { requestImport(it.retryLists()) }, onLists = { importer.dismiss(); onLists() }, onMore = importer::dismiss)
+                    Summary(it, onRetry = importer::retry, onLists = { importer.dismiss(); onLists() }, onMore = importer::dismiss)
                 }
             }
         }
@@ -483,6 +485,7 @@ private fun Progress(s: ImportState.Running, onStop: () -> Unit, onLists: () -> 
             if (right.isNotEmpty()) Text(right, style = OtoType.rowSub, color = c.textMuted)
         }
         if (s.missing > 0) Text("${num(s.missing)} sin encontrar", style = OtoType.rowSub, color = c.textMuted)
+        if (s.unreachable > 0) Text("${num(s.unreachable)} sin buscar por la conexión", style = OtoType.rowSub, color = c.textMuted)
         if (s.savedLists > 0) {
             Spacer(Modifier.height(4.dp))
             Text("${lists(s.savedLists)} ya en Tus listas — puedes empezar a escucharlas", style = OtoType.rowSub, color = c.accent)
@@ -516,7 +519,7 @@ private fun Summary(s: ImportState.Done, onRetry: () -> Unit, onLists: () -> Uni
                 )
                 Spacer(Modifier.height(Space.md))
                 if (s.failed.isNotEmpty()) {
-                    Text("No se pudieron importar: " + s.failed.joinToString { it.name }, style = OtoType.rowSub, color = c.text)
+                    Text(importFailure(s), style = OtoType.rowSub, color = c.text)
                     Pill("Reintentar las fallidas", onRetry, icon = R.drawable.ic_check)
                     Spacer(Modifier.height(8.dp))
                 }

@@ -1,0 +1,11 @@
+<!-- Sin carátula: una nota sobre gris, cuadrada como una carátula. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="160dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path android:fillColor="#FF2A2A2D" android:pathData="M0,0h72v72h-72z" />
+    <group android:translateX="24" android:translateY="24">
+        <path android:fillColor="#66FFFFFF" android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55c-2.21,0 -4,1.79 -4,4s1.79,4 4,4s4,-1.79 4,-4V7h4V3H12Z" />
+    </group>
+</vector>

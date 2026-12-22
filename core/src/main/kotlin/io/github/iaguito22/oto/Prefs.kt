@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -40,6 +42,8 @@ private val SORT_FLIPPED = stringSetPreferencesKey("sort_flipped")
 private val PINNED = stringSetPreferencesKey("pinned")
 private val FOLDERS = stringSetPreferencesKey("folders")
 private val SPOTS = stringPreferencesKey("shelf_spots")
+/** Las que borraste a propósito (sus ids, la última al final): solo esos borrados viajan a tus otros dispositivos. */
+private val DELETED_LISTS = stringPreferencesKey("deleted_lists")
 private val CLOUD = stringPreferencesKey("cloud")
 private val CLOUD_SELECTION = stringPreferencesKey("cloud_selection")
 private val QUALITY = stringPreferencesKey("audio_quality")
@@ -67,7 +71,11 @@ private val DOWNLOAD_LISTS = stringSetPreferencesKey("download_lists")
 private val DOWNLOAD_SONGS = stringPreferencesKey("download_songs")
 
 /** Datos mínimos para guardar una lista importada en lote con [Prefs.importPlaylists]. */
-data class ImportedPlaylist(val from: String, val name: String, val songs: List<Heard>, val at: Int, val folder: String? = null)
+data class ImportedPlaylist(
+    val from: String, val name: String, val songs: List<Heard>, val at: Int, val folder: String? = null,
+    /** Completa una que se guardó a medias en esta misma importación: en el orden de origen y sin quitar lo que le hayas añadido. */
+    val completing: Boolean = false,
+)
 
 /** Lo que se fija arriba en Tus listas: el id de una lista o «d:» y el nombre de una carpeta. */
 fun pinKey(list: LocalPlaylist) = list.folder?.let { "d:$it" } ?: list.id
@@ -85,6 +93,9 @@ enum class SmartMixMode(val label: String) {
     fun enabled(isFastDj: Boolean) = this == Always || (this == FastDj && isFastDj)
     fun enabled(djMode: DjMode?) = this == Always || (this == FastDj && (djMode == DjMode.Adhd || djMode == DjMode.Club))
 }
+
+/** De fábrica, también en listas y radio (Iago, 22/12); antes, solo en el DJ. Hace falta el modelo descargado. */
+val DEFAULT_STEM_MIX = StemMixMode.Always
 
 /** Uso de IA local (MDX-Net ONNX) para separar voz e instrumental en transiciones y mashups. */
 enum class StemMixMode(val label: String) {
@@ -153,6 +164,8 @@ class Prefs(
             override suspend fun cleanUp() { mainStore.edit { it.remove(PLAYLISTS) } }
         })
     },
+    /** Copias en este dispositivo. Null solo en pruebas con almacenes propios. */
+    val vault: LibraryVault? = null,
 ) {
     // Las listas, Me gusta y el historial se decodifican una vez por cambio y se comparten: antes cada pantalla y
     // servicio que los miraba decodificaba por su cuenta los megas de JSON de tus listas (cuatro veces al abrir la app).
@@ -248,7 +261,7 @@ class Prefs(
 
     /** Modo de separación vocal con IA local (MDX-Net ONNX). */
     val stemMixMode: Flow<StemMixMode> = store.data.map { preferences ->
-        StemMixMode.entries.firstOrNull { it.name == preferences[STEM_MIX_MODE] } ?: StemMixMode.DjOnly
+        StemMixMode.entries.firstOrNull { it.name == preferences[STEM_MIX_MODE] } ?: DEFAULT_STEM_MIX
     }.distinctUntilChanged()
 
     /** Solo en la primera apertura tras actualizar. Las instalaciones nuevas tienen su bienvenida. */
@@ -394,7 +407,7 @@ class Prefs(
 
     /** Las canciones descargadas una a una, la última primero. */
     val downloadSongs: Flow<List<Heard>> = kotlinx.coroutines.flow.merge(
-        store.data.map { it[DOWNLOAD_SONGS] }.distinctUntilChanged().map(::decode),
+        store.data.map { it[DOWNLOAD_SONGS] }.distinctUntilChanged().map { decode(it) },
         downloadSongsLocal,
     ).distinctUntilChanged().flowOn(Dispatchers.Default).shareIn(shared, kotlinx.coroutines.flow.SharingStarted.Eagerly, 1)
 
@@ -436,7 +449,7 @@ class Prefs(
         }
     }
 
-    val history: Flow<List<Heard>> = store.data.map { it[HISTORY] }.distinctUntilChanged().map(::decode)
+    val history: Flow<List<Heard>> = store.data.map { it[HISTORY] }.distinctUntilChanged().map { decode(it) }
         .flowOn(Dispatchers.Default).shareIn(shared, SharingStarted.Eagerly, 1)
 
     /** La más reciente primero, sin repetidas, hasta [HISTORY_SIZE]. */
@@ -450,7 +463,7 @@ class Prefs(
     // ---- Me gusta ----
 
     /** La última que te gustó, la primera. */
-    val liked: Flow<List<Heard>> = store.data.map { it[LIKED] }.distinctUntilChanged().map(::decode)
+    val liked: Flow<List<Heard>> = store.data.map { it[LIKED] }.distinctUntilChanged().map { decodeLiked(it) }
         .flowOn(Dispatchers.Default).shareIn(shared, SharingStarted.Eagerly, 1)
 
     val likedIds: Flow<Set<String>> = liked.map { l -> l.mapTo(HashSet()) { it.id } }
@@ -462,7 +475,7 @@ class Prefs(
     /** Entra la primera o sale. */
     suspend fun setLiked(h: Heard, on: Boolean) {
         store.edit { p ->
-            val rest = decode(p[LIKED]).filter { it.id != h.id }
+            val rest = decodeLiked(p[LIKED]).filter { it.id != h.id }
             p[LIKED] = encode(if (on) listOf(h) + rest else rest)
             recordLikes(p, listOf(h.id), on)
         }
@@ -472,7 +485,7 @@ class Prefs(
     suspend fun setLikedAll(songs: List<Heard>, on: Boolean) {
         store.edit { p ->
             val ids = songs.mapTo(HashSet()) { it.id }
-            val rest = decode(p[LIKED]).filter { it.id !in ids }
+            val rest = decodeLiked(p[LIKED]).filter { it.id !in ids }
             p[LIKED] = encode(if (on) songs.distinctBy { it.id } + rest else rest)
             recordLikes(p, ids, on)
         }
@@ -486,7 +499,7 @@ class Prefs(
 
     private suspend fun mergeLiked(songs: List<Heard>, respectRemovals: Boolean) {
         store.edit { p ->
-            val list = decode(p[LIKED])
+            val list = decodeLiked(p[LIKED])
             val have = list.mapTo(HashSet()) { it.id }
             val changes = decodeLikeChanges(p[LIKE_CHANGES])
             val added = songs.filter { (!respectRemovals || changes[it.id]?.on != false) && have.add(it.id) }
@@ -499,7 +512,7 @@ class Prefs(
     suspend fun toggleLike(h: Heard): Boolean {
         var now = false
         store.edit { p ->
-            val list = decode(p[LIKED])
+            val list = decodeLiked(p[LIKED])
             now = list.none { it.id == h.id }
             p[LIKED] = encode(if (now) listOf(h) + list else list.filter { it.id != h.id })
             recordLikes(p, listOf(h.id), now)
@@ -519,11 +532,16 @@ class Prefs(
     }
 
     private fun decodeLikeChanges(raw: String?): Map<String, LikeChange> {
-        val json = JSONObject(raw ?: "{}")
-        return json.keys().asSequence().associateWith { id ->
-            val change = json.getJSONObject(id)
-            LikeChange(change.getLong("t"), change.getString("d"), change.getBoolean("on"))
+        val json = runCatching { JSONObject(raw ?: return emptyMap()) }.getOrNull()
+        val out = HashMap<String, LikeChange>()
+        json?.keys()?.forEach { id ->
+            runCatching {
+                val change = json.getJSONObject(id)
+                out[id] = LikeChange(change.getLong("t"), change.getString("d"), change.getBoolean("on"))
+            }
         }
+        if (json == null || out.size != json.length()) vault?.setAside("decisiones", raw!!.toByteArray())
+        return out
     }
 
     private fun encodeLikeChanges(changes: Map<String, LikeChange>): String = JSONObject().apply {
@@ -552,6 +570,9 @@ class Prefs(
     // Decodificar varios megas de JSON no puede ir en el hilo de la interfaz.
     val playlists: Flow<List<LocalPlaylist>> = lists.data.map { it[PLAYLISTS] }.distinctUntilChanged().map(::decodeLists)
         .flowOn(Dispatchers.Default).shareIn(shared, SharingStarted.Eagerly, 1)
+
+    /** Las listas tal como están guardadas ahora: [playlists] puede ir un instante por detrás de lo recién escrito. */
+    suspend fun storedPlaylists(): List<LocalPlaylist> = withContext(Dispatchers.Default) { decodeLists(lists.data.first()[PLAYLISTS]) }
 
     /** Los ids de todo lo que está en alguna de tus listas: para saber al momento si una canción está guardada. */
     val listedIds: Flow<Set<String>> = playlists.map { l -> l.flatMapTo(HashSet()) { p -> p.songs.map { it.id } } }
@@ -583,7 +604,9 @@ class Prefs(
                 val idx = current.indexOfFirst { it.from == item.from }
                 if (idx >= 0) {
                     val prev = current[idx]
-                    current[idx] = if (merge) {
+                    current[idx] = if (item.completing) {
+                        prev.copy(songs = (clean + prev.songs).distinctBy { it.id })
+                    } else if (merge) {
                         prev.copy(songs = (prev.songs + clean).distinctBy { it.id })
                     } else {
                         prev.copy(name = item.name, songs = clean, folder = item.folder ?: prev.folder)
@@ -608,7 +631,7 @@ class Prefs(
     suspend fun renamePlaylist(id: String, name: String) = editLists { l -> l.map { if (it.id == id) it.copy(name = name.trim()) else it } }
 
     suspend fun deletePlaylist(id: String) {
-        editLists { l -> l.filter { it.id != id } }
+        editLists(deleting = id) { l -> l.filter { it.id != id } }
         renamePin(id, null)
         renamePlaylistMode(id, null)
         setDownloadList(id, false)
@@ -716,6 +739,55 @@ class Prefs(
         }
     }
 
+    // ---- Copias en este dispositivo (ver LibraryVault) ----
+
+    suspend fun libraryCopy(): LibraryCopy {
+        val now = linkedLibrarySnapshot()
+        return LibraryCopy(System.currentTimeMillis(), now.lists, now.likes, now.folders, now.pinned, now.flipped, history.first())
+    }
+
+    /** Lo que volvería con [copy]: listas que ya no están, canciones que faltan en las que sí y Me gusta que no quitaste tú. */
+    suspend fun missingFrom(copy: LibraryCopy): LibraryRestore = missing(copy, linkedLibrarySnapshot())
+
+    private fun missing(copy: LibraryCopy, now: io.github.iaguito22.oto.remote.LinkedLibraryState): LibraryRestore {
+        val byId = now.lists.associateBy { it.id }
+        val songs = LinkedHashMap<String, List<Heard>>()
+        copy.lists.forEach { old ->
+            val have = byId[old.id]?.songs?.mapTo(HashSet()) { it.id } ?: return@forEach
+            old.songs.filter { have.add(it.id) }.takeIf { it.isNotEmpty() }?.let { songs[old.id] = it }
+        }
+        val liked = now.likes.mapTo(HashSet()) { it.id }
+        return LibraryRestore(
+            copy.lists.filter { it.id !in byId }.distinctBy { it.id }, songs,
+            copy.liked.filter { now.likeChanges[it.id]?.on != false && liked.add(it.id) },
+        )
+    }
+
+    /** Solo añade: nada de lo que tienes ahora se quita ni se reordena. Devuelve lo que ha vuelto, para [undoRestore]. */
+    suspend fun restoreCopy(copy: LibraryCopy): LibraryRestore {
+        val back = missingFrom(copy)
+        if (back.isEmpty) return back
+        vault?.save(libraryCopy(), before = true)
+        val ids = back.lists.mapTo(HashSet()) { it.id }
+        restore(back.lists, back.lists.mapNotNullTo(HashSet()) { it.folder }, copy.pinned.filterTo(HashSet()) { it in ids }, copy.flipped.filterTo(HashSet()) { it in ids })
+        if (back.songs.isNotEmpty()) editLists { l ->
+            l.map { p ->
+                val have = p.songs.mapTo(HashSet()) { it.id }
+                p.copy(songs = p.songs + back.songs[p.id].orEmpty().filter { have.add(it.id) })
+            }
+        }
+        if (back.likes.isNotEmpty()) restoreLiked(back.likes)
+        return back
+    }
+
+    suspend fun undoRestore(back: LibraryRestore) {
+        back.lists.forEach { deletePlaylist(it.id) }
+        if (back.songs.isNotEmpty()) editLists { l ->
+            l.map { p -> back.songs[p.id]?.let { gone -> val ids = gone.mapTo(HashSet()) { it.id }; p.copy(songs = p.songs.filter { it.id !in ids }) } ?: p }
+        }
+        if (back.likes.isNotEmpty()) setLikedAll(back.likes, false)
+    }
+
     @Volatile private var listsRawCache: Pair<String?, List<LocalPlaylist>>? = null
     @Volatile private var likedRawCache: Pair<String?, List<Heard>>? = null
     @Volatile private var listsDigestCache: Pair<String?, String?>? = null
@@ -756,13 +828,14 @@ class Prefs(
 
     suspend fun linkedLibrarySnapshot(): io.github.iaguito22.oto.remote.LinkedLibraryState {
         val p = store.data.first()
-        val rawLists = lists.data.first()[PLAYLISTS]
+        val listPrefs = lists.data.first()
+        val rawLists = listPrefs[PLAYLISTS]
         val rawLiked = p[LIKED]
         val decodedLists = listsRawCache?.takeIf { it.first === rawLists }?.second
             ?: decodeLists(rawLists).also { listsRawCache = rawLists to it }
         val decodedLiked = likedRawCache?.takeIf { it.first === rawLiked }?.second
-            ?: decode(rawLiked).also { likedRawCache = rawLiked to it }
-        return io.github.iaguito22.oto.remote.LinkedLibraryState(decodedLists, decodedLiked, p[FOLDERS].orEmpty(), p[PINNED].orEmpty(), p[SORT_FLIPPED].orEmpty(), decodeLikeChanges(p[LIKE_CHANGES]))
+            ?: decodeLiked(rawLiked).also { likedRawCache = rawLiked to it }
+        return io.github.iaguito22.oto.remote.LinkedLibraryState(decodedLists, decodedLiked, p[FOLDERS].orEmpty(), p[PINNED].orEmpty(), p[SORT_FLIPPED].orEmpty(), decodeLikeChanges(p[LIKE_CHANGES]), deletedLists(listPrefs))
     }
 
     /** Comparar dentro de cada transacción conserva cambios locales hechos durante la recepción. */
@@ -774,41 +847,58 @@ class Prefs(
         if (!applied) return false
         applied = false
         store.edit { p ->
-            if (decode(p[LIKED]) == expected.likes && decodeLikeChanges(p[LIKE_CHANGES]) == expected.likeChanges && p[FOLDERS].orEmpty() == expected.folders && p[PINNED].orEmpty() == expected.pinned && p[SORT_FLIPPED].orEmpty() == expected.flipped) {
-                p[LIKED] = songsJson(likes).toString(); p[FOLDERS] = folders; p[PINNED] = pinned; p[SORT_FLIPPED] = flipped; applied = true
+            if (decodeLiked(p[LIKED]) == expected.likes && decodeLikeChanges(p[LIKE_CHANGES]) == expected.likeChanges && p[FOLDERS].orEmpty() == expected.folders && p[PINNED].orEmpty() == expected.pinned && p[SORT_FLIPPED].orEmpty() == expected.flipped) {
+                p[LIKED] = encode(likes); p[FOLDERS] = folders; p[PINNED] = pinned; p[SORT_FLIPPED] = flipped; applied = true
                 p[LIKE_CHANGES] = encodeLikeChanges(likeChanges)
             }
         }
         return applied
     }
 
-    private suspend fun editLists(f: (List<LocalPlaylist>) -> List<LocalPlaylist>) {
-        lists.edit { p -> p[PLAYLISTS] = encodeLists(f(decodeLists(p[PLAYLISTS]))) }
+    /** [deleting]: la lista que se está borrando a propósito. En la misma escritura, para que nunca falte sin explicación. */
+    private suspend fun editLists(deleting: String? = null, f: (List<LocalPlaylist>) -> List<LocalPlaylist>) {
+        lists.edit { p ->
+            val next = f(decodeLists(p[PLAYLISTS]))
+            p[PLAYLISTS] = encodeLists(next)
+            val gone = deletedLists(p)
+            if (deleting != null || gone.isNotEmpty()) {
+                val present = next.mapTo(HashSet()) { it.id }
+                val now = (gone - deleting + deleting).filterNotNull().filter { it !in present }.takeLast(DELETED_SIZE)
+                if (now != gone.toList()) p[DELETED_LISTS] = now.joinToString("\n")
+            }
+        }
     }
+
+    private fun deletedLists(p: Preferences): Set<String> = p[DELETED_LISTS]?.split('\n')?.filterTo(LinkedHashSet()) { it.isNotEmpty() }.orEmpty()
 
     // Las canciones de cada lista van dentro del mismo JSON, sin pasar a texto y volver a leerlo (eso duplicaba el
     // trabajo con miles de canciones).
-    private fun encodeLists(list: List<LocalPlaylist>) = JSONArray().apply {
-        list.forEach { put(JSONObject().put("id", it.id).put("n", it.name).put("s", songsJson(it.songs)).put("f", it.from).put("d", it.folder)) }
-    }.toString()
+    private fun encodeLists(list: List<LocalPlaylist>) = LibraryJson.lists(list).toString()
 
-    private fun decodeLists(s: String?): List<LocalPlaylist> = traced("oto.decodeLists") { decodeListsRaw(s) }
-
-    private fun decodeListsRaw(s: String?): List<LocalPlaylist> = runCatching {
-        val a = JSONArray(s ?: return emptyList())
-        (0 until a.length()).map { i ->
-            val o = a.getJSONObject(i)
-            LocalPlaylist(o.getString("id"), o.optString("n"), runCatching { songs(o.optJSONArray("s")) }.getOrDefault(emptyList()), o.optString("f").ifEmpty { null }, o.optString("d").ifEmpty { null })
-        }
-    }.getOrDefault(emptyList())
-
-    private fun encode(list: List<Heard>) = songsJson(list).toString()
-
-    private fun songsJson(list: List<Heard>) = JSONArray().apply {
-        list.forEach { put(JSONObject().put("id", it.id).put("t", it.title).put("a", it.artist).put("i", it.artwork).put("ai", it.artistId)) }
+    /**
+     * Lo que se pueda leer. Todo cambio escribe lo leído encima, así que lo ilegible se guarda antes aparte; y si no se
+     * lee nada, vale la última copia.
+     */
+    private fun decodeLists(s: String?): List<LocalPlaylist> = traced("oto.decodeLists") {
+        val read = LibraryJson.readLists(s)
+        if (read.damaged) vault?.setAside("listas", s!!.toByteArray())
+        if (read.unreadable) vault?.newest()?.lists.orEmpty() else read.value
     }
 
-    private fun decode(s: String?): List<Heard> = runCatching { songs(JSONArray(s ?: return emptyList())) }.getOrDefault(emptyList())
+    private fun encode(list: List<Heard>) = LibraryJson.songs(list).toString()
+
+    private fun decode(s: String?): List<Heard> {
+        val read = LibraryJson.readSongs(s)
+        if (read.damaged) vault?.setAside("canciones", s!!.toByteArray())
+        return read.value
+    }
+
+    /** Me gusta: como [decode], pero si no se lee nada vale la última copia. */
+    private fun decodeLiked(s: String?): List<Heard> {
+        val read = LibraryJson.readSongs(s)
+        if (read.damaged) vault?.setAside("me-gusta", s!!.toByteArray())
+        return if (read.unreadable) vault?.newest()?.liked.orEmpty() else read.value
+    }
 
     private fun encodeModes(modes: Map<String, PlaylistMode>): String = JSONObject().apply {
         modes.forEach { (k, m) -> put(k, "${if (m.shuffle) 1 else 0}:${m.loop.name}") }
@@ -825,12 +915,27 @@ class Prefs(
         }
     }.getOrDefault(emptyMap())
 
-    private fun songs(a: JSONArray?): List<Heard> = if (a == null) emptyList() else (0 until a.length()).map { i ->
-        val o = a.getJSONObject(i)
-        Heard(o.getString("id"), o.optString("t"), o.optString("a"), o.optString("i").ifEmpty { null }, o.optString("ai").ifEmpty { null })
-    }
-
     private companion object {
         const val HISTORY_SIZE = 50
+        const val DELETED_SIZE = 500
     }
+}
+
+/**
+ * Lo que se pone en un almacén que no se puede leer: la biblioteca de la última copia, si la hay. Sin esto, DataStore
+ * falla en cada lectura y Oto no vuelve a abrir.
+ */
+internal fun recoveredPreferences(name: String, copy: LibraryCopy?): Preferences {
+    val p = emptyPreferences().toMutablePreferences()
+    if (copy == null) return p
+    when (name) {
+        "oto_lists" -> p[PLAYLISTS] = LibraryJson.lists(copy.lists).toString()
+        "oto" -> {
+            p[LIKED] = LibraryJson.songs(copy.liked).toString()
+            p[HISTORY] = LibraryJson.songs(copy.history).toString()
+            p[FOLDERS] = copy.folders; p[PINNED] = copy.pinned; p[SORT_FLIPPED] = copy.flipped
+            p[TUTORIAL_DONE] = true
+        }
+    }
+    return p
 }

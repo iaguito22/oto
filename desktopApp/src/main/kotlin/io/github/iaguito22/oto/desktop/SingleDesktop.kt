@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material.icons.Icons
@@ -98,11 +99,13 @@ import androidx.compose.ui.zIndex
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.account.*
 import io.github.iaguito22.oto.desktop.playback.*
+import io.github.iaguito22.oto.desktop.ui.awaitUiTick
 import io.github.iaguito22.oto.desktop.ui.*
 import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.collectionPlayback
 import io.github.iaguito22.oto.playback.toggleCollection
 import io.github.iaguito22.oto.importer.Importer
+import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.ui.menu.MenuController
@@ -143,6 +146,17 @@ private val FloatingScrollEnd = DockHeight + 24.dp
 private val RailNarrow = 72.dp
 private val Gap = 12.dp
 private val CenterMin = 440.dp
+
+/**
+ * Aire entre los paneles y alrededor de ellos (#13). En una ventana suelta, el justo; maximizada crece con el ancho útil
+ * ([width], ya sin la escala): a pantalla completa los paneles se veían enormes y pegados.
+ */
+internal fun panelGap(width: Dp, maximized: Boolean): Dp = when {
+    !maximized -> Gap
+    width < 1400.dp -> androidx.compose.ui.unit.lerp(14.dp, 24.dp, ((width - 900.dp) / 500.dp).coerceIn(0f, 1f))
+    else -> androidx.compose.ui.unit.lerp(24.dp, 36.dp, ((width - 1400.dp) / 800.dp).coerceIn(0f, 1f))
+}
+
 /** Ancho con el que el dock entra entero (todo visible) dentro del panel central. */
 /** 8 + 196 + 230 + 196 + 8: lo que pide el propio dock para que todo quepa con el título legible. */
 private val DockFitWidth = 640.dp
@@ -184,7 +198,7 @@ private fun Modifier.island() = clip(IslandShape).background(PanelColor).border(
 /** Sube al salir el puntero de la ventana o al perder el foco: los hovers se reinician y no se quedan encendidos. */
 internal val LocalHoverEpoch = compositionLocalOf { 0 }
 /** Verdadero tras usar el teclado (Tab, flechas, Intro); falso al pulsar con el ratón. El anillo de foco solo se ve con teclado. */
-private val LocalKeyboardNav = compositionLocalOf { false }
+internal val LocalKeyboardNav = compositionLocalOf { false }
 
 private val BackdropVignette = Brush.radialGradient(listOf(Color(0x260E0E0E), Color(0x8C0E0E0E)), radius = 1400f)
 
@@ -192,6 +206,9 @@ private val BackdropVignette = Brush.radialGradient(listOf(Color(0x260E0E0E), Co
 private val MiniBackdropBoostFilter: ColorFilter = ColorFilter.colorMatrix(
     ColorMatrix(floatArrayOf(1.48f, 0f, 0f, 0f, 0f, 0f, 1.48f, 0f, 0f, 0f, 0f, 0f, 1.48f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)),
 )
+
+private val MiniVeil = Brush.horizontalGradient(0f to Color.Transparent, .3f to Color.Black.copy(.26f), .7f to Color.Black.copy(.26f), 1f to Color.Transparent)
+private val MiniFloor = Brush.verticalGradient(.45f to Color.Transparent, 1f to Color.Black.copy(.30f))
 
 /** Biblioteca, contenido, ahora suena y dock en un mismo marco. La letra y las hojas se abren dentro de la ventana. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -205,7 +222,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val kv = remember { OtoDirs.keyValue("modular_windows") }
     val uiScope = rememberCoroutineScope()
     var deviceRevision by remember { mutableIntStateOf(0) }
-    val devices = remember(deviceRevision) { DeviceConnection(player, prefs, account, uiScope) }
+    val devices = remember(deviceRevision) { DeviceConnection(player, prefs, account, uiScope, lyricsStore) }
     DisposableEffect(devices) { onDispose { devices.close() } }
     val initial = remember { restoredSingleBounds(kv) }
     val state = rememberWindowState(position = initial.first, size = initial.second)
@@ -251,19 +268,16 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val playlists by prefs.playlists.collectAsState(initial = emptyList())
     val folders by prefs.folders.collectAsState(initial = emptySet())
     val flipped by prefs.sortFlipped.collectAsState(initial = emptySet())
+    val pinnedLists by prefs.pinned.collectAsState(initial = emptySet())
+    val showRemaining by prefs.showRemaining.collectAsState(initial = false)
+    val libraryMenus = remember { LibraryMenus() }
     val session by account.session.collectAsState()
     val menuState by menu.state.collectAsState()
     val isLiked = now.id != null && now.id in likedIds
     val saved = isLiked || (now.id != null && now.id in listedIds)
     var shown by remember { mutableStateOf(true) }
     val drawing = shown && !state.isMinimized
-    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
-    LaunchedEffect(ramSaver) { RamSaver.apply(ramSaver) }
-    val extrasOnScreen = rememberExtrasOnScreen()
-    LaunchedEffect(ramSaver, drawing, extrasOnScreen) {
-        if (RamSaverRules.trimWhileHidden(ramSaver, !drawing, extrasOnScreen)) RamSaver.whileHidden()
-        else if (!ramSaver && !drawing && !extrasOnScreen) RamSaver.whileHiddenGentle()
-    }
+    val ramSaver = rememberRamSaver(prefs, windowsHidden = !drawing)
     var artworkBackground by remember { mutableStateOf(kv.getString("artwork_background") != "false") }
     var backdropOpacity by remember { mutableFloatStateOf(kv.getString("artwork_opacity")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f) }
     var lyricsScale by remember { mutableFloatStateOf(kv.getString("lyrics_scale")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(.8f, 2f) ?: 1.2f) }
@@ -446,14 +460,19 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     fun adjustVolume(delta: Float) {
         if (mirrored != null) setVolume((mobileVolume ?: remoteLevel) + delta) else player.adjustVolume(delta)
     }
-    // Pulsar el altavoz silencia; volver a pulsarlo recupera el volumen de antes.
+    // Pulsar el altavoz silencia; volver a pulsarlo recupera el volumen de antes, también si se bajó a cero con la barra o la rueda.
     // Cada salida (este PC o el móvil seguido) recuerda su propio volumen.
+    val unmuteKey = if (mirrored == null) "single_unmute" else "single_unmute_mobile"
+    LaunchedEffect(unmuteKey, level) {
+        if (level <= 0f) return@LaunchedEffect
+        delay(500) // solo cuenta donde se queda, no lo que cruza al bajar
+        kv.putString(unmuteKey, level.toString())
+    }
     fun toggleMute() {
-        val key = if (mirrored == null) "single_unmute" else "single_unmute_mobile"
         if (level > 0f) {
-            kv.putString(key, level.toString())
+            kv.putString(unmuteKey, level.toString())
             setVolume(0f)
-        } else setVolume(kv.getString(key)?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(1f) ?: .5f)
+        } else setVolume(kv.getString(unmuteKey)?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(1f) ?: .5f)
     }
     fun openDevices() {
         keepWorkspaceFocus()
@@ -597,7 +616,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             if (!nativeFrame || !shown) return@LaunchedEffect
             val rounded = !isZoomed(window) && !isArranged(window) && state.placement == WindowPlacement.Floating
             // Los radios comparten centro con el panel interior cuando hay un margen completo.
-            val radius = if (mini) MiniRadius else IslandRadius + Gap
+            val radius = if (mini) MiniRadius else WindowRadius
             setSingleWindowRounded(window, if (rounded) (radius.value * SingleScale * windowScale(window)).roundToInt() else null)
         }
         fun maximized() = isZoomed(window) || state.placement == WindowPlacement.Maximized
@@ -729,7 +748,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
             LaunchedEffect(windowFocused) { if (!windowFocused) hoverEpoch++ }
             CompositionLocalProvider(LocalContentColor provides Color(0xFFEDEDED), LocalHoverEpoch provides hoverEpoch, LocalKeyboardNav provides keyboardNav,
-                LocalDesktopShortcutCapture provides shortcutCapture,
+                LocalDesktopShortcutCapture provides shortcutCapture, LocalButtonTips provides !mini,
                 LocalDensity provides Density(baseDensity.density * SingleScale, baseDensity.fontScale)) {
                 Box(Modifier.fillMaxSize().drawWithContent {
                     val fade = miniFade.value
@@ -762,11 +781,14 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                             }
                         }
                     }
-                    val inset = if (mini) 0.dp else Gap
+                    // El tamaño cambia al maximizar y al restaurar: con él se vuelve a mirar cómo está la ventana.
+                    val spacious = remember(window, nativeFrame, shown, mini, state.size, state.placement) { !mini && maximized() }
+                    val gap = panelGap((state.size.width.value / SingleScale).dp, spacious)
+                    val inset = if (mini) 0.dp else gap
                     BoxWithConstraints(Modifier.fillMaxSize().padding(inset).focusRequester(workspaceFocus).focusGroup()) {
                         val totalWidth = maxWidth
                         // El centro conserva su espacio. La biblioteca cede antes que el panel de reproducción.
-                        val sideRoom = totalWidth - Gap * 2 - CenterMin
+                        val sideRoom = totalWidth - gap * 2 - CenterMin
                         val bothFit = sideRoom >= 520.dp
                         val rightShown = rightOpen && sideRoom >= RailNarrow + 280.dp
                         val libShown = libraryWide && sideRoom >= 240.dp + (if (rightShown) 280.dp else RailNarrow)
@@ -787,10 +809,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                         // El dock flota encima: dentro del panel central si cabe entero; si no, a lo ancho de la ventana.
                         // El dock va centrado sobre el panel central con su ancho. Si no cabe entero, ocupa solo
                         // el mínimo que necesita (sin esconder nada) y se sale por los lados lo justo.
-                        val centerWidth = totalWidth - animatedLib - animatedRight - Gap * 2
+                        val centerWidth = totalWidth - animatedLib - animatedRight - gap * 2
                         val regularDockWidth = maxOf(centerWidth - DockInset * 2, DockFitWidth).coerceAtMost(totalWidth)
                         val dockWidth = if (mini) totalWidth else regularDockWidth
-                        val centerMiddle = animatedLib + Gap + centerWidth / 2
+                        val centerMiddle = animatedLib + gap + centerWidth / 2
                         val regularDockX = (centerMiddle - regularDockWidth / 2).coerceIn(0.dp, (totalWidth - regularDockWidth).coerceAtLeast(0.dp))
                         val dockX = if (mini) 0.dp else regularDockX
                         val dockLift = if (mini) 0.dp else DockInset
@@ -877,27 +899,18 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     }
                                 }
                             }
-                        }, verticalArrangement = Arrangement.spacedBy(Gap)) {
+                        }, verticalArrangement = Arrangement.spacedBy(gap)) {
                             // Ambos extremos reservan el mismo ancho para mantener centrado el buscador.
                             if (!mini) Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Row(Modifier.width(116.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
                                     TopButton(Icons.Outlined.Settings, "Ajustes") { goSection(4) }
-                                    val letter = (session?.name?.firstOrNull() ?: 'O').uppercaseChar().toString()
-                                    val profileSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
-                                    val profileHover by profileSource.collectIsHoveredAsState()
-                                    Box(Modifier.size(32.dp).clip(CircleShape)
-                                        .background(if (profileHover) Color.White.copy(.14f) else Color.Transparent)
-                                        .pointerHoverIcon(PointerIcon.Hand).clickable(profileSource, null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Cuenta") { goSection(5) },
-                                        contentAlignment = Alignment.Center) {
-                                        if (session == null) Icon(Icons.Rounded.PersonOutline, "Cuenta", Modifier.size(18.dp), tint = Color.White.copy(.8f))
-                                        else Text(letter, style = OtoType.rowTitle, color = Color.White)
-                                    }
+                                    AccountButton(session != null, session?.name.orEmpty(), session?.photo, accent) { goSection(5) }
                                     DesktopUpdateButton(accent, size = 32.dp)
                                 }
                                 SingleDragArea(Modifier.weight(1f).fillMaxHeight(), customFrame, nativeFrame, caption, 0, ::maximize)
                                 val searchWidth = (totalWidth * .38f).coerceIn(220.dp, 520.dp) + 40.dp
                                 Pill(Modifier.width(searchWidth)) {
-                                    TopButton(MobileIcons.search, "Buscar o ver recientes", onClick = ::openSearch)
+                                    TopButton(MobileIcons.search, "Buscar o ver recientes (Ctrl+K)", onClick = ::openSearch)
                                     DesktopSearchField(menuState.query, {
                                         lyricsOpen = false
                                         recentsOpen = false
@@ -950,8 +963,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             saveRight()
                                         }
                                         saveLibrary()
-                                    })
-                                PanelHandle(accent, "Cambiar el ancho de la biblioteca",
+                                    }, pinned = pinnedLists, menu = libraryMenus.open)
+                                PanelHandle(accent, gap, "Cambiar el ancho de la biblioteca",
                                     start = { libEff },
                                     drag = { width ->
                                         libraryWide = width >= 190.dp
@@ -982,24 +995,30 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                 },
                                                 playerVisible = true, floatingPanel = false, onSource = ::openSource,
                                                 remoteLink = devices.link, following = mirrored?.now, showVolume = false, embedded = true,
-                                                embeddedGridWidth = totalWidth - libEff - rightEff - Gap * 2,
+                                                embeddedGridWidth = totalWidth - libEff - rightEff - gap * 2,
                                                 onEmbeddedSearch = ::openSearch,
                                                 onEmbeddedLocation = { section, id -> activeSection = section; activeLocal = id },
                                                 embeddedBack = backRequest, embeddedRecents = recentsOpen,
                                                 onEmbeddedRecentsDismiss = { recentsOpen = false; recentRowsFocused = false },
-                                                onEmbeddedRecentsFocus = { recentRowsFocused = it }, onQuit = quit)
+                                                onEmbeddedRecentsFocus = { recentRowsFocused = it }, onQuit = quit, menus = libraryMenus)
                                         }
                                     }
                                     Reveal(lyricsOpen && drawing, Modifier.fillMaxSize(), enter = fadeIn(tween(260)) + slideInVertically(spring(.8f, 300f)) { it / 8 },
                                         exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 10 }) {
                                         val lyrics by player.lyrics.collectAsState()
                                         val lyricsLoading by player.lyricsLoading.collectAsState()
-                                        val repairedLyrics by produceState(lyrics, localNow.id, lyrics) {
-                                            value = lyrics
-                                            val id = localNow.id ?: return@produceState
+                                        // La reparación (espacios de NetEase) solo vale para la letra de la que salió: al cambiar de
+                                        // canción se enseña la nueva en el mismo fotograma, sin pasar un instante por la anterior.
+                                        var repair by remember { mutableStateOf<Pair<Lyrics?, Lyrics>?>(null) }
+                                        LaunchedEffect(localNow.id, lyrics) {
+                                            val id = localNow.id ?: return@LaunchedEffect
                                             val query = LyricsQuery(id, localNow.title, localNow.artist, localNow.album, localNow.durationMs)
-                                            lyricsStore.repairNetEaseSpacing(query, lyrics)?.let { value = it }
+                                            lyricsStore.repairNetEaseSpacing(query, lyrics)?.let { repair = lyrics to it }
                                         }
+                                        val repairedLyrics = repair?.takeIf { it.first === lyrics }?.second ?: lyrics
+                                        val phoneLyrics = rememberRemoteLyrics(lyricsStore, mirrored?.now, lyricsOpen && drawing)
+                                        // Se consulta en cada fotograma: al pasar la música del móvil al PC la letra sigue con el reloj bueno.
+                                        val lyricMirror by rememberUpdatedState(devices.mirror)
                                         val lyricFocus = remember { FocusRequester() }
                                         LaunchedEffect(Unit) { if (lyricsOpen) lyricFocus.requestFocus() }
                                         // Se cierra con el botón del dock, Ctrl+L o Esc. Solo quedan − / + discretos arriba.
@@ -1010,12 +1029,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             .pointerInput(Unit) { detectTapGestures { } }) {
                                             val side = (maxWidth * .1f).coerceIn(24.dp, 120.dp)
                                             Column(Modifier.fillMaxSize().padding(start = side, end = side, top = 34.dp, bottom = 10.dp)) {
-                                                if (mirrored == null) {
-                                                    MobileLyrics(localNow.id, repairedLyrics, lyricsLoading, drawing && localNow.playing && !localNow.buffering,
-                                                        player::position, player::seekTo, lyricsStore, prefs, lyricsScale * 1.12f, bottomInset = DockHeight + 24.dp)
-                                                } else {
-                                                    Text("Sonando en el móvil", style = OtoType.body, modifier = Modifier.padding(12.dp))
-                                                }
+                                                MobileLyrics(now.id, if (mirrored == null) repairedLyrics else phoneLyrics.lyrics,
+                                                    if (mirrored == null) lyricsLoading else phoneLyrics.loading, drawing && now.playing && !now.buffering,
+                                                    { lyricMirror.let { if (it.state.value != null) it.position.value else player.position() } }, ::seek,
+                                                    lyricsStore, prefs, lyricsScale * 1.12f, bottomInset = DockHeight + 24.dp, about = now)
                                             }
                                             val tools by animateFloatAsState(if (sizeHovered) 1f else .35f, tween(160), label = "tamañoLetra")
                                             Row(Modifier.align(Alignment.TopEnd).padding(8.dp).hoverable(sizeHover).graphicsLayer { alpha = tools }) {
@@ -1025,7 +1042,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         }
                                     }
                                 }
-                                PanelHandle(accent, "Cambiar el ancho de Ahora suena",
+                                PanelHandle(accent, gap, "Cambiar el ancho de Ahora suena",
                                     start = { rightEff },
                                     reversed = true,
                                     drag = { width ->
@@ -1040,7 +1057,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         }
                                     }, end = { draggingPanel = false; saveRight() })
                                 NowPlayingPanel(Modifier.width(animatedRight).fillMaxHeight(), animatedRight > 180.dp, accent,
-                                    now, sourceLabel, drawing && windowFocused && !mini && localNow.playing && mirrored == null, coverBeat, player,
+                                    now, sourceLabel, drawing && windowFocused && !mini && localNow.playing && mirrored == null, coverBeat, player::beat,
                                     qualityLabel.takeIf { mirrored == null },
                                     MixPrepStateMachine.resolve(nextMix, mixing = mixingNow, mirrored = mirrored != null),
                                     phoneLabel,
@@ -1049,7 +1066,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     onToggle = {
                                         rightOpen = !rightShown
                                         saveRight()
-                                    }, coverMenu = coverMenu) { listState, nowPlayingHeader ->
+                                    }, saved = saved, onSave = { heard()?.let(::openSave) }, djQueue = djActive,
+                                    coverMenu = coverMenu) { listState, nowPlayingHeader ->
                                     if (mirrored != null) {
                                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
                                             contentPadding = PaddingValues(bottom = 16.dp + FloatingScrollEnd)) {
@@ -1064,7 +1082,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     } else QueuePane(queue, localNow.id, shuffle, loop, palette, { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
                                         player::move, player::remove, player::clearQueue, player::skipTo,
                                         wholeTracks = wholeTracks,
-                                        onWholeTracks = if ((listMixAvailable || wholeTracks) && localNow.id != null && source?.kind != "Radio" && source?.kind != "DJ") player::setWholeTracks else null,
+                                        onWholeTracks = if (listMixAvailable && localNow.id != null && source?.kind != "DJ") player::setWholeTracks else null,
                                         currentIndex = localNow.index, loopMode = loopMode, djActive = djActive, djMode = djMode, djTanda = djTanda,
                                         djFullOnce = djFullOnce, djNextUp = djNextUp, onPlayDjFullOnce = player::playDjFullOnce,
                                         onVetoDjNextUp = player::vetoDjNextUp, nextMix = nextMix,
@@ -1093,7 +1111,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 onDragWindow = { if (nativeFrame) beginSystemMove(window) },
                                 onCover = (::openSource).takeIf { canOpenSource }, onArtist = ::openArtist,
                                 pinned = miniPinned, onPin = { miniPinned = !miniPinned; kv.putString("mini_pin", miniPinned.toString()) },
-                                coverMenu = coverMenu)
+                                coverMenu = coverMenu, showRemaining = showRemaining,
+                                onRemaining = { uiScope.launch { prefs.setShowRemaining(!showRemaining) } })
 
                         if (devicesOpen) SingleSheet("Dispositivos", { devicesOpen = false }, fitContent = true) {
                             DevicesPane(devices) {
@@ -1119,7 +1138,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
 
 /** Borde entre paneles: se arrastra para cambiar el ancho; por debajo de un mínimo el panel se pliega. */
 @Composable
-private fun PanelHandle(accent: Color, label: String, start: () -> Dp, reversed: Boolean = false,
+private fun PanelHandle(accent: Color, gap: Dp, label: String, start: () -> Dp, reversed: Boolean = false,
     drag: (Dp) -> Unit, end: () -> Unit) {
     val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
@@ -1128,7 +1147,7 @@ private fun PanelHandle(accent: Color, label: String, start: () -> Dp, reversed:
     val currentStart by rememberUpdatedState(start)
     val currentDrag by rememberUpdatedState(drag)
     val currentEnd by rememberUpdatedState(end)
-    Box(Modifier.width(Gap).fillMaxHeight().hoverable(source)
+    Box(Modifier.width(gap).fillMaxHeight().hoverable(source)
         .semantics { contentDescription = label }
         .pointerHoverIcon(PointerIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR)))
         .pointerInput(Unit) {
@@ -1147,20 +1166,21 @@ private fun PanelHandle(accent: Color, label: String, start: () -> Dp, reversed:
 }
 
 @Composable
-private fun SingleLibraryRail(width: Dp, accent: Color, activeSection: Int, activeLocal: String?,
+internal fun SingleLibraryRail(width: Dp, accent: Color, activeSection: Int, activeLocal: String?,
     likedList: LocalPlaylist, playlists: List<LocalPlaylist>, folders: Set<String>, recentLists: List<String>, djActive: Boolean,
     onSection: (Int) -> Unit, onList: (String) -> Unit, onPlay: (LocalPlaylist) -> Unit,
     onPlayFolder: (String, List<LocalPlaylist>) -> Unit,
-    playback: (String) -> CollectionPlayback, onToggle: () -> Unit) {
-    // Primero las listas abiertas o reproducidas hace poco; el resto, en su orden. Las listas de una carpeta van
-    // dentro de ella, y la carpeta ocupa el sitio de la más reciente; las carpetas vacías, al final.
-    val ordered = remember(playlists, folders, recentLists) {
-        val ranks = recentLists.withIndex().associate { it.value to it.index }
-        val (empty, filled) = shelfOf(playlists.sortedBy { ranks[it.id] ?: Int.MAX_VALUE }, folders).partition { it.lists.isEmpty() }
-        filled + empty
-    }
+    playback: (String) -> CollectionPlayback, onToggle: () -> Unit,
+    pinned: Set<String> = emptySet(), menu: (Shelved) -> List<ContextMenuItem> = { emptyList() }) {
+    // Las fijadas, arriba y quietas. Después, las listas abiertas o reproducidas hace poco; el resto, en su orden. Las
+    // listas de una carpeta van dentro de ella, y la carpeta ocupa el sitio de la más reciente; las vacías, al final.
+    val (top, rest) = remember(playlists, folders, recentLists, pinned) { railOrder(playlists, folders, recentLists, pinned) }
     val labelWidth = 180.dp
     val wide = width > labelWidth
+    // Fijar o usar una lista la desliza a su sitio. Al plegar o desplegar no: las filas ya se mueven con el panel.
+    var settledWide by remember { mutableStateOf(wide) }
+    LaunchedEffect(wide) { delay(700); settledWide = wide }
+    val glide: androidx.compose.animation.core.FiniteAnimationSpec<IntOffset>? = if (settledWide == wide) spring(.78f, 380f) else null
     Column(Modifier.width(width).fillMaxHeight().island()) {
         Row(Modifier.fillMaxWidth().height(64.dp).padding(start = if (wide) 14.dp else 0.dp, end = if (wide) 12.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (wide) Arrangement.spacedBy(2.dp) else Arrangement.Center) {
@@ -1193,40 +1213,48 @@ private fun SingleLibraryRail(width: Dp, accent: Color, activeSection: Int, acti
             }
             item(key = "entrada:dj") {
                 LibraryRow(wide, null, Icons.Rounded.GraphicEq, "DJ", if (djActive) "Pinchando" else "Modos y géneros", activeSection == 6, accent, null,
-                    special = true) { onSection(6) }
+                    dj = true) { onSection(6) }
             }
             item(key = "entrada:me-gusta") {
                 val likedPlayback = playback(LIKED_ID)
-                LibraryRow(wide, null, Icons.Rounded.Favorite, "Me gusta", "Lista · ${songCount(likedList.songs.size)}", activeLocal == LIKED_ID, accent,
+                SongContextMenu({ menu(Shelved(null, listOf(likedList), special = LIKED_ID)) }, color = ::listMenuColor) { LibraryRow(wide, null, Icons.Rounded.Favorite, "Me gusta", "Lista · ${songCount(likedList.songs.size)}", activeLocal == LIKED_ID, accent,
                     if (likedList.songs.isNotEmpty() || likedPlayback != CollectionPlayback.Start) ({ onPlay(likedList) }) else null,
-                    special = true, playback = likedPlayback) { onList(LIKED_ID) }
+                    mosaic = likedList, playback = likedPlayback) { onList(LIKED_ID) } }
             }
-            items(ordered, key = { it.key }) { entry ->
+            val shelf: @Composable androidx.compose.foundation.lazy.LazyItemScope.(Shelved, Boolean) -> Unit = { entry, fixed ->
+                SongContextMenu({ menu(entry) }, Modifier.animateItem(placementSpec = glide), color = ::listMenuColor) {
                 val folder = entry.folder
                 if (folder != null) {
                     val id = FOLDER_PREFIX + folder
                     val folderPlayback = playback(id)
                     LibraryRow(wide, null, MobileIcons.folder, folder, folderCount(entry.lists.size), activeLocal == id, accent,
                         if (entry.lists.any { it.songs.isNotEmpty() } || folderPlayback != CollectionPlayback.Start) ({ onPlayFolder(folder, entry.lists) }) else null,
-                        folderLists = entry.lists, playback = folderPlayback) { onList(id) }
+                        folderLists = entry.lists, playback = folderPlayback, pinned = fixed) { onList(id) }
                 } else {
                     val l = entry.lists.first()
                     val listPlayback = playback(l.id)
                     LibraryRow(wide, null, MobileIcons.libraryMusic, l.name, "Lista · ${songCount(l.songs.size)}", activeLocal == l.id, accent,
                         if (l.songs.isNotEmpty() || listPlayback != CollectionPlayback.Start) ({ onPlay(l) }) else null,
-                        mosaic = l.takeIf { it.songs.isNotEmpty() }, playback = listPlayback) { onList(l.id) }
+                        mosaic = l.takeIf { it.songs.isNotEmpty() }, playback = listPlayback, pinned = fixed) { onList(l.id) }
+                }
                 }
             }
+            items(top, key = { it.key }) { shelf(it, true) }
+            if (top.isNotEmpty() && rest.isNotEmpty()) item(key = "entrada:fin-de-fijadas") {
+                Box(Modifier.animateItem(placementSpec = glide).fillMaxWidth().padding(horizontal = if (wide) 8.dp else 14.dp, vertical = 5.dp)
+                    .height(1.dp).background(Color.White.copy(.08f)))
+            }
+            items(rest, key = { it.key }) { shelf(it, false) }
         }
     }
 }
 
 @Composable
-private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, now: io.github.iaguito22.oto.playback.NowPlaying,
-    context: String?, pulsing: Boolean, coverBeat: Boolean, player: DesktopPlayerConnection,
+internal fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, now: io.github.iaguito22.oto.playback.NowPlaying,
+    context: String?, pulsing: Boolean, coverBeat: Boolean, beat: () -> Float,
     quality: String?, mixState: MixPrepUiState, remoteWhere: String?,
     onSource: (() -> Unit)?, onTrack: () -> Unit, onArtist: (String, String?) -> Unit,
-    onToggle: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
+    onToggle: () -> Unit, saved: Boolean, onSave: () -> Unit, djQueue: Boolean, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
     queue: @Composable (LazyListState, @Composable () -> Unit) -> Unit) {
     BoxWithConstraints(modifier.island()) {
         if (!wide) {
@@ -1242,13 +1270,19 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
         val coverSize = minOf(maxWidth - 36.dp, (maxHeight - 188.dp).coerceAtLeast(92.dp)).coerceAtLeast(0.dp)
         val showDetails = maxHeight >= 333.dp
         queue(listState) {
-            val pulse = rememberCoverPulse(pulsing, coverBeat, player::beat)
+            val pulse = rememberCoverPulse(pulsing, coverBeat, beat)
             Column(Modifier.fillMaxWidth()) {
-                // 8 + 48/2 = 32 dp: el título queda a la altura de «Tu biblioteca» y de la página central.
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).padding(start = 10.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                // 8 + 48/2 = 32 dp: queda a la altura de «Tu biblioteca» y de la página central.
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).padding(start = 12.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // En espejo con «Tu biblioteca»: mismo botón, en el borde que da al centro.
                     TopButton(Icons.Rounded.LastPage, "Plegar Ahora suena", onClick = onToggle)
-                    Text(context?.takeIf { it.isNotBlank() && now.id != null }.orEmpty(), style = OtoType.rowTitle.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).trackLink(onSource).padding(start = 4.dp))
+                    val from = context?.takeIf { it.isNotBlank() && now.id != null }
+                    Column(Modifier.weight(1f)) {
+                        if (from != null) Text("Sonando desde", style = OtoType.rowSub.copy(fontSize = 11.5.sp, lineHeight = 14.sp), color = Color.White.copy(.6f), maxLines = 1)
+                        Text(from ?: "Ahora suena", style = OtoType.rowTitle.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.trackLink(onSource.takeIf { from != null }, "Abrir de dónde suena"))
+                    }
                 }
                 if (now.id != null) {
                     SongContextMenu(coverMenu, Modifier.fillMaxWidth()) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1259,29 +1293,43 @@ private fun NowPlayingPanel(modifier: Modifier, wide: Boolean, accent: Color, no
                             LibraryArt(now.artwork, Modifier.fillMaxSize(), rounded = false)
                         }
                     } }
-                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 10.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text(now.title, style = OtoType.title,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(now.title, style = OtoType.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             TrackArtists(now, Color.White.copy(.7f), onArtist)
-                            // Calidad del audio y, si está mezclando, el estilo de la mezcla.
-                            if (remoteWhere != null || mixState is MixPrepUiState.Mixing || (showDetails && quality != null)) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (remoteWhere != null) Row(Modifier.clip(CircleShape).background(accent.copy(.18f)).padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.Devices, null, Modifier.size(14.dp), tint = accent)
-                                    Text(remoteWhere, style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
+                        }
+                        Box {
+                            var options by remember { mutableStateOf<List<ContextMenuItem>?>(null) }
+                            PanelIconButton(Icons.Rounded.MoreHoriz, "Opciones de la canción") { options = coverMenu().takeIf { it.isNotEmpty() } }
+                            val shown = options
+                            if (shown != null) LibraryDropdownMenu(true, { options = null }, modifier = Modifier.width(236.dp)) {
+                                shown.forEach { item ->
+                                    DropdownMenuItem(text = { Text(item.label, style = OtoType.rowSub, color = songMenuColor(item.label)) },
+                                        onClick = { options = null; item.onClick() })
                                 }
-                                if (mixState is MixPrepUiState.Mixing) {
-                                    MixPrepPanelStatus(mixState, accent)
-                                }
-                                if (quality != null) Text(quality, style = OtoType.rowSub.copy(fontSize = 12.sp), color = Color.White.copy(.55f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(.07f)).padding(horizontal = 10.dp, vertical = 4.dp))
-                            }
-                            if (mixState is MixPrepUiState.Preparing) {
-                                MixPrepPanelStatus(mixState, accent, Modifier.padding(top = 8.dp))
                             }
                         }
+                        PanelIconButton(if (saved) Icons.Rounded.Check else Icons.Rounded.Add,
+                            if (saved) "Guardada · cambiar dónde (Ctrl+B)" else "Guardar (Ctrl+B)", fill = accent.takeIf { saved }, onClick = onSave)
                     }
+                    // Solo informa, así que va sin fondo: dónde suena, la mezcla en curso y la calidad del audio.
+                    val showQuality = showDetails && quality != null
+                    if (remoteWhere != null || mixState is MixPrepUiState.Mixing || showQuality) Row(Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (remoteWhere != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Devices, null, Modifier.size(14.dp), tint = accent)
+                            Text(remoteWhere, style = OtoType.rowSub.copy(fontSize = 12.sp), color = accent, maxLines = 1)
+                        }
+                        if (mixState is MixPrepUiState.Mixing) MixPrepPanelStatus(mixState, accent)
+                        if (showQuality) Text(quality.orEmpty(), style = OtoType.rowSub.copy(fontSize = 12.sp), color = Color.White.copy(.55f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    // En una lista, lo que se prepara va en la tarjeta de la siguiente. El DJ lo enseña aquí.
+                    if (djQueue && mixState is MixPrepUiState.Preparing) {
+                        MixPrepPanelStatus(mixState, accent, Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp))
+                    }
+                    Spacer(Modifier.height(14.dp))
                 }
             }
         }
@@ -1314,8 +1362,8 @@ private fun TopButton(icon: ImageVector, label: String, enabled: Boolean = true,
 
 @Composable
 private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, title: String, subtitle: String, active: Boolean, accent: Color,
-    onPlay: (() -> Unit)?, special: Boolean = false, mosaic: LocalPlaylist? = null, folderLists: List<LocalPlaylist>? = null,
-    playback: CollectionPlayback = CollectionPlayback.Start, onClick: () -> Unit) {
+    onPlay: (() -> Unit)?, dj: Boolean = false, mosaic: LocalPlaylist? = null, folderLists: List<LocalPlaylist>? = null,
+    playback: CollectionPlayback = CollectionPlayback.Start, pinned: Boolean = false, onClick: () -> Unit) {
     val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val focused by source.collectIsFocusedAsState()
@@ -1332,13 +1380,12 @@ private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, t
         .pointerHoverIcon(PointerIcon.Hand).clickable(source, null, onClick = onClick).subtleHoverScale(source, 1.012f)
         .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-            .background(if (special) Brush.linearGradient(listOf(accent.copy(.75f), accent.copy(.25f))) else SolidColor(Color.White.copy(.07f))),
-            contentAlignment = Alignment.Center) {
-            if (folderLists != null) FolderArt(folderLists, Modifier.fillMaxSize())
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(.07f)), contentAlignment = Alignment.Center) {
+            if (dj) DjCover(accent, Modifier.fillMaxSize())
+            else if (folderLists != null) FolderArt(folderLists, Modifier.fillMaxSize())
             else if (mosaic != null) PlaylistMosaic(mosaic, accent, Modifier.fillMaxSize(), radius = 0.dp)
             else if (artwork != null) LibraryArt(artwork, Modifier.fillMaxSize(), rounded = false)
-            else Icon(fallback, null, Modifier.size(22.dp), tint = if (special) Color(0xFF111111) else if (active) accent else Color.White.copy(.7f))
+            else Icon(fallback, null, Modifier.size(22.dp), tint = if (active) accent else Color.White.copy(.7f))
             val controlsVisible = hovered || focused && keyboard || playback == CollectionPlayback.Pause
             val play by animateFloatAsState(if (controlsVisible && onPlay != null) 1f else 0f, tween(140), label = "reproducirLista")
             if (onPlay != null && play > 0f) Box(Modifier.matchParentSize().graphicsLayer { alpha = play }.background(Color.Black.copy(.45f))
@@ -1347,33 +1394,63 @@ private fun LibraryRow(wide: Boolean, artwork: String?, fallback: ImageVector, t
                 contentAlignment = Alignment.Center) {
                 CollectionPlayIcon(playback == CollectionPlayback.Pause, 28.dp, hovered = hovered || focused && keyboard)
             }
+            if (!wide) ButtonTip(title, hovered, beside = true)
         }
         if (wide) Column(Modifier.weight(1f)) {
             Text(title, style = OtoType.rowTitle, color = if (active) accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) Text(subtitle, style = OtoType.rowSub, color = Color.White.copy(.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (wide && pinned) Icon(Icons.Rounded.PushPin, "Fijada arriba", Modifier.padding(end = 6.dp).size(13.dp).graphicsLayer { rotationZ = 35f }, tint = Color.White.copy(.38f))
     }
+}
+
+/** Radio exterior de la ventana grande: comparte centro con los paneles interiores. */
+private val WindowRadius = IslandRadius + Gap
+/** Grosor del agarre en la curva. Menor que [Gap]: no llega a los paneles, así que no les quita clics. */
+private val CornerBand = 9.dp
+
+/**
+ * Agarre de una esquina: solo la franja que sigue la curva. La esquina está recortada a [WindowRadius], así que un
+ * cuadrado pequeño en el vértice queda entero fuera de la ventana. El recorte también limita dónde responde al ratón.
+ */
+private fun cornerShape(right: Boolean, bottom: Boolean, band: Dp) = GenericShape { size, _ ->
+    val r = size.width
+    val inner = r - band.value * size.width / WindowRadius.value
+    val cx = if (right) 0f else r
+    val cy = if (bottom) 0f else r
+    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+    // El cuadrado menos el cuarto de círculo interior. El arco va de una arista a la otra pasando por la curva.
+    val start = when { !right && !bottom -> 180f; right && !bottom -> 270f; right -> 0f; else -> 90f }
+    addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+    moveTo(cx, cy)
+    arcTo(androidx.compose.ui.geometry.Rect(cx - inner, cy - inner, cx + inner, cy + inner), start, 90f, forceMoveTo = false)
+    close()
 }
 
 /** Borde exterior de respaldo cuando Compose recibe la pulsación antes que el marco nativo. */
 @Composable
-private fun BoxScope.SingleResizeEdges(mini: Boolean, onResize: (Int) -> Unit) {
+internal fun BoxScope.SingleResizeEdges(mini: Boolean, onResize: (Int) -> Unit) {
     val edge = 5.dp
-    val corner = 8.dp
-    ResizeGrip(Modifier.align(Alignment.CenterStart).padding(vertical = if (mini) 0.dp else corner).fillMaxHeight().width(edge),
+    val corner = if (mini) 0.dp else WindowRadius
+    ResizeGrip(Modifier.align(Alignment.CenterStart).padding(vertical = corner).fillMaxHeight().width(edge),
         1, java.awt.Cursor.W_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.CenterEnd).padding(vertical = if (mini) 0.dp else corner).fillMaxHeight().width(edge),
+    ResizeGrip(Modifier.align(Alignment.CenterEnd).padding(vertical = corner).fillMaxHeight().width(edge),
         2, java.awt.Cursor.E_RESIZE_CURSOR, onResize)
     if (mini) return
     ResizeGrip(Modifier.align(Alignment.TopCenter).padding(horizontal = corner).fillMaxWidth().height(edge),
         3, java.awt.Cursor.N_RESIZE_CURSOR, onResize)
     ResizeGrip(Modifier.align(Alignment.BottomCenter).padding(horizontal = corner).fillMaxWidth().height(edge),
         6, java.awt.Cursor.S_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.TopStart).size(corner), 4, java.awt.Cursor.NW_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.TopEnd).size(corner), 5, java.awt.Cursor.NE_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.BottomStart).size(corner), 7, java.awt.Cursor.SW_RESIZE_CURSOR, onResize)
-    ResizeGrip(Modifier.align(Alignment.BottomEnd).size(corner), 8, java.awt.Cursor.SE_RESIZE_CURSOR, onResize)
+    ResizeGrip(Modifier.align(Alignment.TopStart).size(corner).clip(TopStartGrip), 4, java.awt.Cursor.NW_RESIZE_CURSOR, onResize)
+    ResizeGrip(Modifier.align(Alignment.TopEnd).size(corner).clip(TopEndGrip), 5, java.awt.Cursor.NE_RESIZE_CURSOR, onResize)
+    ResizeGrip(Modifier.align(Alignment.BottomStart).size(corner).clip(BottomStartGrip), 7, java.awt.Cursor.SW_RESIZE_CURSOR, onResize)
+    ResizeGrip(Modifier.align(Alignment.BottomEnd).size(corner).clip(BottomEndGrip), 8, java.awt.Cursor.SE_RESIZE_CURSOR, onResize)
 }
+
+private val TopStartGrip = cornerShape(right = false, bottom = false, CornerBand)
+private val TopEndGrip = cornerShape(right = true, bottom = false, CornerBand)
+private val BottomStartGrip = cornerShape(right = false, bottom = true, CornerBand)
+private val BottomEndGrip = cornerShape(right = true, bottom = true, CornerBand)
 
 @Composable
 private fun ResizeGrip(modifier: Modifier, edge: Int, cursor: Int, onResize: (Int) -> Unit) {
@@ -1521,6 +1598,7 @@ private fun DockButton(icon: ImageVector, label: String, tint: Color, size: Dp =
         .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         .clickable(source, null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = ink, modifier = Modifier.size(size * .56f).graphicsLayer { scaleX = scale; scaleY = scale })
+        ButtonTip(label, hovered, pressed)
     }
 }
 
@@ -1546,7 +1624,7 @@ private val DockBackdropColorFilter: ColorFilter = run {
 }
 
 @Composable
-private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBlurLayer: GraphicsLayer, backdropImage: ImageBitmap?, backdropOpacity: Float,
+internal fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBlurLayer: GraphicsLayer, backdropImage: ImageBitmap?, backdropOpacity: Float,
     now: io.github.iaguito22.oto.playback.NowPlaying, position: StateFlow<Long>, drawing: Boolean,
     accent: Color, saved: Boolean, shuffle: Boolean, loopMode: LoopMode, lyricsOpen: Boolean,
     nextMix: DesktopPlayerConnection.NextMix?,
@@ -1555,7 +1633,8 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
     volume: Float, onVolume: (Float) -> Unit, onMute: () -> Unit, onMini: () -> Unit,
     onMinimize: () -> Unit, onClose: () -> Unit, onDragWindow: () -> Unit,
     onCover: (() -> Unit)?, onArtist: (String, String?) -> Unit,
-    pinned: Boolean, onPin: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() }) {
+    pinned: Boolean, onPin: () -> Unit, coverMenu: () -> List<ContextMenuItem> = { emptyList() },
+    showRemaining: Boolean = false, onRemaining: () -> Unit = {}) {
     val dim = Color.White.copy(.68f)
     val shape = RoundedCornerShape(if (mini) MiniRadius else DockRadius)
     val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .42f)
@@ -1565,15 +1644,19 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
     val currentDrag by rememberUpdatedState(onDragWindow)
     val currentMini by rememberUpdatedState(onMini)
     var dockFocused by remember { mutableStateOf(false) }
+    // Fijado encima se nota sin pasar el ratón: el borde de arriba toma el color de la carátula (abajo está la barra de tiempo).
+    val pinGlow by animateFloatAsState(if (mini && pinned) 1f else 0f, tween(260), label = "miniFijado")
     BoxWithConstraints(modifier
         .hoverable(hover).onFocusChanged { dockFocused = it.hasFocus }
         .shadow(if (mini) 0.dp else 18.dp, shape, clip = false, ambientColor = Color.Black.copy(.4f), spotColor = Color.Black.copy(.4f)).clip(shape)
-        .border(1.dp, Brush.linearGradient(listOf(rim.copy(.28f), rim.copy(.075f), rim.copy(.17f))), shape)) {
+        .border(1.dp, Brush.linearGradient(listOf(rim.copy(.28f), rim.copy(.075f), rim.copy(.17f))), shape)
+        .then(if (mini) Modifier.border(1.5.dp, Brush.verticalGradient(0f to accent.copy(alpha = .95f * pinGlow), .8f to accent.copy(alpha = 0f)), shape) else Modifier)) {
         // Cristal: reutiliza la franja 0,25× ya desenfocada (0 FBOs extra al avanzar el progreso).
         Canvas(Modifier.fillMaxSize()) {
             if (mini) {
                 drawRect(Color(0xFF060607))
                 if (backdropImage != null && drawing) {
+                    // El color queda en los extremos; bajo los botones, un velo para que se lean con cualquier carátula.
                     val scaleCrop = maxOf(size.width / backdropImage.width, size.height / backdropImage.height)
                     val drawW = (backdropImage.width * scaleCrop).roundToInt().coerceAtLeast(1)
                     val drawH = (backdropImage.height * scaleCrop).roundToInt().coerceAtLeast(1)
@@ -1586,6 +1669,8 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
                         alpha = backdropOpacity,
                         colorFilter = MiniBackdropBoostFilter,
                     )
+                    drawRect(MiniVeil)
+                    drawRect(MiniFloor)
                 }
             } else {
                 scale(4f, 4f, Offset.Zero) { drawLayer(dockBlurLayer) }
@@ -1617,7 +1702,8 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
             .pointerInput(Unit) { detectDragGestures(onDragStart = { currentDrag() }) { change, _ -> change.consume() } }
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMini() }) })
         val w = maxWidth - 16.dp - if (mini) 24.dp else 0.dp
-        val side = maxOf(w * .3f, if (mini) 76.dp else 196.dp).coerceAtMost((w - if (mini) 150.dp else 230.dp) / 2).coerceAtLeast(0.dp)
+        // El centro solo pide lo que ocupan sus botones: el resto es para el título y, al otro lado, el volumen.
+        val side = (if (mini) maxOf(w * .3f, 76.dp).coerceAtMost((w - 150.dp) / 2) else dockSide(w)).coerceAtLeast(0.dp)
         val center = w - side * 2
         val showVolumeSlider = !mini || w >= 600.dp
         val showModes = !mini || center >= 228.dp
@@ -1629,7 +1715,8 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
         if (mini) {
             val coverOnly = width < 148.dp
             val transport = width >= 286.dp
-            val showMiniModes = width >= 510.dp
+            val fit = miniVolumeFit(width, DesktopPreferences.showVolumePercentage)
+            val showMiniModes = width >= MiniModesWidth
             val showMiniText = width >= 396.dp
             val playCenter = maxOf(width / 2, 96.dp).coerceAtMost((width - 52.dp).coerceAtLeast(0.dp))
             val groupWidth = if (showMiniModes) 218.dp else if (transport) 138.dp else 50.dp
@@ -1639,12 +1726,17 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
                 // En el mini el menú sale en ventana propia: la del mini es demasiado baja para un desplegable.
                 SongContextMenu(coverMenu, floating = true) { MiniArtwork(now.artwork, if (coverOnly) 50.dp else 60.dp, onToggle, onSwipePrev, onNext) }
                 if (showMiniText) Column(Modifier.weight(1f)) {
-                    Text(now.title.ifBlank { "Oto" }, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Si no cabe, al pasar el ratón el título se desliza entero.
+                    Text(now.title.ifBlank { "Oto" }, if (hovered) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 500) else Modifier,
+                        style = OtoType.rowTitle, maxLines = 1, softWrap = false, overflow = if (hovered) TextOverflow.Clip else TextOverflow.Ellipsis)
                     val miniMix = remember(nextMix) { MixPrepStateMachine.resolve(nextMix, mixing = false) }
                     when {
                         now.buffering -> Text("Preparando…", style = OtoType.rowSub, color = dim)
                         miniMix is MixPrepUiState.Preparing -> CompositionLocalProvider(LocalWindowDrawing provides drawing) {
-                            MixPrepCompactStrip(miniMix, accent, compact = true)
+                            // Las frases largas no caben: aquí, lo justo para no cortarse.
+                            val room = playCenter - groupWidth / 2 - 92.dp
+                            MixPrepCompactStrip(miniMix, accent, compact = true, bar = false,
+                                shortPhrase = if (room >= 112.dp) "Preparando" else if (room >= 84.dp) "Mezcla" else "")
                         }
                         else -> TrackArtists(now, dim, onArtist)
                     }
@@ -1659,17 +1751,18 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
                 if (transport) DockButton(Icons.Rounded.SkipNext, "Siguiente", Color.White.copy(.9f), size = 40.dp, onClick = onNext)
                 if (showMiniModes) ToggleDockButton(loopIcon, "Repetir", loopMode != LoopMode.Off, accent, onLoop)
             }
-            val showMiniVolumeSlider = width >= 680.dp
-            if (width >= 560.dp) Row(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 32.dp).height(60.dp),
+            if (transport) Row(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = miniStrip(width)).height(60.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 val preview = remember { mutableStateOf<Float?>(null) }
                 val shownVolume = preview.value ?: volume
-                if (now.id != null) SaveButton(saved, accent, onSave)
-                DockButton(if (shownVolume <= 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                if (now.id != null && fit.save) SaveButton(saved, accent, onSave)
+                Row(Modifier.volumeWheel(volume, onVolume), verticalAlignment = Alignment.CenterVertically) {
+                DockButton(DockIcons.volume(shownVolume),
                     if (volume <= 0f) "Activar sonido" else "Silenciar", dim, onClick = onMute)
-                if (showMiniVolumeSlider) {
-                    DockSlider(shownVolume, Modifier.width(64.dp), "Volumen", preview, accent = accent, onCommit = onVolume)
-                    VolumePercentage(shownVolume, Modifier.padding(start = 4.dp).width(40.dp))
+                if (fit.slider > 0.dp) {
+                    DockSlider(shownVolume, Modifier.width(fit.slider), "Volumen", preview, accent = accent, live = true, onCommit = onVolume)
+                    if (fit.percent) VolumePercentage(shownVolume, Modifier.padding(start = 4.dp).width(40.dp))
+                }
                 }
             }
         } else Row(Modifier.fillMaxWidth().padding(start = ArtInset, end = ArtInset, top = ArtInset).height(DockHeight - ArtInset * 2), verticalAlignment = Alignment.CenterVertically) {
@@ -1687,52 +1780,81 @@ private fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBl
                 if (now.id != null && showText) SaveButton(saved, accent, onSave)
             }
             Row(Modifier.width(center), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                horizontalArrangement = Arrangement.Center) {
                 if (showModes) ToggleDockButton(Icons.Rounded.Shuffle, "Aleatorio", shuffle, accent, onShuffle)
-                DockButton(Icons.Rounded.SkipPrevious, "Anterior", Color.White.copy(.9f), size = 44.dp, onClick = onPrev)
+                DockButton(Icons.Rounded.SkipPrevious, "Anterior (Ctrl+←)", Color.White.copy(.9f), size = 44.dp, onClick = onPrev)
                 DockPlay(now.playing, accent, onToggle)
-                DockButton(Icons.Rounded.SkipNext, "Siguiente", Color.White.copy(.9f), size = 44.dp, onClick = onNext)
+                DockButton(Icons.Rounded.SkipNext, "Siguiente (Ctrl+→)", Color.White.copy(.9f), size = 44.dp, onClick = onNext)
                 if (showModes) ToggleDockButton(loopIcon, "Repetir", loopMode != LoopMode.Off, accent, onLoop)
             }
             Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                if (showLyrics) ToggleDockButton(MobileIcons.lyrics, "Letra (Ctrl+L)", lyricsOpen, accent, onLyrics)
+                if (showLyrics) ToggleDockButton(if (lyricsOpen) MobileIcons.lyrics else DockIcons.lyrics, "Letra (Ctrl+L)", lyricsOpen, accent, onLyrics)
                 val volumePreview = remember { mutableStateOf<Float?>(null) }
                 val shownVolume = volumePreview.value ?: volume
-                DockButton(when { shownVolume <= 0f -> Icons.Rounded.VolumeOff; shownVolume < .5f -> Icons.Rounded.VolumeDown; else -> Icons.Rounded.VolumeUp },
+                Row(Modifier.weight(1f, fill = false).volumeWheel(volume, onVolume), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                DockButton(DockIcons.volume(shownVolume),
                     if (volume <= 0f) "Activar sonido" else "Silenciar", dim, onClick = onMute)
                 if (showVolumeSlider) {
-                    DockSlider(shownVolume, Modifier.widthIn(min = 56.dp, max = 96.dp).weight(1f, fill = false), "Volumen", volumePreview, accent = accent, onCommit = onVolume)
-                    VolumePercentage(shownVolume, Modifier.width(40.dp))
+                    DockSlider(shownVolume, Modifier.widthIn(min = 56.dp, max = 96.dp).weight(1f, fill = false), "Volumen", volumePreview, accent = accent, live = true, onCommit = onVolume)
+                    // El número cede antes que la barra.
+                    if (side >= 228.dp) VolumePercentage(shownVolume, Modifier.width(40.dp))
+                }
                 }
                 if (!mini) DockButton(Icons.Rounded.PictureInPictureAlt, "Mini reproductor (Ctrl+Mayús+M)", dim, onClick = onMini)
             }
         }
         // La barra de tiempo va por el borde de abajo del dock, con los tiempos encima de sus extremos.
         if (!mini || w >= 220.dp) DockProgress(now.id, now.durationMs, position, drawing, nextMix, accent, hovered, showTimes,
-            Modifier.align(Alignment.BottomCenter).padding(end = if (mini) 24.dp else 0.dp), onSeek)
-        // En el mini, los botones de la ventana viven en una franja propia del borde derecho
-        // y solo aparecen con el puntero (o el foco) dentro del dock: nunca tapan los controles.
+            Modifier.align(Alignment.BottomCenter).padding(end = if (mini && !showTimes) 24.dp else 0.dp), onSeek, bubble = !mini, showRemaining, onRemaining)
+        // En el mini, los botones de la ventana viven en una franja propia del borde derecho: nunca tapan los controles.
         if (mini) {
             val extras by animateFloatAsState(if (hovered || dockFocused) 1f else 0f, tween(160), label = "extrasMini")
-            val glyphSize = if (LocalDesktopUpdate.current?.release != null && customFrame) 14.dp else 18.dp
-            Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).fillMaxHeight().width(24.dp).padding(top = 1.dp, bottom = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                DesktopUpdateButton(accent, 18.dp)
-                Column(Modifier.weight(1f).graphicsLayer { alpha = extras; translationX = (1f - extras) * 6f },
-                    verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (extras > 0f) {
-                        WindowGlyph(Icons.Rounded.OpenInFull, "Abrir Oto", true, accent, currentMini, glyphSize)
-                        WindowGlyph(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin, if (pinned) "Dejar de fijar encima" else "Fijar encima de todo",
-                            true, accent, onPin, glyphSize, tint = if (pinned) accent else null)
-                        if (customFrame) {
-                            WindowGlyph(Icons.Rounded.Remove, "Minimizar", true, accent, onMinimize, glyphSize)
-                            WindowGlyph(Icons.Rounded.Close, "Cerrar", true, Color(0xFFFF737B), onClose, glyphSize)
+            if (width >= MiniGridWidth) {
+                // Con sitio, dos por dos y a la vista pero apagados; la chincheta puesta no se apaga.
+                Box(Modifier.align(Alignment.CenterEnd).padding(end = 58.dp).width(1.dp).height(38.dp).background(Color.White.copy(.10f)))
+                Column(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    DesktopUpdateButton(accent, 20.dp)
+                    val quiet = Modifier.graphicsLayer { alpha = .42f + .58f * extras }
+                    if (customFrame) Row(quiet) {
+                        WindowGlyph(Icons.Rounded.Remove, "Minimizar", true, accent, onMinimize, MiniGlyph)
+                        WindowGlyph(Icons.Rounded.Close, "Cerrar", true, Color(0xFFFF737B), onClose, MiniGlyph)
+                    }
+                    Row {
+                        MiniPin(pinned, accent, onPin, MiniGlyph, if (pinned) Modifier else quiet)
+                        Box(quiet) { WindowGlyph(Icons.Rounded.OpenInFull, "Abrir Oto", true, accent, currentMini, MiniGlyph) }
+                    }
+                }
+            } else {
+                val glyphSize = if (LocalDesktopUpdate.current?.release != null && customFrame) 14.dp else 18.dp
+                Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).fillMaxHeight().width(24.dp).padding(top = 1.dp, bottom = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    DesktopUpdateButton(accent, 18.dp)
+                    Column(Modifier.weight(1f).graphicsLayer { alpha = extras; translationX = (1f - extras) * 6f },
+                        verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (extras > 0f) {
+                            WindowGlyph(Icons.Rounded.OpenInFull, "Abrir Oto", true, accent, currentMini, glyphSize)
+                            MiniPin(pinned, accent, onPin, glyphSize)
+                            if (customFrame) {
+                                WindowGlyph(Icons.Rounded.Remove, "Minimizar", true, accent, onMinimize, glyphSize)
+                                WindowGlyph(Icons.Rounded.Close, "Cerrar", true, Color(0xFFFF737B), onClose, glyphSize)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** La chincheta del mini: hueca e inclinada cuando está suelta; al fijar se rellena y se clava recta con rebote. */
+@Composable
+private fun MiniPin(pinned: Boolean, accent: Color, onPin: () -> Unit, size: Dp, modifier: Modifier = Modifier) {
+    val tilt = animateFloatAsState(if (pinned) 0f else 40f, spring(.42f, 420f), label = "chincheta")
+    Box(modifier.graphicsLayer { rotationZ = tilt.value }) {
+        WindowGlyph(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin, if (pinned) "Dejar de fijar encima" else "Fijar encima de todo",
+            true, accent, onPin, size, tint = if (pinned) accent else null)
     }
 }
 
@@ -1764,12 +1886,15 @@ private fun DockPlay(playing: Boolean, accent: Color, onClick: () -> Unit) {
                 if (isPlaying) "Pausar" else "Reproducir", tint = Color.White,
                 modifier = Modifier.size(39.dp).graphicsLayer { scaleX = scale; scaleY = scale })
         }
+        ButtonTip(if (playing) "Pausar (Espacio)" else "Reproducir (Espacio)", hovered, pressed)
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long>, drawing: Boolean,
-    mix: DesktopPlayerConnection.NextMix?, accent: Color, hovered: Boolean, showTimes: Boolean, modifier: Modifier, onSeek: (Long) -> Unit) {
+    mix: DesktopPlayerConnection.NextMix?, accent: Color, hovered: Boolean, showTimes: Boolean, modifier: Modifier, onSeek: (Long) -> Unit,
+    bubble: Boolean, showRemaining: Boolean, onRemaining: () -> Unit) {
     if (trackId == null) return
     val previewState = remember(trackId, duration) { mutableStateOf<Float?>(null) }
     var focused by remember { mutableStateOf(false) }
@@ -1791,7 +1916,9 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
                 if (sec != lastSec || step != lastStep) {
                     lastSec = sec
                     lastStep = step
-                    value = pos
+                    // En el tic común: avanza en el mismo dibujo que el latido y las barras, no en uno propio.
+                    awaitUiTick()
+                    value = clock.value
                 }
             }
         }
@@ -1808,21 +1935,45 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
         verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (showTimes) Box(Modifier.width(38.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.CenterStart) { DockTime(seconds) }
         if (duration > 0) key(trackId, duration) {
-            DockSlider(fraction, Modifier.weight(1f).offset(y = (-3).dp * raised)
-                .onFocusChanged { focused = it.hasFocus },
-                "Posición", previewState, mark, accent = accent, edge = true,
-                onCommit = { onSeek((it * duration).toLong()) })
+            var pointed by remember(LocalHoverEpoch.current) { mutableStateOf<Float?>(null) }
+            // El ratón se escucha donde está la barra en reposo: al levantarse no lo pierde por abajo.
+            Box(Modifier.weight(1f)
+                .onPointerEvent(PointerEventType.Enter) { pointed = pointedFraction(it.changes.first().position.x, size.width) }
+                .onPointerEvent(PointerEventType.Move) { pointed = pointedFraction(it.changes.first().position.x, size.width) }
+                .onPointerEvent(PointerEventType.Exit) { pointed = null }
+                .offset(y = (-3).dp * raised)) {
+                DockSlider(fraction, Modifier.onFocusChanged { focused = it.hasFocus },
+                    "Posición", previewState, mark, accent = accent, edge = true,
+                    onCommit = { onSeek((it * duration).toLong()) })
+                val at = preview ?: pointed
+                if (bubble && at != null) TimeBubble(at, (at * duration).toLong() / 1000)
+            }
         } else Spacer(Modifier.weight(1f))
-        if (showTimes && duration > 0) Box(Modifier.width(38.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.CenterEnd) { DockTime(duration / 1000) }
+        if (showTimes && duration > 0) {
+            val endSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+            val endHover by endSource.collectIsHoveredAsState()
+            val endPressed by endSource.collectIsPressedAsState()
+            Box(Modifier.width(38.dp).align(Alignment.CenterVertically).pointerHoverIcon(PointerIcon.Hand)
+                .clickable(endSource, null, onClickLabel = if (showRemaining) "Ver cuánto dura" else "Ver cuánto falta", onClick = onRemaining),
+                contentAlignment = Alignment.CenterEnd) {
+                DockTime(if (showRemaining) duration / 1000 - seconds else duration / 1000, sign = if (showRemaining) "−" else "", bright = endHover)
+                ButtonTip(if (showRemaining) "Lo que falta" else "Lo que dura", endHover, endPressed)
+            }
+        }
     }
 }
 
+/** Con [live] (el volumen) se aplica mientras se arrastra, de 1 % en 1 %; sin él (el minuto), al soltar. */
 @Composable
 private fun DockSlider(value: Float, modifier: Modifier, label: String, preview: MutableState<Float?>,
-    mix: MixMark? = null, accent: Color = Color.White, edge: Boolean = false, onCommit: (Float) -> Unit) {
+    mix: MixMark? = null, accent: Color = Color.White, edge: Boolean = false, live: Boolean = false, onCommit: (Float) -> Unit) {
     val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
-    FineSlider(value, { preview.value = it }, modifier.onKeyEvent { event ->
+    val applied = remember { object { var value = -1f } }
+    FineSlider(value, {
+        preview.value = it
+        if (live && kotlin.math.abs(it - applied.value) >= .01f) { applied.value = it; onCommit(it) }
+    }, modifier.onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown || event.isCtrlPressed) return@onKeyEvent false
         val next = when (event.key) {
             Key.DirectionLeft, Key.DirectionDown -> value - .03f
@@ -1834,13 +1985,107 @@ private fun DockSlider(value: Float, modifier: Modifier, label: String, preview:
         onCommit(next.coerceIn(0f, 1f))
         true
     }.focusable(interactionSource = source), label = label, expanded = focused,
-        onFinish = { preview.value?.let(onCommit); preview.value = null }, mix = mix, activeColor = accent, bottomAligned = edge)
+        onFinish = { preview.value?.let(onCommit); preview.value = null; applied.value = -1f }, mix = mix, activeColor = accent, bottomAligned = edge)
 }
 
 @Composable
-private fun DockTime(seconds: Long) {
-    Text(remember(seconds) { "%d:%02d".format(seconds / 60, seconds % 60) },
-        style = OtoType.rowSub.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(.75f), maxLines = 1)
+private fun DockTime(seconds: Long, sign: String = "", bright: Boolean = false) {
+    // «−12:34» no cabe en su hueco: sobresale hacia la barra en vez de cortarse.
+    Text(remember(seconds, sign) { sign + dockClock(seconds) }, Modifier.wrapContentWidth(Alignment.End, unbounded = true),
+        style = OtoType.rowSub.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(if (bright) 1f else .75f), maxLines = 1, softWrap = false)
+}
+
+internal fun dockClock(seconds: Long): String = seconds.coerceAtLeast(0).let { "%d:%02d".format(it / 60, it % 60) }
+
+/** Ancho de cada lado del dock: el centro se queda con sus botones (210 dp y un respiro) y centrado. */
+internal fun dockSide(room: Dp): Dp = maxOf((room - 226.dp) / 2, 196.dp).coerceAtMost((room - 210.dp) / 2)
+
+private val MiniModesWidth = 510.dp
+/** Desde aquí los botones de ventana del mini van en cuadrícula, más grandes. */
+private val MiniGridWidth = 560.dp
+private val MiniGlyph = 24.dp
+
+/** Ancho de la franja de los botones de ventana. */
+internal fun miniStrip(width: Dp): Dp = if (width >= MiniGridWidth) 60.dp else 32.dp
+
+internal data class MiniVolumeFit(val slider: Dp, val save: Boolean, val percent: Boolean)
+
+/** Al encoger el mini, el volumen es lo último que se va: antes caen el porcentaje, guardar y los modos; el altavoz queda siempre (rueda). */
+internal fun miniVolumeFit(width: Dp, wantsPercent: Boolean): MiniVolumeFit {
+    // Lo que queda entre los botones del centro y la franja de la ventana, con 10 dp de aire.
+    val room = width / 2 - (if (width >= MiniModesWidth) 109.dp else 69.dp) - miniStrip(width) - 10.dp
+    val save = width >= 624.dp
+    val percent = wantsPercent && width >= 712.dp
+    val slider = room - 36.dp - (if (save) 36.dp else 0.dp) - (if (percent) 44.dp else 0.dp)
+    return MiniVolumeFit(if (slider < 60.dp) 0.dp else slider.coerceAtMost(120.dp), save, percent)
+}
+
+private fun pointedFraction(x: Float, width: Int): Float? = if (width <= 0) null else (x / width).coerceIn(0f, 1f)
+
+/** El minuto que señala el ratón en la barra de tiempo, justo encima. */
+@Composable
+private fun TimeBubble(fraction: Float, seconds: Long) {
+    val density = LocalDensity.current
+    val gap = with(density) { 3.dp.roundToPx() }
+    val margin = with(density) { 8.dp.roundToPx() }
+    val place = remember(fraction, gap, margin) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val x = anchorBounds.left + (anchorBounds.width * fraction).roundToInt()
+                return tipPosition(IntRect(x, anchorBounds.top, x, anchorBounds.bottom), windowSize, popupContentSize, gap, margin)
+            }
+        }
+    }
+    Popup(place) {
+        Text(dockClock(seconds), Modifier.tipSurface().padding(horizontal = 7.dp, vertical = 3.dp),
+            style = OtoType.rowSub.copy(fontSize = 11.5.sp, lineHeight = 14.sp, fontFeatureSettings = "tnum"), color = Color.White.copy(.94f), maxLines = 1, softWrap = false)
+    }
+}
+
+/** La rueda sobre el altavoz o la barra cambia el volumen, un 4 % por muesca, como en la bandeja. */
+@OptIn(ExperimentalComposeUiApi::class)
+private fun Modifier.volumeWheel(volume: Float, onVolume: (Float) -> Unit): Modifier = composed {
+    val current by rememberUpdatedState(volume)
+    val change by rememberUpdatedState(onVolume)
+    // La rueda suave reparte cada muesca en pasos más rápidos que el estado: se suman sobre lo último pedido.
+    val last = remember { object { var value = 0f; var at = 0L } }
+    onPointerEvent(PointerEventType.Scroll) { event ->
+        val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+        if (delta == 0f) return@onPointerEvent
+        val now = System.nanoTime()
+        last.value = ((if (now - last.at < 200_000_000L) last.value else current) - delta * .04f).coerceIn(0f, 1f)
+        last.at = now
+        change(last.value)
+        event.changes.forEach { it.consume() }
+    }
+}
+
+/** Tu cuenta en la cabecera: la foto en un círculo o, sin ella (o mientras llega), la inicial sobre el color de acento. */
+@Composable
+internal fun AccountButton(signedIn: Boolean, name: String, photo: String?, accent: Color, onClick: () -> Unit) {
+    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val lit = hovered || focused && LocalKeyboardNav.current
+    val scale by animateFloatAsState(if (pressed) .92f else if (lit) 1.07f else 1f, spring(.55f, 700f), label = "cuenta")
+    val ring by animateFloatAsState(if (lit) .7f else .16f, tween(145), label = "cuentaBorde")
+    Box(Modifier.size(36.dp).clip(CircleShape).pointerHoverIcon(PointerIcon.Hand)
+        .clickable(source, null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Cuenta", onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        if (!signedIn) Icon(Icons.Rounded.PersonOutline, "Cuenta", Modifier.size(20.dp).graphicsLayer { scaleX = scale; scaleY = scale }, tint = Color.White.copy(if (lit) 1f else .8f))
+        else Box(Modifier.size(28.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(accent).semantics { contentDescription = "Cuenta" },
+            contentAlignment = Alignment.Center) {
+            Text((name.firstOrNull { it.isLetterOrDigit() } ?: 'O').uppercase(), style = OtoType.rowTitle.copy(fontSize = 13.5.sp), color = Color(0xFF101010))
+            val pixels = with(LocalDensity.current) { 28.dp.roundToPx() }
+            val face by produceState(ArtworkLoader.cached(photo, pixels), photo, pixels) { value = ArtworkLoader.load(photo, pixels).first }
+            Crossfade(face, animationSpec = tween(220), label = "fotoCuenta") { image ->
+                if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(ring), CircleShape))
+        }
+        ButtonTip("Cuenta", hovered, pressed)
+    }
 }
 
 @Composable
@@ -1892,6 +2137,7 @@ private fun WindowGlyph(icon: ImageVector, label: String, revealed: Boolean, glo
     Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand)
         .clickable(interaction, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, label, Modifier.size(size * .56f).subtleHoverScale(interaction, 1.08f), tint = ink)
+        ButtonTip(label, hovered)
     }
 }
 

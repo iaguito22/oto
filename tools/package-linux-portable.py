@@ -130,6 +130,7 @@ Architecture: amd64
 Installed-Size: {(size+1023)//1024}
 Maintainer: iaguito22
 Depends: libc6 (>= 2.17), libx11-6, libxext6, libxrender1, libxtst6, libxi6, libfreetype6, libfontconfig1, libasound2 | libasound2t64, libgl1, ffmpeg
+Recommends: libsecret-tools
 Description: Tu musica, a tu manera
  Reproductor con biblioteca, letras sincronizadas y ventanas combinables.
 '''.encode()
@@ -185,6 +186,7 @@ depend = fontconfig
 depend = alsa-lib
 depend = libglvnd
 depend = ffmpeg
+optdepend = libsecret: cifrar la sesion de YouTube con el llavero
 backup = {UFW_PROFILE}
 '''.encode()
 arch = a.output / f'oto-{a.version}-1-x86_64.pkg.tar.zst'

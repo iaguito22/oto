@@ -2,4 +2,16 @@
 <resources>
     <string name="app_name">Oto</string>
     <string name="downloads_channel">Descargas</string>
+    <string name="widget_bar">Lo que suena · barra</string>
+    <string name="widget_square">Lo que suena · carátula</string>
+    <string name="widget_card">Lo que suena · tarjeta</string>
+    <string name="widget_description">La canción que suena, con sus controles. Se adapta al tamaño que le des.</string>
+    <string name="widget_empty_title">Oto</string>
+    <string name="widget_empty_text">Toca para poner música</string>
+    <string name="widget_play">Reproducir</string>
+    <string name="widget_pause">Pausar</string>
+    <string name="widget_previous">Anterior</string>
+    <string name="widget_next">Siguiente</string>
+    <string name="widget_like">Me gusta</string>
+    <string name="widget_unlike">Quitar de Me gusta</string>
 </resources>

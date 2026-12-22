@@ -10,19 +10,19 @@ class DesktopOnnxAccelerationTest {
     @Test
     fun beatModelScalesWorkersAndIntraThreadsCleanlyAcrossCpuSizes() {
         assertEquals(1, DesktopOnnxBeatModel.computeWorkers(2))
-        assertEquals(1, DesktopOnnxBeatModel.computeIntraThreads(2, 1))
+        assertEquals(1, DesktopOnnxBeatModel.computeIntraThreads(2))
 
         assertEquals(1, DesktopOnnxBeatModel.computeWorkers(4))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(4, 1))
+        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(4))
 
         assertEquals(2, DesktopOnnxBeatModel.computeWorkers(8))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(8, 2))
+        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(8))
 
-        assertEquals(4, DesktopOnnxBeatModel.computeWorkers(16))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(16, 4))
+        assertEquals(2, DesktopOnnxBeatModel.computeWorkers(16))
+        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(16))
 
-        assertEquals(4, DesktopOnnxBeatModel.computeWorkers(32))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(32, 4))
+        assertEquals(2, DesktopOnnxBeatModel.computeWorkers(32))
+        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(32))
     }
 
     @Test

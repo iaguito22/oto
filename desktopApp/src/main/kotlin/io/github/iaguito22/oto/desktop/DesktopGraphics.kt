@@ -10,6 +10,9 @@ import io.github.iaguito22.oto.OtoDirs
  * Skiko elige la gráfica una sola vez, al crear la primera ventana: se guarda en un archivo que se lee a mano al
  * arrancar (no en DataStore, que es asíncrono) y el cambio se aplica al volver a abrir Oto.
  *
+ * Con el ahorro de RAM, «Una ventana» dibuja con la integrada aunque esto esté encendido: el controlador de la dedicada
+ * ocupa más ([RamSaverRules.useDedicatedGpu]).
+ *
  * Aparte, la ventana del fondo vivo va SIEMPRE con la dedicada ([onDedicated]): con la integrada AMD, una ventana de
  * Skiko hija de Progman se para 245–290 ms cada 10–16 s, y como todas las ventanas comparten el hilo que entrega los
  * cuadros a la gráfica, se paraba todo Oto, también la letra. El resto de ventanas sigue con la de siempre.
@@ -31,7 +34,7 @@ internal object DesktopGraphics {
     /** Antes de crear ninguna ventana. Un `-Dskiko.gpu.priority` puesto a mano (pruebas) manda sobre el ajuste. */
     fun apply() {
         val explicit = System.getProperty(PROPERTY)
-        if (explicit == null && isWindowsDesktop && runCatching { dedicated }.getOrDefault(false)) {
+        if (explicit == null && isWindowsDesktop && RamSaverRules.useDedicatedGpu(runCatching { dedicated }.getOrDefault(false), RamSaverState.active.value, ShellMode.startedSingle)) {
             System.setProperty(PROPERTY, "discrete")
         }
         activeDedicated = System.getProperty(PROPERTY) == "discrete"

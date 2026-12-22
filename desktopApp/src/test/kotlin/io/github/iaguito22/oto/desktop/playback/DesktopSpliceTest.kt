@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -118,6 +119,20 @@ class DesktopSpliceTest {
         }
     }
 
+    @Test fun seekIntoDryPreRollRetainsSameBridgeUntilAudibleSwitch() {
+        withEngine { engine, a, b ->
+            val completions = AtomicInteger()
+            engine.enterBridgeForTest(armed(b, completions), a, 200_000L, audibleSwitched = false)
+            engine.seekTo(146_000L)
+            assertTrue(engine.hasArmedBridgeFor("a", "b"))
+            engine.seekTo(149_950L)
+            assertFalse(engine.hasArmedBridgeFor("a", "b"))
+            engine.enterBridgeForTest(armed(b, completions), a, 200_000L, audibleSwitched = true)
+            engine.seekTo(20_000L)
+            assertFalse(engine.hasArmedBridgeFor("a", "b"))
+        }
+    }
+
     @Test fun seekBeforeAudibleSwitchStaysOnA() {
         withEngine { engine, a, b ->
             val completions = AtomicInteger()
@@ -127,6 +142,36 @@ class DesktopSpliceTest {
             assertEquals(a, engine.cachedAudioFile())
             assertEquals(0, completions.get())
         }
+    }
+
+    @Test fun livePcmSeeksExactlyLikeTheBridgeSlices() {
+        // El puente se renderiza con `ffmpegSliceCommand` (seek en dos fases). Si la lectura en vivo busca distinto,
+        // A o B llegan al empalme con otro origen de tiempo y el ajuste tiene que adivinarlo.
+        val f = File("sample.webm")
+        for (ms in listOf(0L, 800L, 2_000L, 2_001L, 12_500L, 187_461L)) {
+            val live = ffmpegPcmCommand("ffmpeg", f, ms)
+            val slice = ffmpegSliceCommand("ffmpeg", f, ms, 4_000L)
+            val threads = live.indexOf("-threads")
+            val liveSeek = live.subList(0, live.indexOf("-vn")).filterIndexed { i, _ -> i != threads && i != threads + 1 }
+            assertEquals("Seek distinto a $ms ms", slice.subList(0, slice.indexOf("-t")), liveSeek)
+            assertTrue("La lectura en vivo no tiene duración", "-t" !in live)
+            assertTrue(live.containsAll(listOf("-af", FFMPEG_RESAMPLE_FILTER, "-f", "f32le", "pipe:1")))
+        }
+    }
+
+    @Test fun spliceShiftUsesAndroidConfidence() {
+        assertEquals(0.0, acceptedSpliceShiftMs(null), 0.0)
+        // Por debajo de 0,65 (umbral del móvil) no se mueve nada: un pico débil suele ser otro golpe del compás.
+        assertEquals(0.0, acceptedSpliceShiftMs(12.0 to 0.40), 0.0)
+        assertEquals(0.0, acceptedSpliceShiftMs(-230.0 to 0.30), 0.0)
+        assertEquals(12.0, acceptedSpliceShiftMs(12.0 to 0.70), 0.0)
+        // Un salto grande solo con correlación casi perfecta.
+        assertEquals(0.0, acceptedSpliceShiftMs(230.0 to 0.75), 0.0)
+        assertEquals(230.0, acceptedSpliceShiftMs(230.0 to 0.92), 0.0)
+    }
+
+    @Test fun spliceCrossfadeLastsLikeTheAndroidLinearSwap() {
+        assertEquals(24 * 48, BRIDGE_SPLICE_FADE_FRAMES)
     }
 
     private fun withEngine(block: (DesktopAudioEngine, File, File) -> Unit) {

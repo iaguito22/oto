@@ -44,7 +44,10 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
     internal val idleWork = IdleWork(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     val devices by lazy { io.github.iaguito22.oto.remote.MobileConnection(this) }
     val player by lazy { PlayerConnection(this, prefs, plays, scope) }
-    val prefs by lazy { OtoDirs.init(filesDir, cacheDir); Prefs() }
+    /** Dentro de la app y no del servicio: sigue contando aunque suene el ordenador. */
+    val sleepTimer by lazy { io.github.iaguito22.oto.playback.SleepTimer(scope) { android.os.SystemClock.elapsedRealtime() } }
+    internal val widgets by lazy { io.github.iaguito22.oto.widget.PlayerWidgets(this) }
+    val prefs by lazy { OtoDirs.init(filesDir, cacheDir); Prefs(vault = LibraryVault.default) }
     val importer by lazy { Importer(prefs, scope) }
     val account by lazy {
         OtoDirs.init(filesDir, cacheDir)
@@ -61,7 +64,10 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
     val djCatalog by lazy { YouTubeCatalog(File(cacheDir, "dj")) }
     /** El género de tus canciones (de iTunes, guardado): los géneros del DJ. Lo comparten el servicio y la interfaz. */
     val genres by lazy { io.github.iaguito22.oto.dj.GenreStore(File(filesDir, "dj-genres.json")) }
-    val lyrics by lazy { LyricsStore(File(cacheDir, "lyrics")) }
+    val lyrics by lazy {
+        val dir = File(cacheDir, "lyrics")
+        LyricsStore(dir, io.github.iaguito22.oto.lyrics.LyricsChoices(File(filesDir, "letras.json"), legacy = File(dir, "desfases.json")))
+    }
     suspend fun allowStemDownload(): Boolean =
         !prefs.dataSaver.first() || getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false
 
@@ -105,6 +111,7 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         }, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, RECEIVER_NOT_EXPORTED)
         idleWork.interactive(power?.isInteractive != false)
         OtoDirs.init(filesDir, cacheDir)
+        scope.launch(Dispatchers.IO) { LibraryVault.default.keepDaily(prefs) }
         TraceHooks.begin = { android.os.Trace.beginSection(it) }
         TraceHooks.end = { android.os.Trace.endSection() }
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
@@ -134,6 +141,17 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
                 YouTube.visitorData()
                     .onSuccess { YouTube.visitorData = it; visitor.edit().putString("visitorData", it).apply() }
                     .onFailure { Timber.w(it, "No se pudo pedir visitorData") }
+            }
+        }
+        widgets.start()
+        // El servicio pausa lo de aquí; si lo que suena es el ordenador, se le pide a él.
+        scope.launch(Dispatchers.Main) { sleepTimer.expired.collect { player.pauseRemote() } }
+        // Con el móvil sin sonar nadie más mantiene la CPU despierta para contar hasta el final.
+        val awake = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "oto:sleepTimer")?.apply { setReferenceCounted(false) }
+        scope.launch(Dispatchers.Main) {
+            sleepTimer.mode.collect { mode ->
+                if (mode is io.github.iaguito22.oto.playback.SleepTimer.Mode.Minutes && player.mirrored) awake?.acquire(mode.minutes * 60_000L + 5_000L)
+                else if (awake?.isHeld == true) awake.release()
             }
         }
         cloud.start()

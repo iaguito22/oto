@@ -62,6 +62,41 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- Los widgets: tres tamaños de partida; los tres se estiran y cambian de forma. -->
+        <receiver
+            android:name=".widget.BarWidget"
+            android:exported="true"
+            android:label="@string/widget_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bar_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.SquareWidget"
+            android:exported="true"
+            android:label="@string/widget_square">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_square_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.CardWidget"
+            android:exported="true"
+            android:label="@string/widget_card">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_card_info" />
+        </receiver>
+        <receiver android:name=".widget.WidgetActions" android:exported="false" />
         <service
             android:name=".playback.DownloadsService"
             android:exported="false"

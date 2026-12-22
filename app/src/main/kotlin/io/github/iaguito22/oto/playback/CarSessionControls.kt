@@ -31,6 +31,8 @@ internal data class CarControlsState(
     val djFullOnce: Boolean,
     val shuffleEnabled: Boolean,
     val repeatMode: Int,
+    /** Android Auto está conectado. Comparte botones con la notificación: el sistema no deja darle otros. */
+    val inCar: Boolean,
 )
 
 internal data class CarButtonSpec(
@@ -44,7 +46,8 @@ internal data class CarButtonSpec(
  * Construye los botones de la pantalla «Ahora suena» de Android Auto y la notificación.
  * - Siempre primero: Me gusta.
  * - En DJ: Otro ambiente (avance doble) y Oír esta entera (en DJ rápido).
- * - Fuera de DJ: Aleatorio, Repetir (No / Lista / Una) y Empezar DJ aquí.
+ * - Fuera de DJ, solo en el coche: Aleatorio, Repetir (No / Lista / Una) y Empezar DJ aquí. En el reproductor de Android
+ *   (notificación y pantalla de bloqueo) sobran: Iago no quiere ver ahí el aleatorio (#12).
  * No fija `setSlots(...)` a la fuerza: en Media3 legacy + Android Auto reservar `SLOT_BACK_SECONDARY` / `SLOT_FORWARD_SECONDARY`
  * junto a Anterior/Siguiente hace que se descarten «Me gusta» y «Otro ambiente» y solo llegue el último botón.
  * Nunca expone acciones internas sin sentido en coche como «Poner en cola».
@@ -81,7 +84,7 @@ internal object CarSessionControls {
                         ),
                     )
                 }
-            } else {
+            } else if (state.inCar) {
                 add(
                     CarButtonSpec(
                         action = CAR_SHUFFLE_ACTION,

@@ -53,6 +53,20 @@ class PlaylistTransitionVarietyTest {
     }
 
     @Test
+    fun thePlanIsAnnouncedWithTheNameOfItsBridge() {
+        // Issue #11: el vinilo se anunciaba «Corte en drop» y cambiaba a «Frenazo de vinilo» al prepararse el puente.
+        val s = plan(audio("a", 66.0, lift = true), audio("b", 98.0))
+        for (style in DjBridgeStyle.entries) {
+            val plan = DjTransitionPlanner.fromBridgeSpec(s.copy(style = style, transitionDurationMs = 3_000L), null, null)
+            assertEquals(style.label, plan.label)
+        }
+        val vinyl = DjTransitionPlanner.fromBridgeSpec(s.copy(style = DjBridgeStyle.BrakeCut), null, null)
+        assertEquals("Frenazo de vinilo", vinyl.label)
+        // Sin puente, en vivo, lo que suena es un corte.
+        assertEquals("Corte en drop", vinyl.liveLabel)
+    }
+
+    @Test
     fun aCutRightAfterAnotherCutLosesToAMix() {
         // Issue #5: la base del corte en drop le sacaba de sobra el castigo por repetir (1,85) a un fundido o un filtro.
         val s = DjBridgePlanner.plan(

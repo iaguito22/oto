@@ -16,6 +16,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
+import io.github.iaguito22.oto.playback.SongArtists
 import io.github.iaguito22.oto.playback.Source
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -164,8 +165,9 @@ internal fun rememberCoverPulse(playing: Boolean, enabled: Boolean, beat: () -> 
             val target = if (playing && enabled) currentBeat() else 0f
             val current = pulse.floatValue
             if (target == 0f && current == 0f) {
-                // En silencio o sin golpes: dormir fuera del EDT (sin crear javax.swing.Timer ni despertar Skiko/D3D12).
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(160L) }
+                // En reposo: dormir fuera del EDT (sin crear javax.swing.Timer ni despertar Skiko/D3D12), pero poco: con
+                // 160 ms la carátula llegaba tarde al golpe y se saltaba bombos (#8). Leer sin cambios no redibuja.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(if (playing && enabled) 40L else 160L) }
                 continue
             }
             val next = if (target > current) current + (target - current) * min(1f, dt / .025f) else current * exp(-dt / .11f)
@@ -173,9 +175,10 @@ internal fun rememberCoverPulse(playing: Boolean, enabled: Boolean, beat: () -> 
             if (kotlin.math.abs(snapped - current) >= .055f || (snapped == 0f && current != 0f)) {
                 pulse.floatValue = snapped
             }
-            // Cadencia moderada (~16 Hz solo durante el golpe y asentamiento limpio a 0 entre bombos) fuera del EDT.
-            val waitMs = if (target > 0f || snapped > 0f) 60L else 140L
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(waitMs) }
+            // Durante el golpe, en el tic común (~17 Hz): comparte dibujo con las barras y la barra de tiempo. En reposo se
+            // mira cada 40 ms fuera del EDT, sin redibujar, para no llegar tarde al siguiente golpe (#8).
+            if (target > 0f || snapped > 0f) awaitUiTick()
+            else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { delay(40L) }
         }
         if (!playing || !enabled) pulse.floatValue = 0f
     }
@@ -392,7 +395,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 is MixPrepUiState.Mixing -> Text("Mezclando",style=OtoType.rowTitle.copy(fontSize=13.sp),color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
                 else -> Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
-            if (hasArtists && mixUiState is MixPrepUiState.Idle) {
+            if (hasArtists) {
                 TrackArtists(np, Color.White.copy(alpha = .66f), { name, id -> onArtist(id.orEmpty(), name) }, maxLines = 2)
             }
             Transport(reveal=true,compact=true)
@@ -413,9 +416,15 @@ internal fun TrackArtists(
     modifier: Modifier = Modifier,
     maxLines: Int = 1,
 ) {
-    if (now.id == null) return
-    val artists = now.artists.ifEmpty { listOf(now.artist to null) }.filter { it.first.isNotBlank() }
-    if (artists.isEmpty()) return
+    val songId = now.id ?: return
+    now.error?.let { Text(it, modifier = modifier, style = OtoType.rowSub, color = Color.White, maxLines = maxLines, overflow = TextOverflow.Ellipsis); return }
+    val saved = now.artists.ifEmpty { listOf(now.artist to null) }.filter { it.first.isNotBlank() }
+    if (saved.isEmpty()) return
+    var looked by remember(songId, saved) { mutableStateOf(SongArtists.known(songId)) }
+    LaunchedEffect(songId, saved) {
+        if (looked == null && SongArtists.needsLookup(saved)) looked = SongArtists.lookup(songId)
+    }
+    val artists = looked?.takeIf { SongArtists.needsLookup(saved) } ?: SongArtists.split(saved)
     val currentOpen by rememberUpdatedState(onArtist)
     val links = remember(artists) {
         buildAnnotatedString {
@@ -478,7 +487,7 @@ private fun ProgressTimes(position:Long,duration:Long,remaining:Boolean,modifier
 }
 
 @Composable
-internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,label:String,enabled:Boolean=true,onClick:()->Unit,modifier:Modifier=Modifier,tint:Color=Color.White.copy(alpha=.7f),size:Dp=36.dp) {
+internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,label:String,enabled:Boolean=true,onClick:()->Unit,modifier:Modifier=Modifier,tint:Color=Color.White.copy(alpha=.7f),size:Dp=36.dp,tip:Boolean=true) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -487,5 +496,6 @@ internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,la
     val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(145), label = "actionHover")
     Box(modifier.size(size).drawBehind { val a = highlight.value; if (a > 0.001f) drawCircle(tint.copy(alpha = a)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
         Icon(icon,label,Modifier.size(18.dp).graphicsLayer { val s = scale.value * press.value; scaleX=s; scaleY=s },tint=tint)
+        if(tip) ButtonTip(label,hovered && enabled,pressed)
     }
 }

@@ -201,4 +201,57 @@ class NeuralBeatTrackerTest {
         assertEquals(total to total, progress.last())
         assertEquals(total + 1, progress.size)
     }
+
+    @Test fun `un analisis de fondo va de uno en uno y se acelera si pasa a ser urgente`() {
+        val spec = BeatLogMel()
+        val rnd = java.util.Random(23)
+        repeat(22_050 * 200) { spec.push((rnd.nextFloat() - 0.5f) * 0.4f) }
+        spec.finish()
+        fun eval(input: FloatArray) = BeatLogits(
+            beat = FloatArray(NeuralBeatTracker.CHUNK) { t -> input[t * BeatLogMel.N_MELS] },
+            downbeat = FloatArray(NeuralBeatTracker.CHUNK) { t -> input[t * BeatLogMel.N_MELS + 3] },
+        )
+        val limit = java.util.concurrent.atomic.AtomicInteger(1)
+        val running = java.util.concurrent.atomic.AtomicInteger(0)
+        val runs = java.util.concurrent.atomic.AtomicInteger(0)
+        val peakBefore = java.util.concurrent.atomic.AtomicInteger(0)
+        val peakAfter = java.util.concurrent.atomic.AtomicInteger(0)
+        val model = object : ParallelBeatModel {
+            override val maxConcurrency: Int get() = limit.get()
+            override fun run(spect: FloatArray): BeatLogits {
+                val now = running.incrementAndGet()
+                (if (limit.get() == 1) peakBefore else peakAfter).accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                Thread.sleep(60)
+                if (runs.incrementAndGet() == 3) limit.set(2)
+                running.decrementAndGet()
+                return eval(spect)
+            }
+        }
+        val seq = NeuralBeatTracker.logits(spec, BeatActivationModel(::eval))!!
+        val par = NeuralBeatTracker.logits(spec, model)!!
+        assertEquals(1, peakBefore.get())
+        assertEquals(2, peakAfter.get())
+        assertEquals(NeuralBeatTracker.chunkStarts(spec.frameCount).size, runs.get())
+        assertTrue(seq.beat.contentEquals(par.beat) && seq.downbeat.contentEquals(par.downbeat))
+    }
+
+    @Test fun `un fallo o una cancelacion en paralelo no dejan el analisis colgado`() {
+        val spec = BeatLogMel()
+        repeat(22_050 * 95) { spec.push(0.1f) }
+        spec.finish()
+        val broken = object : ParallelBeatModel {
+            override val maxConcurrency = 2
+            override fun run(spect: FloatArray): BeatLogits = error("roto")
+        }
+        assertEquals("roto", runCatching { NeuralBeatTracker.logits(spec, broken) }.exceptionOrNull()?.message)
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancelling = object : ParallelBeatModel {
+            override val maxConcurrency = 2
+            override fun run(spect: FloatArray): BeatLogits {
+                stop.set(true)
+                return BeatLogits(FloatArray(NeuralBeatTracker.CHUNK), FloatArray(NeuralBeatTracker.CHUNK))
+            }
+        }
+        assertEquals(null, NeuralBeatTracker.logits(spec, cancelling, cancelled = { stop.get() }))
+    }
 }

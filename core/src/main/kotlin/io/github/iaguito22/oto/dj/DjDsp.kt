@@ -1120,6 +1120,63 @@ object DjDsp {
         return out
     }
 
+    /** Tramas mínimas que devuelve un estirado (46 ms). */
+    private fun stretchMinFrames(sampleRate: Int) = ((0.046 * sampleRate).roundToInt() and 0x7FFFFFFE).coerceIn(512, 3072)
+
+    private fun isStretching(speedCurve: FloatArray) = speedCurve.any { abs(it - 1f) > DjTempoMatch.STRETCH_EPS.toFloat() }
+
+    /**
+     * Estiramiento temporal estéreo sin cambio de tono ([DjStretch]).
+     * [speedCurve] define el ritmo instantáneo (>1 acelera la fuente -> salida más corta; <1 ralentiza -> salida más larga).
+     */
+    fun timeStretchStereo(
+        stereo: FloatArray,
+        sampleRate: Int,
+        speedCurve: FloatArray,
+    ): FloatArray {
+        val srcFrames = stereo.size / 2
+        if (srcFrames == 0 || speedCurve.isEmpty()) return FloatArray(0)
+        if (!isStretching(speedCurve)) return stereo.copyOf()
+        val outFrames = DjStretch.outFrames(srcFrames, speedCurve, stretchMinFrames(sampleRate))
+        return DjStretch.stretch(listOf(stereo), sampleRate, speedCurve, outFrames)[0]
+    }
+
+    /**
+     * Estira a la vez la mezcla y sus stems (`vocals`, `instrumental`, con `vocals + instrumental == mix`): los dos con los
+     * mismos giros de fase, así que su suma sigue siendo la mezcla estirada muestra a muestra y el relevo final a la pista
+     * seca nunca da saltos ni cortes.
+     */
+    fun timeStretchStemsStereo(
+        mix: FloatArray,
+        vocals: FloatArray,
+        instrumental: FloatArray,
+        sampleRate: Int,
+        speedCurve: FloatArray,
+    ): Triple<FloatArray, FloatArray, FloatArray> {
+        val srcFrames = minOf(mix.size, vocals.size, instrumental.size) / 2
+        if (srcFrames > 0 && speedCurve.isNotEmpty() && !isStretching(speedCurve)) {
+            return Triple(mix.copyOf(srcFrames * 2), vocals.copyOf(srcFrames * 2), instrumental.copyOf(srcFrames * 2))
+        }
+        val (voc, inst) = timeStretchTwoStemsStereo(vocals, instrumental, sampleRate, speedCurve, srcFrames)
+        return Triple(FloatArray(voc.size) { voc[it] + inst[it] }, voc, inst)
+    }
+
+    /** Como [timeStretchStemsStereo] pero devuelve solo `(vocals, instrumental)` cuando la mezcla estirada no se usa. */
+    fun timeStretchTwoStemsStereo(
+        vocals: FloatArray,
+        instrumental: FloatArray,
+        sampleRate: Int,
+        speedCurve: FloatArray,
+        frames: Int = min(vocals.size, instrumental.size) / 2,
+    ): Pair<FloatArray, FloatArray> {
+        if (frames == 0 || speedCurve.isEmpty()) return FloatArray(0) to FloatArray(0)
+        if (!isStretching(speedCurve)) return vocals.copyOf(frames * 2) to instrumental.copyOf(frames * 2)
+        fun cut(x: FloatArray) = if (x.size == frames * 2) x else x.copyOf(frames * 2)
+        val outFrames = DjStretch.outFrames(frames, speedCurve, stretchMinFrames(sampleRate))
+        val (voc, inst) = DjStretch.stretch(listOf(cut(vocals), cut(instrumental)), sampleRate, speedCurve, outFrames)
+        return voc to inst
+    }
+
     /**
      * Calcula los índices de inicio de grano WSOLA (ventana Hann de 46 ms, solapamiento 50 % COLA exacto) anclados
      * estrictamente a `srcPos` para que el tempo y la duración sean exactos y jamás haya huecos de silencio en la cola
@@ -1292,70 +1349,22 @@ object DjDsp {
         val hopCount: Int,
     )
 
-    /**
-     * Estiramiento temporal estéreo sin cambio de tono (WSOLA 50 % COLA exacto con ventana Hann de 46 ms).
-     * [speedCurve] define el ritmo instantáneo (>1 acelera la fuente -> salida más corta; <1 ralentiza -> salida más larga).
-     */
-    fun timeStretchStereo(
-        stereo: FloatArray,
-        sampleRate: Int,
-        speedCurve: FloatArray,
-    ): FloatArray {
-        val srcFrames = stereo.size / 2
-        if (srcFrames == 0 || speedCurve.isEmpty()) return FloatArray(0)
-
-        var maxDev = 0f
-        for (r in speedCurve) maxDev = max(maxDev, abs(r - 1f))
-        if (maxDev <= DjTempoMatch.STRETCH_EPS.toFloat()) return stereo.copyOf()
-
-        val mono = FloatArray(srcFrames) { f -> 0.5f * (stereo[f * 2] + stereo[f * 2 + 1]) }
-        val plan = computeWsolaPlan(mono, sampleRate, speedCurve)
-        val win = plan.win
-        val hopOut = plan.hopOut
-        val outFrames = plan.outFrames
-        val window = hannWindow(win)
-        val out = FloatArray(outFrames * 2)
-        val norm = FloatArray(outFrames)
-
-        for (h in 0 until plan.hopCount) {
-            val outPos = h * hopOut
-            val bestStart = plan.grainStarts[h]
-            val availOut = outFrames - outPos
-            val availIn = srcFrames - bestStart
-            val block = minOf(win, availOut, availIn)
-            val isFirst = h == 0
-            val isLast = h == plan.hopCount - 1 || outPos + hopOut >= outFrames
-            for (n in 0 until block) {
-                val w = when {
-                    isFirst && n < hopOut -> 1f
-                    isLast && n >= hopOut -> 1f
-                    else -> window[n]
-                }
-                val sIdx = (bestStart + n) * 2
-                val oIdx = (outPos + n) * 2
-                out[oIdx] += stereo[sIdx] * w
-                out[oIdx + 1] += stereo[sIdx + 1] * w
-                norm[outPos + n] += w
-            }
-        }
-
-        for (i in 0 until outFrames) {
-            val d = norm[i]
-            if (d > 1e-5f) {
-                val inv = 1f / d
-                out[i * 2] *= inv
-                out[i * 2 + 1] *= inv
-            }
-        }
-        return out
+    /** [stereo] movido [semitones] semitonos con la misma duración: estirado sin cambio de tono y leído a otra velocidad. */
+    fun pitchShiftStereo(stereo: FloatArray, sampleRate: Int, semitones: Int): FloatArray {
+        val frames = stereo.size / 2
+        if (semitones == 0 || frames == 0) return stereo.copyOf()
+        val step = 2.0.pow(semitones / 12.0)
+        val longer = (frames * step).roundToInt() + 4
+        val x = DjStretch.stretch(listOf(stereo), sampleRate, FloatArray(frames) { (1.0 / step).toFloat() }, longer)[0]
+        return FloatArray(frames * 2) { DjStretch.read(x, (it / 2) * step, it % 2) }
     }
 
     /**
-     * Estira a la vez la mezcla y sus stems (`vocals`, `instrumental`) usando UNA SOLA búsqueda WSOLA sobre `mix`:
-     * todos los stems comparten exactamente los mismos saltos de grano, así que `vocals + instrumental == mix` se
-     * mantiene en fase muestra a muestra y el relevo final a la pista seca nunca da saltos ni cortes.
+     * El estirado de antes del 22/12 (WSOLA) de la mezcla y sus stems, con una sola búsqueda sobre [mix]. Solo lo usa el
+     * mashup con la voz de B sobre A, por La Favorita → Feel This Moment (Club), que Iago no quiere que cambie: si algún
+     * día le da igual o prefiere cómo suena con [DjStretch], se puede quitar.
      */
-    fun timeStretchStemsStereo(
+    fun wsolaStemsStereo(
         mix: FloatArray,
         vocals: FloatArray,
         instrumental: FloatArray,
@@ -1422,69 +1431,6 @@ object DjDsp {
             }
         }
         return Triple(outMix, outVoc, outInst)
-    }
-
-    /**
-     * Como [timeStretchStemsStereo] pero devuelve solo `(vocals, instrumental)` cuando la mezcla estirada no se usa,
-     * evitando asignar y sintetizar `outMix` (−23 MB y −33 % síntesis WSOLA en Club largo).
-     */
-    fun timeStretchTwoStemsStereo(
-        mixForSearch: FloatArray,
-        vocals: FloatArray,
-        instrumental: FloatArray,
-        sampleRate: Int,
-        speedCurve: FloatArray,
-    ): Pair<FloatArray, FloatArray> {
-        val srcFrames = minOf(mixForSearch.size, vocals.size, instrumental.size) / 2
-        if (srcFrames == 0 || speedCurve.isEmpty()) return FloatArray(0) to FloatArray(0)
-        var maxDev = 0f
-        for (r in speedCurve) maxDev = max(maxDev, abs(r - 1f))
-        if (maxDev <= DjTempoMatch.STRETCH_EPS.toFloat()) {
-            return vocals.copyOf(srcFrames * 2) to instrumental.copyOf(srcFrames * 2)
-        }
-        val mono = FloatArray(srcFrames) { f -> 0.5f * (mixForSearch[f * 2] + mixForSearch[f * 2 + 1]) }
-        val plan = computeWsolaPlan(mono, sampleRate, speedCurve)
-        val win = plan.win
-        val hopOut = plan.hopOut
-        val outFrames = plan.outFrames
-        val window = hannWindow(win)
-        val outVoc = FloatArray(outFrames * 2)
-        val outInst = FloatArray(outFrames * 2)
-        val norm = FloatArray(outFrames)
-
-        for (h in 0 until plan.hopCount) {
-            val outPos = h * hopOut
-            val bestStart = plan.grainStarts[h]
-            val availOut = outFrames - outPos
-            val availIn = srcFrames - bestStart
-            val block = minOf(win, availOut, availIn)
-            val isFirst = h == 0
-            val isLast = h == plan.hopCount - 1 || outPos + hopOut >= outFrames
-            for (n in 0 until block) {
-                val w = when {
-                    isFirst && n < hopOut -> 1f
-                    isLast && n >= hopOut -> 1f
-                    else -> window[n]
-                }
-                val sIdx = (bestStart + n) * 2
-                val oIdx = (outPos + n) * 2
-                outVoc[oIdx] += vocals[sIdx] * w
-                outVoc[oIdx + 1] += vocals[sIdx + 1] * w
-                outInst[oIdx] += instrumental[sIdx] * w
-                outInst[oIdx + 1] += instrumental[sIdx + 1] * w
-                norm[outPos + n] += w
-            }
-        }
-
-        for (i in 0 until outFrames) {
-            val d = norm[i]
-            if (d > 1e-5f) {
-                val inv = 1f / d
-                outVoc[i * 2] *= inv; outVoc[i * 2 + 1] *= inv
-                outInst[i * 2] *= inv; outInst[i * 2 + 1] *= inv
-            }
-        }
-        return outVoc to outInst
     }
 
     /**

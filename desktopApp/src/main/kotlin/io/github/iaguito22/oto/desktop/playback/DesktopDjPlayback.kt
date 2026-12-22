@@ -15,6 +15,13 @@ internal sealed interface TransitionAction {
     data object FinishTrackNow : TransitionAction
 }
 
+/** Veces que se vuelve a pedir la cola del DJ si sale vacía (perfil vacío o red lenta). */
+internal const val DJ_REFILL_RETRIES = 6
+
+/** Espera antes del reintento [attempt] (desde 0) de una cola del DJ vacía: 3, 6, 9… s; null tras [DJ_REFILL_RETRIES]. */
+internal fun djRefillRetryMs(attempt: Int): Long? =
+    if (attempt in 0 until DJ_REFILL_RETRIES) 3_000L * (attempt + 1) else null
+
 /** Plazo para leer de la caché stems ya separados (es inmediato; el separador corta con menos de 1 s). */
 internal const val CACHED_STEMS_MS = 2_000L
 
@@ -112,6 +119,17 @@ internal object DesktopTransitionPlanner {
             add(BandsCue(entry + 350L, MixBands.NEUTRAL, ramp = true))
         }
         return DropCutScript(cut, gap, entry, bStart, outgoing, incoming)
+    }
+
+    /**
+     * El fundido que se pide al planificador, como el móvil (`Crossfade`, `baseFade`): en DJ rápido la mezcla del trozo
+     * que suena (o 3 s si el trozo no tiene); en el DJ, la de Ajustes o 3 s si es 0. Antes el PC pedía en DJ rápido la de
+     * Ajustes (hasta 9,5 s de mezcla por defecto en el planificador, donde el móvil pedía la del trozo) y en el DJ con
+     * 0 s en Ajustes no pedía puente.
+     */
+    fun planFadeMs(configuredFadeSeconds: Int, outgoingAdhd: AdhdSegment?, djSession: Boolean): Long {
+        val base = outgoingAdhd?.mixOutDurationMs ?: (configuredFadeSeconds.coerceAtLeast(0) * 1000L)
+        return if (djSession && base <= 0L) 3_000L else base
     }
 
     fun effectiveAdhdCrossfadeMs(configuredFadeSeconds: Int, ramSaver: Boolean): Long {

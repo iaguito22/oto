@@ -27,6 +27,7 @@ interface ShrinkableBeatModel : BeatActivationModel {
  * (cero duplicación de pesos y salida bit a bit idéntica al recorrido secuencial).
  */
 interface ParallelBeatModel : BeatActivationModel {
+    /** Trozos a la vez. Se consulta tras cada trozo: puede cambiar durante una canción. */
     val maxConcurrency: Int
 }
 
@@ -85,45 +86,8 @@ object NeuralBeatTracker {
         val down = FloatArray(n) { -1000f }
         onProgress?.invoke(0, total)
 
-        val concurrency = (model as? ParallelBeatModel)?.maxConcurrency?.coerceAtMost(total) ?: 1
-        if (concurrency > 1 && total > 1) {
-            val chunkOuts = arrayOfNulls<BeatLogits>(total)
-            val nextIdx = java.util.concurrent.atomic.AtomicInteger(total - 1)
-            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val failed = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-            val workers = Array(concurrency) { w ->
-                Thread({
-                    val localInput = FloatArray(CHUNK * BeatLogMel.N_MELS)
-                    while (failed.get() == null && !cancelled()) {
-                        val idx = nextIdx.getAndDecrement()
-                        if (idx < 0) break
-                        try {
-                            spec.copyFrames(starts[idx], CHUNK, localInput)
-                            if (cancelled()) break
-                            chunkOuts[idx] = model.run(localInput)
-                            val done = doneCount.incrementAndGet()
-                            onProgress?.invoke(done, total)
-                        } catch (t: Throwable) {
-                            failed.compareAndSet(null, t)
-                            break
-                        }
-                    }
-                }, "oto-beat-w$w").apply {
-                    isDaemon = true
-                    priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
-                    start()
-                }
-            }
-            for (t in workers) {
-                try {
-                    t.join()
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return null
-                }
-            }
-            if (cancelled()) return null
-            failed.get()?.let { throw it }
+        if (model is ParallelBeatModel && total > 1) {
+            val chunkOuts = runChunks(spec, model, starts, cancelled, onProgress) ?: return null
             // Mezcla en el mismo orden exacto (`starts.asReversed()`) para garantizar resultado bit a bit idéntico.
             for (idx in total - 1 downTo 0) {
                 val start = starts[idx]
@@ -155,6 +119,81 @@ object NeuralBeatTracker {
             onProgress?.invoke(done, total)
         }
         return BeatLogits(beat, down)
+    }
+
+    /**
+     * Todos los trozos, del último al primero, con [ParallelBeatModel.maxConcurrency] a la vez. El límite se vuelve a
+     * mirar tras cada trozo: un análisis de fondo empieza con uno (cada trozo a la vez son ~320 MB nativos) y se acelera
+     * si a mitad una mezcla pasa a esperarlo. null si se cancela.
+     */
+    private fun runChunks(
+        spec: BeatLogMel,
+        model: ParallelBeatModel,
+        starts: List<Int>,
+        cancelled: () -> Boolean,
+        onProgress: ((done: Int, total: Int) -> Unit)?,
+    ): Array<BeatLogits?>? {
+        val total = starts.size
+        val outs = arrayOfNulls<BeatLogits>(total)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val lock = Object()
+        // Todo lo de abajo, solo con [lock].
+        var next = total - 1
+        var active = 0
+        var spawned = 0
+        var failed: Throwable? = null
+        var stop = false
+
+        fun limit() = model.maxConcurrency.coerceIn(1, total)
+
+        /** El trozo que toca, o null si este trabajador sobra (el último nunca sobra). */
+        fun take(): Int? = synchronized(lock) {
+            if (stop || failed != null || next < 0 || active > limit() || cancelled()) {
+                active--
+                lock.notifyAll()
+                null
+            } else next--
+        }
+
+        fun grow() {
+            synchronized(lock) {
+                while (!stop && failed == null && active < minOf(limit(), active + next + 1)) {
+                    active++
+                    Thread({
+                        val input = FloatArray(CHUNK * BeatLogMel.N_MELS)
+                        while (true) {
+                            val idx = take() ?: break
+                            try {
+                                spec.copyFrames(starts[idx], CHUNK, input)
+                                outs[idx] = model.run(input)
+                                onProgress?.invoke(done.incrementAndGet(), total)
+                                grow()
+                            } catch (t: Throwable) {
+                                synchronized(lock) { if (failed == null) failed = t }
+                            }
+                        }
+                    }, "oto-beat-w${spawned++}").apply {
+                        isDaemon = true
+                        priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+                        start()
+                    }
+                }
+            }
+        }
+
+        synchronized(lock) {
+            grow()
+            try {
+                while (active > 0) lock.wait()
+            } catch (_: InterruptedException) {
+                stop = true
+                Thread.currentThread().interrupt()
+                return null
+            }
+            if (cancelled()) return null
+            failed?.let { throw it }
+        }
+        return outs
     }
 
     internal fun chunkStarts(n: Int): List<Int> {

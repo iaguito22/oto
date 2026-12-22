@@ -200,6 +200,9 @@ internal object LongBridgeCodec {
         put("introLoopCellMs", s.introLoopCellMs)
         put("pulseLoopFromMs", s.pulseLoopFromMs)
         put("pulseLoopUntilBMs", s.pulseLoopUntilBMs)
+        put("softRelay", s.softRelay)
+        put("dropCut", s.dropCut)
+        put("voiceShiftA", s.voiceShiftA)
     }
 
     fun spec(o: JSONObject) = DjBridgeSpec(
@@ -248,6 +251,9 @@ internal object LongBridgeCodec {
         introLoopCellMs = o.getLong("introLoopCellMs"),
         pulseLoopFromMs = o.getLong("pulseLoopFromMs"),
         pulseLoopUntilBMs = o.getLong("pulseLoopUntilBMs"),
+        softRelay = o.getBoolean("softRelay"),
+        dropCut = o.getBoolean("dropCut"),
+        voiceShiftA = o.getInt("voiceShiftA"),
     )
 
     fun job(j: LongBridgeJob): JSONObject = JSONObject()

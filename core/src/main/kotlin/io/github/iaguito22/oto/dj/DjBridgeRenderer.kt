@@ -239,12 +239,12 @@ object DjBridgeRenderer {
                 handoffBMs = res.second
             }
             DjBridgeStyle.VocalCarryover -> {
-                val res = renderVocalCarryover(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA, stemsB, notes)
+                val res = renderVocalCarryover(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA?.let { withShiftedVoice(it, effectiveSpec, sliceAOriginMs) }, stemsB, notes)
                 transitionStereo = res.first
                 handoffBMs = res.second
             }
             DjBridgeStyle.ClubMashup -> {
-                val res = renderClubMashup(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA, stemsB, notes)
+                val res = renderClubMashup(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA?.let { withShiftedVoice(it, effectiveSpec, sliceAOriginMs) }, stemsB, notes)
                 transitionStereo = res.first
                 handoffBMs = res.second
             }
@@ -2533,20 +2533,20 @@ object DjBridgeRenderer {
         val stB = alignStemsToSampleRate(stemsB, sr)
         val shiftBMs = spec.kickShiftMs.coerceIn(-420.0, 800.0)
         val entryBFrame = (((spec.entryInMs + shiftBMs - originB).coerceAtLeast(0.0) / 1000.0) * sr).roundToInt()
+        val vocalsAOnB = spec.stemRole != StemTransitionRole.MashupVocalsBOnA
         // Pulso continuo ([DjBridgeSpec.pulseLoopFromMs]): el instrumental de A sigue en bucle hasta el pulso de B. [aInstLong]
         // es ese instrumental hasta entonces; [aInst] y [aVocDry], el cruce de siempre (mismas tramas que sin bucle).
         val pulse = pulseLoopOf(spec, originA, originB, startAFrame, rawAFrames, entryBFrame, ratioA, ratioB, targetBpm,
             sliceA.size / 2, sliceB.size / 2, sr, notes)
         val (aVocDry, aInst, aInstLong) = if (pulse == null) {
-            val (voc, inst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr)
+            val (voc, inst) = stretchOutStemsSegment(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr, wsola = !vocalsAOnB)
             Triple(voc, inst, inst)
         } else {
-            stretchOutStemsLooped(sliceA, stA, startAFrame, rawAFrames, ratioA, gainA, sr, pulse)
+            stretchOutStemsLooped(stA, startAFrame, rawAFrames, ratioA, gainA, sr, pulse)
         }
         val aFrames = min(aInst.size, aVocDry.size) / 2
         val bandsA = DjDsp.linearPhaseThreeBandStereo(aInstLong, sr, lowHz = 160.0, highHz = 2_600.0)
 
-        val vocalsAOnB = spec.stemRole != StemTransitionRole.MashupVocalsBOnA
         val beatMs = if (targetBpm > 20.0) 60_000.0 / targetBpm else 500.0
         val handoffGapMs = (beatMs * 0.75).coerceIn(60.0, 450.0)
         // Bucle de la intro de B ([introLoopPlan]): las vueltas se deciden antes de preparar B, con el corte de A.
@@ -2555,7 +2555,7 @@ object DjBridgeRenderer {
         } else null
         // Con el pulso continuo, B sigue al tempo del cruce hasta su pulso y vuelve a 1× después (la vuelta de siempre).
         val (bFull, bVoc, bInst, rawBFrames) =
-            prepareStretchedStemsB(sliceB, stB, entryBFrame, max(aFrames, pulse?.untilFrame ?: 0), ratioB, targetBpm, gainB, sr, loopPlan?.loop)
+            prepareStretchedStemsB(sliceB, stB, entryBFrame, max(aFrames, pulse?.untilFrame ?: 0), ratioB, targetBpm, gainB, sr, loopPlan?.loop, wsola = !vocalsAOnB)
         val bFrames = minOf(bFull.size, bInst.size, bVoc.size) / 2
         // Con el bucle, el resto y los golpes de B van por separado (abajo) y sus bandas no hacen falta.
         val bandsB = if (loopPlan == null) {
@@ -2580,13 +2580,18 @@ object DjBridgeRenderer {
         // Con el bucle, la música de A se va cuando entra la intro de B, un compás después de sus golpes; y bandsB no
         // existe: la subida propia de B se busca en su instrumental entera. Con un drop de A dentro, el planificador
         // retrasa el cambio de graves ([DjBridgePlanner.aDropSwapFrac]) hasta [LATE_SWAP_MAX_FRAC].
-        val (mashLayers, ownRise) = layersWithDrop(
+        val dropCut = spec.dropCut && vocalsAOnB
+        val (mashLayers, ownRise) = if (dropCut) {
+            Layers(sr, beatMs, (spec.bassSwapFrac * (aFrames - 1)).roundToInt(), min(aFrames, bFrames), slam = true) to 0.0
+        } else layersWithDrop(
             sr, beatMs,
             ((if (vocalsAOnB) spec.bassSwapFrac.coerceIn(0.20f, LATE_SWAP_MAX_FRAC) else reverseSwapAt) * (aFrames - 1)).roundToInt(),
             min(aFrames, bFrames),
             if (loopPlan == null) bandsB.high else bInst,
         ) { if (loopPlan != null) it.drumsIn else it.musicIn }
         val aMusicOut = if (loopPlan != null) mashLayers.drumsIn else mashLayers.musicIn
+        // La intro repetida de B entra apagada y se abre hasta que vuelven sus golpes (Iago, 22/12, Phoenix → good guy).
+        if (loopPlan != null && loopPlan.loop.repeats > 0) openLoopFilter(bInst, mashLayers.drumsIn - mashLayers.beat, loopPlan.drumsBack, mashLayers.beat, sr)
         // Una sola voz a la vez: A canta hasta un final de frase y B no entra hasta después (con el eco de A ya apagado).
         val cues = vocalCuesOf(spec, overlayFrames, sr, ratioA, ratioB, shiftBMs, loopPlan?.extraBMs ?: 0L)
         val vocalSwap = if (vocalsAOnB) {
@@ -2596,8 +2601,15 @@ object DjBridgeRenderer {
             // no debería entrar hasta acabar el verso de guitarra»), salvo que esperar deje un hueco largo sin voz o la
             // lleve a mitad de verso ([vocalHandoff]). Con el bucle manda su propio plan.
             val bNotBefore = if (loopPlan == null) mashLayers.aMusicGoneAt(aMusicOut) else 0
-            vocalHandoff(aVocDry, bVoc, overlayFrames, sr, beatMs, earliestP = at ?: 0.66f, nominalP = at ?: 0.82f,
-                latestP = at ?: 0.90f, gapMs = handoffGapMs, cues = cues, bNotBefore = bNotBefore)
+            // Con el drop de A entero, su voz acaba justo antes del cambio; con el relevo suave, en un final de frase temprano.
+            val (earliest, nominal, latest) = when {
+                at != null -> Triple(at, at, at)
+                dropCut -> (mashLayers.bass.toFloat() / max(1, overlayFrames - 1)).let { Triple(it - 0.06f, it - 0.025f, it - 0.01f) }
+                spec.softRelay -> Triple(DjBridgePlanner.SOFT_A_EARLIEST.toFloat(), 0.58f, DjBridgePlanner.SOFT_A_LATEST.toFloat())
+                else -> Triple(0.66f, 0.82f, 0.90f)
+            }
+            vocalHandoff(aVocDry, bVoc, overlayFrames, sr, beatMs, earliestP = earliest, nominalP = nominal,
+                latestP = latest, gapMs = handoffGapMs, cues = cues, bNotBefore = bNotBefore)
         } else {
             vocalHandoff(aVocDry, bVoc, overlayFrames, sr, beatMs, earliestP = 0.0f, nominalP = 0.03f, latestP = 0.14f, cues = cues)
         }
@@ -2667,7 +2679,22 @@ object DjBridgeRenderer {
             }
         }
 
-        val drumsA = upperDrums(bandsA, sr, mashLayers.splitFrom, mashLayers.splitTo)
+        // Relevo suave: la música de A baja a [SOFT_TAIL_LEVEL] con el cambio y se apaga del todo cuando B va a cantar.
+        val soft = spec.softRelay && vocalsAOnB && loopPlan == null && pulse == null
+        val softBar = mashLayers.beat * 4
+        val softEnd = if (!soft) 0 else {
+            val bSings = vocalSwap.b.indexOfFirst { it > 0.02f }.let { if (it < 0) overlayFrames else it }
+            max(mashLayers.aMusicGoneAt(aMusicOut), bSings).coerceAtMost(overlayFrames)
+        }
+        if (soft) notes?.add("relevo suave: la música de A sigue al ${(SOFT_TAIL_LEVEL * 100).roundToInt()} % hasta ${"%.1f".format(softEnd / sr.toDouble())} s")
+        fun softMusicA(i: Int): Float {
+            val down = smoothStep(((i - (aMusicOut - mashLayers.beat)).toFloat() / (softBar + mashLayers.beat)).coerceIn(0f, 1f))
+            val off = smoothStep(((i - (softEnd - 2 * softBar)).toFloat() / (2 * softBar)).coerceIn(0f, 1f))
+            return (1f - (1f - SOFT_TAIL_LEVEL) * down) * (1f - off)
+        }
+        /** Relevo suave: B asoma desde el principio (sin graves ni voz) hasta que entra su música. */
+        fun softIntroB(i: Int): Float = if (soft) SOFT_TAIL_LEVEL * smoothStep((i.toFloat() / max(1, mashLayers.musicIn)).coerceIn(0f, 1f)) else 0f
+        val drumsA = upperDrums(bandsA, sr, mashLayers.splitFrom, if (soft) overlayFrames else mashLayers.splitTo)
         val drumsB = if (loopPlan == null) upperDrums(bandsB, sr, mashLayers.splitFrom, mashLayers.splitTo) else UpperDrums(0, FloatArray(0))
         // Bucle: los golpes de B (todas las bandas) desde que entra su resto hasta el «1» en el que vuelven.
         val loopDrumsB = if (loopPlan != null && INTRO_LOOP_DRUMS_OUT) {
@@ -2697,10 +2724,11 @@ object DjBridgeRenderer {
                 val bedG = pulse?.gain(i)
                 val aBeatG = bedG ?: mashLayers.down(i, mashLayers.bass)
                 val aDrumsG = bedG ?: mashLayers.aDrums(i)
-                val aMusicG = bedG ?: mashLayers.aMusic(i, aMusicOut)
+                val aMusicG = bedG ?: if (soft) softMusicA(i) else mashLayers.aMusic(i, aMusicOut)
                 val bLowG = mashLayers.up(i, mashLayers.bass)
-                val bDrumsG = mashLayers.up(i, mashLayers.drumsIn)
-                val bMusicG = mashLayers.up(i, mashLayers.musicIn)
+                val softB = softIntroB(i)
+                val bDrumsG = max(softB, mashLayers.up(i, mashLayers.drumsIn))
+                val bMusicG = max(softB, mashLayers.up(i, mashLayers.musicIn))
                 val dAL = drumsA.at(i2)
                 val dAR = drumsA.at(i2 + 1)
                 if (vocalsAOnB) {
@@ -3019,13 +3047,15 @@ object DjBridgeRenderer {
         return 10.0 * log10((power(to - len / 4, to) + 1e-12) / (power(from, from + len / 2) + 1e-12))
     }
 
-    internal class Layers(sr: Int, beatMs: Double, swapFrame: Int, private val frames: Int, val dropB: Boolean = false) {
+    /** [slam]: todo lo de B entra a la vez en el cambio de graves ([DjBridgeSpec.dropCut]) y A se va de golpe con él. */
+    internal class Layers(sr: Int, beatMs: Double, swapFrame: Int, private val frames: Int, dropB: Boolean = false, slam: Boolean = false) {
+        val dropB = dropB || slam
         val beat = (beatMs / 1000.0 * sr).roundToInt().coerceAtLeast(1)
         private val bar = beat * 4
         val bass = ((swapFrame.toDouble() / bar).roundToInt() * bar)
             .coerceIn(min(bar, frames / 2), max(min(bar, frames / 2), frames - 2 * bar))
-        val drumsIn = (bass + DRUMS_AFTER_BASS_BARS * bar).coerceIn(beat, max(beat, frames - beat))
-        val musicIn = (bass + MUSIC_AFTER_BASS_BARS * bar).coerceAtMost(max(bass, frames - beat))
+        val drumsIn = (bass + (if (slam) 0 else DRUMS_AFTER_BASS_BARS * bar)).coerceIn(beat, max(beat, frames - beat))
+        val musicIn = (bass + (if (slam) 0 else MUSIC_AFTER_BASS_BARS * bar)).coerceAtMost(max(bass, frames - beat))
         /** Hasta dónde dura la música de A si se va cuando entra la de B ([aMusic] con `at` = [musicIn]). */
         private val aMusicGone = min(musicIn + A_MUSIC_FADE_BARS * bar, frames)
         /** El tramo en el que golpes y resto llevan ganancias distintas (en A o en B): solo ahí hay que separarlos. */
@@ -3178,7 +3208,7 @@ object DjBridgeRenderer {
         val rawFrames: Int,
     )
 
-    /** Estira los stems de A (`vocals`, `instrumental`) en fase exacta usando una única trayectoria WSOLA sobre `mix`. */
+    /** Estira los stems de A a la vez. [wsola]: con el método antiguo ([DjDsp.wsolaStemsStereo]). */
     private fun stretchOutStemsSegment(
         sliceA: FloatArray,
         stemsA: SeparatedStems,
@@ -3188,20 +3218,23 @@ object DjBridgeRenderer {
         gainA: Float,
         sr: Int,
         rampSec: Double = OUT_RAMP_STEMS_SEC,
+        wsola: Boolean = false,
     ): Pair<FloatArray, FloatArray> {
         val rawVoc = DjDsp.sliceStereo(stemsA.vocals, startFrame, rawFrames)
         val rawInst = DjDsp.sliceStereo(stemsA.instrumental, startFrame, rawFrames)
         scaleStereoInPlace(rawVoc, gainA)
         scaleStereoInPlace(rawInst, gainA)
         if (!DjTempoMatch.isStretched(ratioA)) return rawVoc to rawInst
+        val n = rawVoc.size / 2
+        val curve = outRampCurve(n, ratioA, outRampFrames(n, rampSec, sr))
+        if (!wsola) return DjDsp.timeStretchTwoStemsStereo(rawVoc, rawInst, sr, curve)
         val rawMix = DjDsp.sliceStereo(sliceA, startFrame, rawFrames)
         scaleStereoInPlace(rawMix, gainA)
-        val n = rawMix.size / 2
-        val curve = outRampCurve(n, ratioA, outRampFrames(n, rampSec, sr))
-        return DjDsp.timeStretchTwoStemsStereo(rawMix, rawVoc, rawInst, sr, curve)
+        val (_, voc, inst) = DjDsp.wsolaStemsStereo(rawMix, rawVoc, rawInst, sr, curve)
+        return voc to inst
     }
 
-    /** Estira B y sus stems con la misma trayectoria WSOLA para garantizar `bVoc + bInst == bFull` sin cortes al relevar. */
+    /** Estira B y sus stems a la vez para garantizar `bVoc + bInst == bFull` sin cortes al relevar. [wsola]: como en A. */
     private fun prepareStretchedStemsB(
         sliceB: FloatArray,
         stemsB: SeparatedStems,
@@ -3212,6 +3245,7 @@ object DjBridgeRenderer {
         gainB: Float,
         sr: Int,
         loop: IntroLoop? = null,
+        wsola: Boolean = false,
     ): StretchedStemsB {
         val overlapRawB = (overlapOutFrames * ratioB).roundToInt().coerceAtLeast(sr / 2)
         val glideOutFrames = ((DjTempoMatch.renderedGlideMs(targetBpm, ratioB) / 1000.0) * sr).roundToInt()
@@ -3240,7 +3274,9 @@ object DjBridgeRenderer {
                 else -> 1.0f
             }
         }
-        val (sMix, sVoc, sInst) = DjDsp.timeStretchStemsStereo(rawMix, rawVoc, rawInst, sr, speedB)
+        val (sMix, sVoc, sInst) =
+            if (wsola) DjDsp.wsolaStemsStereo(rawMix, rawVoc, rawInst, sr, speedB)
+            else DjDsp.timeStretchStemsStereo(rawMix, rawVoc, rawInst, sr, speedB)
         return StretchedStemsB(sMix, sVoc, sInst, rawFrames)
     }
 
@@ -3355,6 +3391,57 @@ object DjBridgeRenderer {
         if (drumsBack < layers.drumsIn + bar) return none("$where, sin un compás de intro para A sola (entra en ${sec(layers.drumsIn.toDouble())})")
         notes?.add("bucle de la intro de B: $repeats vueltas de ${sec(cellOut)}, $where$voiceNote")
         return IntroLoopPlan(IntroLoop(atFrame, cellFrames, repeats), cut, drumsBack.roundToInt(), repeats * spec.introLoopCellMs)
+    }
+
+    /**
+     * Bucle de la intro de B que evoluciona: un paso bajo que se abre de [LOOP_FILTER_FROM_HZ] a [LOOP_FILTER_TO_HZ] entre
+     * [from] y [to] y en el último pulso ([beat]) deja paso al sonido seco. En el sitio; lo de después de [to] no cambia.
+     */
+    private fun openLoopFilter(inst: FloatArray, from: Int, to: Int, beat: Int, sr: Int) {
+        val until = min(to, inst.size / 2)
+        if (until <= from) return
+        val hz = FloatArray(until) { i ->
+            val u = ((i - from).toFloat() / (until - from)).coerceIn(0f, 1f)
+            (LOOP_FILTER_FROM_HZ * (LOOP_FILTER_TO_HZ / LOOP_FILTER_FROM_HZ).pow(u.toDouble())).toFloat()
+        }
+        val wet = DjDsp.svfSweepStereo(inst.copyOf(until * 2), sr, hz, highpass = false, resonance = 0.8f, steep24Db = false)
+        for (i in 0 until until) {
+            val u = ((until - i).toFloat() / beat).coerceIn(0f, 1f)
+            for (ch in 0..1) inst[i * 2 + ch] = wet[i * 2 + ch] * u + inst[i * 2 + ch] * (1f - u)
+        }
+    }
+
+    /**
+     * La voz de A movida [DjBridgeSpec.voiceShiftA] semitonos desde el hueco más callado (100 ms) a ±2 s del cambio de base:
+     * antes suena con la base de A, en su tono; después, con la de B. El instrumental no se toca.
+     */
+    internal fun withShiftedVoice(stems: SeparatedStems, spec: DjBridgeSpec, originA: Long): SeparatedStems {
+        val sr = stems.sampleRate
+        val voice = stems.vocals
+        val hop = sr / 100
+        val blocks = voice.size / 2 / hop
+        if (spec.voiceShiftA == 0 || blocks < 40) return stems
+        fun block(ms: Double) = ((ms - originA) / 10.0).roundToInt()
+        val swap = block(spec.cueOutStartMs + spec.transitionDurationMs * spec.outgoingTempoRatio * spec.bassSwapFrac)
+        val env = DoubleArray(blocks) { k ->
+            var e = 0.0
+            for (i in k * hop until (k + 1) * hop) { val m = 0.5 * (voice[i * 2] + voice[i * 2 + 1]); e += m * m }
+            sqrt(e / hop)
+        }
+        val lo = max(block(spec.cueOutStartMs.toDouble()), swap - 200).coerceIn(0, blocks - 12)
+        val hi = (swap + 200).coerceIn(lo, blocks - 12)
+        val gap = (lo..hi).minByOrNull { k -> (k until k + 10).sumOf { env[it] } + 1e-4 * abs(k - swap) } ?: return stems
+        val at = (gap + 5) * hop
+        // Con margen a los lados: el estirado necesita contexto. Solo se calcula lo que se oye.
+        val from = max(0, at - sr / 2)
+        val shifted = DjDsp.pitchShiftStereo(voice.copyOfRange(from * 2, voice.size), sr, spec.voiceShiftA)
+        val fade = sr / 20
+        val out = voice.copyOf()
+        for (i in at until voice.size / 2) {
+            val u = smoothStep(((i - at).toFloat() / fade).coerceIn(0f, 1f))
+            for (ch in 0..1) out[i * 2 + ch] = voice[i * 2 + ch] * (1f - u) + shifted[(i - from) * 2 + ch] * u
+        }
+        return SeparatedStems(out, stems.instrumental, sr)
     }
 
     /**
@@ -3482,7 +3569,6 @@ object DjBridgeRenderer {
      * cruce (las tramas de siempre) y el instrumental largo, hasta el pulso de B.
      */
     private fun stretchOutStemsLooped(
-        sliceA: FloatArray,
         stemsA: SeparatedStems,
         startFrame: Int,
         rawFrames: Int,
@@ -3494,11 +3580,6 @@ object DjBridgeRenderer {
         val n = loop.rawFrames
         val inst = sliceTailLooped(stemsA.instrumental, startFrame, n, loop, sr)
         val voc = DjDsp.sliceStereo(stemsA.vocals, startFrame, rawFrames).copyOf(n * 2)
-        val real = DjDsp.sliceStereo(sliceA, startFrame, rawFrames)
-        // El estirado busca sus granos en la mezcla: la de verdad hasta la costura (así A no cambia antes) y luego la que suena.
-        val realUntil = (loop.seamFrame - startFrame - (LOOP_SEAM_SEC * sr).roundToInt()).coerceIn(0, rawFrames) * 2
-        val mix = FloatArray(n * 2) { k -> if (k < realUntil) real[k] else voc[k] + inst[k] }
-        scaleStereoInPlace(mix, gainA)
         scaleStereoInPlace(voc, gainA)
         scaleStereoInPlace(inst, gainA)
         if (!DjTempoMatch.isStretched(ratioA)) return Triple(voc.copyOf(rawFrames * 2), inst.copyOf(rawFrames * 2), inst)
@@ -3507,7 +3588,7 @@ object DjBridgeRenderer {
         var est = 0.0
         for (i in 0 until rawFrames) est += 1.0 / curve[i].coerceIn(0.55f, 1.85f)
         val crossFrames = est.roundToInt()
-        val (_, sVoc, sInst) = DjDsp.timeStretchStemsStereo(mix, voc, inst, sr, curve)
+        val (sVoc, sInst) = DjDsp.timeStretchTwoStemsStereo(voc, inst, sr, curve)
         return Triple(sVoc.copyOf(crossFrames * 2), sInst.copyOf(crossFrames * 2), sInst)
     }
 
@@ -4054,6 +4135,9 @@ object DjBridgeRenderer {
     private const val DRUMS_AFTER_BASS_BARS = 1
     private const val MUSIC_AFTER_BASS_BARS = 2
 
+    /** Relevo suave ([DjBridgeSpec.softRelay]): nivel de la música de A tras el cambio y de lo que B asoma antes. */
+    private const val SOFT_TAIL_LEVEL = 0.6f
+
     /** Compases en los que la música de A se funde con la de B (antes, un pulso: «se va muy bruscamente», 12/12). */
     private const val A_MUSIC_FADE_BARS = 2
 
@@ -4076,6 +4160,9 @@ object DjBridgeRenderer {
     /** Corte en drop: cola de la última palabra de A que entra en el eco ([DjBridgeSpec.lastWordAMs]). */
     private const val WORD_ECHO_RING_MS = 120.0
     private const val LOOP_SEAM_SEC = 0.010
+    /** Bucle de la intro de B: de dónde a dónde se abre su filtro ([openLoopFilter]). */
+    private const val LOOP_FILTER_FROM_HZ = 450.0
+    private const val LOOP_FILTER_TO_HZ = 16_000.0
     /** Bucle de la intro de B: la voz de B vuelve este tiempo antes de su verso (la palabra de entrada). */
     private const val LOOP_PICKUP_SEC = 0.20
     /** Bucle de la intro de B: más voz en la celda que esta parte de la del verso es la letra desfasada (sin bucle). */

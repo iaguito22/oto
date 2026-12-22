@@ -311,16 +311,27 @@ fun NewListRow(suggested: String, label: String = "Nueva lista…", icon: Int = 
 
 /** La portada de Me gusta: un corazón sobre el acento, que cambia con lo que suena. */
 @Composable
-fun LikedArt(size: Dp, modifier: Modifier = Modifier) {
+fun LikedArt(size: Dp, modifier: Modifier = Modifier, songs: List<Heard> = emptyList()) {
     val c = Oto.colors
+    val covers = remember(songs) { playlistArt(songs) }
     Box(
         modifier
             .size(size)
             .clip(RoundedCornerShape(if (size < 64.dp) Radius.sm else Radius.md))
-            .background(Brush.linearGradient(listOf(c.accent, lerp(c.accent, c.base, 0.55f)))),
+            .background(c.field),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(R.drawable.ic_favorite), null, Modifier.size(size * 0.42f), tint = c.onAccent)
+        if (covers.isEmpty()) {
+            Icon(painterResource(R.drawable.ic_favorite), null, Modifier.size(size * 0.42f), tint = c.accent)
+        } else {
+            Mosaic(songs, size, 0.dp)
+            // En pequeño ocupa más, para que el corazón se siga leyendo.
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(size * 0.06f).size(if (size < 64.dp) size * 0.42f else size * 0.24f)
+                    .clip(CircleShape).background(c.base.copy(alpha = 0.9f)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(painterResource(R.drawable.ic_favorite), null, Modifier.fillMaxSize(0.62f), tint = c.accent) }
+        }
     }
 }
 

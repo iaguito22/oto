@@ -35,6 +35,32 @@ class WallpaperTest {
         assertEquals(viejo, migrateSettings(viejo, 3))
     }
 
+    /** La ventana se cierra solo tras un minuto tapada sin parar, y vuelve en cuanto se destapa. */
+    @Test fun seCierraTrasUnRatoTapado() {
+        val s = CoveredSleep(60_000L)
+        assertFalse(s.update(false, 5_000L))
+        assertFalse(s.update(true, 10_000L)); assertFalse(s.update(true, 69_999L))
+        assertTrue(s.update(true, 70_000L)); assertTrue(s.update(true, 500_000L))
+        assertFalse(s.update(false, 500_400L))
+        // destaparlo un momento vuelve a empezar la cuenta
+        assertFalse(s.update(true, 501_000L)); assertFalse(s.update(true, 560_999L)); assertFalse(s.update(false, 561_000L))
+        assertFalse(s.update(true, 562_000L)); assertFalse(s.update(true, 621_999L)); assertTrue(s.update(true, 622_000L))
+    }
+
+    /** Encendido a mitad de canción (la ventana se reabre), se oye lo que suena y no lo último que se escribió. */
+    @Test fun elAudioSigueATiempoAlReabrir() {
+        val owner = Any(); var played = 0L; val out = FloatArray(256)
+        fun chunk(v: Int) = ByteArray(2000 * 4) { i -> if (i % 2 == 0) (v and 255).toByte() else (v shr 8).toByte() }
+        try {
+            AudioTap.active = false; AudioTap.attach(owner) { played }
+            chunk(0).let { AudioTap.write(owner, it, it.size) }                 // con la ventana cerrada
+            AudioTap.active = true
+            for (v in listOf(16_000, -16_000)) chunk(v).let { AudioTap.write(owner, it, it.size) }
+            played = 3500; assertTrue(AudioTap.read(out)); assertTrue(out.all { it > .45f })
+            played = 5900; assertTrue(AudioTap.read(out)); assertTrue(out.all { it < -.45f })
+        } finally { AudioTap.active = false; AudioTap.detach(owner) }
+    }
+
     @Test fun estilosRapidos() {
         val club = WallpaperSettings.presets.getValue("Club")(WallpaperSettings())
         assertTrue(club.laseres); assertEquals("electronica", club.estiloLetra)

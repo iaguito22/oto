@@ -43,6 +43,7 @@ class LongBridgeWorkerTest {
         useStems = true, stemRole = StemTransitionRole.MashupVocalsAOnB, allowOutroChorusOverlap = true,
         vocalLinesAMs = listOf(100_000L..104_000L, 106_000L..110_500L, 7L..6L), vocalLinesBMs = listOf(20_000L..24_000L),
         verseStartsBMs = listOf(20_000L, 44_000L), introLoopAtBMs = 20_000L, introLoopCellMs = 7_742L, pulseLoopFromMs = 87_000L, pulseLoopUntilBMs = 32_000L,
+        softRelay = true, dropCut = true, voiceShiftA = -1,
     )
 
     private fun fieldsOf(c: Class<*>) = c.declaredFields.filter { !Modifier.isStatic(it.modifiers) && !it.isSynthetic }

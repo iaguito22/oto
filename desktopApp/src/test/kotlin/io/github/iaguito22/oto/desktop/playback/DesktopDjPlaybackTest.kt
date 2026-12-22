@@ -14,6 +14,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DesktopDjPlaybackTest {
+    @Test fun emptyQueueRetryIsBounded() {
+        assertEquals(3000L, djRefillRetryMs(0))
+        assertEquals(18000L, djRefillRetryMs(5))
+        assertEquals(null, djRefillRetryMs(6))
+    }
     private val sampleSegment = AdhdSegment(
         startMs = 45_000L,
         endMs = 105_000L,
@@ -494,5 +499,18 @@ class DesktopDjPlaybackTest {
         // El estribillo llega al final de la canción: no hay salida tras él.
         assertEquals(null, DesktopTransitionPlanner.adhdExitPastChorus(sampleSegment, noMix, listOf(SongSection(95_000L, 207_000L, 1.0)),
             210_000L, 60_000L, 6_000L))
+    }
+
+    @Test
+    fun planFadeMatchesThePhone() {
+        // DJ rápido: la mezcla del trozo que suena, no la de Ajustes (el móvil pide `adhdPlan.fadeDurationMs`).
+        assertEquals(6_000L, DesktopTransitionPlanner.planFadeMs(10, sampleSegment, djSession = true))
+        // Trozo sin mezcla (salida de respaldo): 3 s, como el móvil.
+        assertEquals(3_000L, DesktopTransitionPlanner.planFadeMs(10, sampleSegment.copy(mixOutDurationMs = 0L), djSession = true))
+        // DJ: la de Ajustes; con 0 s, 3 s (antes 0 y no había puente).
+        assertEquals(8_000L, DesktopTransitionPlanner.planFadeMs(8, null, djSession = true))
+        assertEquals(3_000L, DesktopTransitionPlanner.planFadeMs(0, null, djSession = true))
+        // Fuera del DJ con 0 s no se pide mezcla (igual en el móvil).
+        assertEquals(0L, DesktopTransitionPlanner.planFadeMs(0, null, djSession = false))
     }
 }

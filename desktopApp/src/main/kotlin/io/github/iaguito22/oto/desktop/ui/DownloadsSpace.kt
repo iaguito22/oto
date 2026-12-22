@@ -153,7 +153,7 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
                 }
             }
         }
-        OtoSnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(16.dp))
+        OtoSnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(start=16.dp,end=16.dp,bottom=16.dp+LocalFloatingDockInset.current))
     }
 }
 

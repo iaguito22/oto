@@ -18,7 +18,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.UUID
 
-data class LinkedLibraryState(val lists: List<LocalPlaylist>, val likes: List<Heard>, val folders: Set<String>, val pinned: Set<String>, val flipped: Set<String>, val likeChanges: Map<String, LikeChange> = emptyMap())
+data class LinkedLibraryState(val lists: List<LocalPlaylist>, val likes: List<Heard>, val folders: Set<String>, val pinned: Set<String>, val flipped: Set<String>, val likeChanges: Map<String, LikeChange> = emptyMap(), val deletedLists: Set<String> = emptySet())
 
 /** Registros por campo y por canción: dos adiciones simultáneas no se sobrescriben. */
 class LibraryReplica(private val prefs: Prefs, private val file: File) {
@@ -206,8 +206,12 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         val version = prefs.linkedLibraryVersion()
         if (version == observedVersion) return
         observedVersion = version
-        val now = read()
+        var now = read()
         val before = previous ?: materialize()
+        if (recoverUnexplained(before, now)) {
+            observedVersion = prefs.linkedLibraryVersion()
+            now = read()
+        }
         val ent = entries
         val first = ent.length() == 0
         // Las decisiones se fechan al tocar el corazón, no al reconectar. Incluye
@@ -241,6 +245,45 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         }
         previous = now
     }
+
+    /**
+     * Lo que falta sin que nadie lo borrara (datos ilegibles, un perfil a medias) no es un borrado: se devuelve aquí en
+     * vez de quitárselo también al otro dispositivo. Las listas borradas a propósito están en [LinkedLibraryState.deletedLists]
+     * y los Me gusta quitados, en [LinkedLibraryState.likeChanges].
+     */
+    private suspend fun recoverUnexplained(before: JSONObject, now: JSONObject): Boolean {
+        val listIds = ArrayList<String>()
+        val likes = ArrayList<Heard>()
+        before.keys().forEach { k ->
+            if (now.has(k)) return@forEach
+            if (k.startsWith("[\"list\",")) keyPart(k, 1).let { if (it !in observed.deletedLists) listIds += it }
+            else if (k.startsWith("[\"liked\",") && observed.likeChanges[keyPart(k, 1)]?.on != false) likes += heard(before.getJSONObject(k))
+        }
+        if (listIds.isEmpty() && likes.isEmpty()) return false
+        val songs = HashMap<String, MutableList<Heard>>()
+        listIds.forEach { songs[it] = ArrayList() }
+        before.keys().forEach { k -> if (k.startsWith("[\"song\",")) songs[keyPart(k, 1)]?.add(heard(before.getJSONObject(k))) }
+        val lists = listIds.map { id ->
+            val order = before.optJSONArray(key("order", id))
+            val at = HashMap<String, Int>()
+            if (order != null) for (i in 0 until order.length()) at[order.getString(i)] = i
+            LocalPlaylist(id, before.optString(key("name", id)).ifEmpty { "Lista" }, songs.getValue(id).sortedWith(compareBy({ at[it.id] ?: Int.MAX_VALUE }, { it.id })),
+                before.optString(key("from", id)).ifEmpty { null }, before.optString(key("folder", id)).ifEmpty { null })
+        }
+        if (lists.isNotEmpty()) prefs.restore(lists, emptySet(), emptySet(), emptySet())
+        if (likes.isNotEmpty()) prefs.restoreLiked(likes)
+        val note = "Faltaban listas o Me gusta que nadie había borrado. Se han recuperado y no se han quitado del otro dispositivo."
+        noticeMutable.value = note; records.put("notice", note); needsPersist = true
+        return true
+    }
+
+    private fun heard(o: JSONObject) = Heard(
+        o.getString("id"),
+        o.getString("title"),
+        o.getString("artist"),
+        o.optString("artwork").takeUnless { it.isBlank() || it == "null" },
+        o.optString("artistId").takeUnless { it.isBlank() || it == "null" },
+    )
 
     private fun materialize(): JSONObject = JSONObject().also { out ->
         val ent = entries
@@ -359,13 +402,6 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 }
                 val result = materialize()
                 fun get(kind: String, id: String) = result.opt(key(kind, id))?.takeUnless { it == JSONObject.NULL }
-                fun heard(o: JSONObject) = Heard(
-                    o.getString("id"),
-                    o.getString("title"),
-                    o.getString("artist"),
-                    o.optString("artwork").takeUnless { it.isBlank() || it == "null" },
-                    o.optString("artistId").takeUnless { it.isBlank() || it == "null" },
-                )
                 // Una sola pasada O(N) sobre result en lugar de O(L * N).
                 val listIds = ArrayList<String>()
                 val songsByList = HashMap<String, MutableList<Heard>>()

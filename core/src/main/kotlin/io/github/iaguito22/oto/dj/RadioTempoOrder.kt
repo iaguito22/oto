@@ -20,6 +20,8 @@ object RadioTempoOrder {
     private const val KEY_CLASH_STEPS = 4
     private const val KEY_CLASH_MIN_CONF = 0.35
     private const val MAX_POLISH_PASSES = 12
+    /** Dos seguidas del mismo artista: peor que un tempo lejano (14), para no deshacer lo que separó el aleatorio. */
+    private const val SAME_ARTIST_COST = 16.0
 
     const val FITS = 0
     const val FITS_KEY_CLASH = 1
@@ -86,9 +88,9 @@ object RadioTempoOrder {
      * Reordena [ids] detrás de [prevId] optimizando la cadena completa de transiciones (tempo, clave, estiramiento y
      * continuidad de energía) mediante construcción con heurística de continuación + pulido local (reubicación y 2-opt),
      * manteniendo una penalización suave por desplazamiento respecto al orden original de la radio.
-     * Sin tempos medidos no cambia nada.
+     * Sin tempos medidos no cambia nada. Con [artists] (clave de artista por id) evita además juntar al mismo artista.
      */
-    fun reorder(cache: AudioAnalysisCache, prevId: String, ids: List<String>): List<String> {
+    fun reorder(cache: AudioAnalysisCache, prevId: String, ids: List<String>, artists: Map<String, String> = emptyMap()): List<String> {
         val n = ids.size
         if (n <= 1) return ids
         if (cache.tempoProfile(prevId) == null && ids.none { cache.tempoProfile(it) != null }) return ids
@@ -98,7 +100,10 @@ object RadioTempoOrder {
         val cost = Array(n + 1) { DoubleArray(n + 1) }
         for (i in 0..n) {
             for (j in 1..n) {
-                if (i != j) cost[i][j] = transitionCost(cache, nodes[i], nodes[j])
+                if (i == j) continue
+                val artist = artists[nodes[i]].orEmpty()
+                val repeated = artist.isNotEmpty() && artist == artists[nodes[j]]
+                cost[i][j] = transitionCost(cache, nodes[i], nodes[j]) + if (repeated) SAME_ARTIST_COST else 0.0
             }
         }
         fun isFit(i: Int, j: Int): Boolean = cost[i][j] < 5.5
@@ -212,8 +217,11 @@ object RadioTempoOrder {
         }
 
         // Si el orden original no tenía ningún salto mejorable (p. ej. todos Unknown), conservarlo.
+        // Tampoco se cambia por uno peor: así repetir el ajuste sobre su propio resultado no lo hace oscilar.
         val orig = IntArray(n) { it + 1 }
-        if (pathCost(orig) <= curCost + 1e-6 && (0 until n).all { i -> isFit(if (i == 0) 0 else orig[i - 1], orig[i]) == isFit(if (i == 0) 0 else seq[i - 1], seq[i]) }) {
+        val origCost = pathCost(orig)
+        if (origCost < curCost - 1e-6) return ids
+        if (origCost <= curCost + 1e-6 && (0 until n).all { i -> isFit(if (i == 0) 0 else orig[i - 1], orig[i]) == isFit(if (i == 0) 0 else seq[i - 1], seq[i]) }) {
             return ids
         }
         return List(n) { ids[seq[it] - 1] }

@@ -14,8 +14,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -96,10 +96,7 @@ import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsSource
 import io.github.iaguito22.oto.lyrics.Word
-import io.github.iaguito22.oto.lyrics.LYRICS_OFFSET_MAX_MS
-import io.github.iaguito22.oto.lyrics.LYRICS_OFFSET_STEP_MS
 import io.github.iaguito22.oto.lyrics.activeIndexAt
-import io.github.iaguito22.oto.lyrics.lyricsOffsetLabel
 import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.playback.PlayerConnection
 import io.github.iaguito22.oto.ui.menu.Skeleton
@@ -109,6 +106,7 @@ import io.github.iaguito22.oto.ui.theme.OtoType
 import io.github.iaguito22.oto.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -129,9 +127,15 @@ fun LyricsPanel(np: NowPlaying, connection: PlayerConnection, width: Dp, height:
     val store = (LocalContext.current.applicationContext as OtoApp).lyrics
     val loaded by produceState(Loaded(np.id, np.id?.let(store::peek)), np.id) {
         val id = np.id ?: run { value = Loaded(null, Lyrics.Missing); return@produceState }
+        value = Loaded(id, store.peek(id))
+        // Sin la duración puede llegar la letra de otra versión: se espera un poco a que el reproductor la sepa.
+        val duration = np.durationMs.takeIf { it > 0 } ?: withTimeoutOrNull(DURATION_WAIT_MS) {
+            connection.state.first { it.id != id || it.durationMs > 0 }.takeIf { it.id == id }?.durationMs
+        } ?: 0L
+        val q = LyricsQuery(id, np.title, np.artist, np.album, duration)
+        // Cambia sin cambiar de canción: otra fuente, una mejor que la que había o lo elegido en el otro dispositivo.
+        launch { store.updates.collect { if (it == id) store.get(q).lyrics?.let { l -> value = Loaded(id, l) } } }
         store.peek(id)?.let { value = Loaded(id, it); return@produceState }
-        value = Loaded(id, null)
-        val q = LyricsQuery(id, np.title, np.artist, np.album, np.durationMs)
         var r = store.get(q)
         value = Loaded(id, r.lyrics ?: Lyrics.Missing)
         // Si alguna fuente no contestó (sin red, cupo agotado) se vuelve a preguntar un par de veces, y solo se
@@ -174,21 +178,25 @@ fun LyricsPanel(np: NowPlaying, connection: PlayerConnection, width: Dp, height:
         ) { (id, lyrics) ->
             when (lyrics) {
                 null -> Skeleton(rows = 5, modifier = Modifier.padding(start = EDGE, end = EDGE, top = Space.xl))
-                Lyrics.Missing -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Lyrics.Missing -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                    val discarded = id != null && id in store.choices.all.collectAsStateWithLifecycle().value.filterValues { it.skip.isNotEmpty() }
                     Text(
-                        if (id == null) "No suena nada" else "No hay letra\npara esta canción",
+                        when { id == null -> "No suena nada"; discarded -> "No hay otra letra\npara esta canción"; else -> "No hay letra\npara esta canción" },
                         style = OtoType.body, color = c.textMuted, textAlign = TextAlign.Center,
                     )
+                    if (id != null) OtherLyrics(np.query(id), lyrics)
                 }
-                is Lyrics.Plain -> PlainLyrics(lyrics)
-                is Lyrics.Synced -> SyncedLyrics(id.orEmpty(), lyrics, np.playing, connection, height, onFlash)
+                is Lyrics.Plain -> PlainLyrics(np.query(id.orEmpty()), lyrics)
+                is Lyrics.Synced -> SyncedLyrics(np.query(id.orEmpty()), lyrics, np.playing, connection, height, onFlash)
             }
         }
     }
 }
 
+private fun NowPlaying.query(id: String) = LyricsQuery(id, title, artist, album, durationMs)
+
 @Composable
-private fun PlainLyrics(l: Lyrics.Plain) {
+private fun PlainLyrics(q: LyricsQuery, l: Lyrics.Plain) {
     val c = Oto.colors
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = EDGE, vertical = 36.dp)) {
         Row(Modifier.padding(bottom = Space.md).clip(CircleShape).background(c.field).padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -199,6 +207,7 @@ private fun PlainLyrics(l: Lyrics.Plain) {
             else Text(line, style = LYRIC.copy(fontSize = LYRIC.fontSize * 0.86f, lineHeight = LYRIC.lineHeight * 0.86f), color = c.text, modifier = Modifier.padding(vertical = 3.dp))
         }
         Source(l.source, synced = false)
+        OtherLyrics(q, l)
     }
 }
 
@@ -233,7 +242,8 @@ private fun rowsOf(lines: List<Line>): List<Row> = buildList {
 }
 
 @Composable
-private fun SyncedLyrics(id: String, l: Lyrics.Synced, playing: Boolean, connection: PlayerConnection, height: Dp, onFlash: (CueLabel) -> Unit) {
+private fun SyncedLyrics(q: LyricsQuery, l: Lyrics.Synced, playing: Boolean, connection: PlayerConnection, height: Dp, onFlash: (CueLabel) -> Unit) {
+    val id = q.id
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -255,7 +265,7 @@ private fun SyncedLyrics(id: String, l: Lyrics.Synced, playing: Boolean, connect
         }
     }
 
-    // El ajuste a mano de esta canción (positivo: la letra va más tarde), ver [LyricsStore.offsets].
+    // El desfase guardado de esta canción (positivo: la letra va más tarde), ver [LyricsStore.offsets].
     val offsets by app.lyrics.offsets.collectAsStateWithLifecycle()
     val offset = offsets[id] ?: 0L
     val lead = LEAD_MS - offset
@@ -363,12 +373,9 @@ private fun SyncedLyrics(id: String, l: Lyrics.Synced, playing: Boolean, connect
             }
         }
         item {
-            Box(Modifier.padding(horizontal = EDGE)) {
-                Source(l.source, synced = l.wordByWord, offset = offset) { step ->
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    userAt = System.currentTimeMillis()
-                    scope.launch { app.lyrics.setOffset(id, (offset + step).coerceIn(-LYRICS_OFFSET_MAX_MS, LYRICS_OFFSET_MAX_MS)) }
-                }
+            Column(Modifier.padding(horizontal = EDGE)) {
+                Source(l.source, synced = l.wordByWord)
+                OtherLyrics(q, l) { userAt = System.currentTimeMillis() }
             }
         }
     }
@@ -383,24 +390,38 @@ private fun Source(source: String, synced: Boolean) {
     )
 }
 
-/** La fuente y, debajo, el ajuste a mano de la sincronía de esta canción: «Antes» / «Después», de 0,1 en 0,1 s. */
+/**
+ * «Esta letra no es»: prueba la siguiente fuente, en los dos dispositivos. Con alguna descartada, «Volver a la primera».
+ * La búsqueda no depende de esta vista: cerrar la letra a medias no la deja sin cambiar.
+ */
 @Composable
-private fun Source(source: String, synced: Boolean, offset: Long, nudge: (Long) -> Unit) {
-    Column {
-        Source(source, synced)
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun Step(label: String, step: Long) = Text(
-                label, style = OtoType.label.copy(fontSize = 12.sp), color = Oto.colors.textFaint,
-                modifier = Modifier.clip(CircleShape).background(Oto.colors.textFaint.copy(alpha = .12f))
-                    .clickable { nudge(step) }.padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-            Step("Antes", -LYRICS_OFFSET_STEP_MS)
-            Text(
-                lyricsOffsetLabel(offset), style = OtoType.label.copy(fontSize = 12.sp), color = Oto.colors.textFaint,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-            Step("Después", LYRICS_OFFSET_STEP_MS)
+private fun OtherLyrics(q: LyricsQuery, current: Lyrics, onTap: () -> Unit = {}) {
+    val app = LocalContext.current.applicationContext as OtoApp
+    val choices by app.lyrics.choices.all.collectAsStateWithLifecycle()
+    val discarded = choices[q.id]?.skip.orEmpty().isNotEmpty()
+    var busy by remember(q.id) { mutableStateOf(false) }
+    var failed by remember(q.id) { mutableStateOf(false) }
+    fun run(action: suspend () -> Boolean) {
+        onTap()
+        if (busy) return
+        busy = true; failed = false
+        app.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            failed = !runCatching { action() }.getOrDefault(false)
+            busy = false
         }
+    }
+    @Composable fun Pill(label: String, action: () -> Unit) = Text(
+        label, style = OtoType.label.copy(fontSize = 12.sp), color = Oto.colors.textFaint,
+        modifier = Modifier.clip(CircleShape).background(Oto.colors.textFaint.copy(alpha = .12f))
+            .clickable(onClick = action).padding(horizontal = 14.dp, vertical = 8.dp),
+    )
+    Column(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+        if (busy) Pill("Buscando otra…") {}
+        else {
+            if (current != Lyrics.Missing) Pill("Esta letra no es") { run { app.lyrics.discard(q, current) != io.github.iaguito22.oto.lyrics.LyricsStore.Other.Failed } }
+            if (discarded) Pill("Volver a la primera") { run { app.lyrics.restoreFirst(q) } }
+        }
+        if (failed) Text("No se pudo buscar. Inténtalo luego.", style = OtoType.label.copy(fontSize = 12.sp), color = Oto.colors.textFaint)
     }
 }
 
@@ -721,6 +742,7 @@ private val Overshoot = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
 // La letra exacta parece ir atrasada al leerla: va un poco por delante (en el tema de Spotify, 250 ms).
 // Como en el tema de Spotify del PC (LYR_LEAD): la letra exacta, al leerla, parece ir atrasada.
 private const val LEAD_MS = 250L
+private const val DURATION_WAIT_MS = 3_000L
 private val RETRY_MS = listOf(20_000L, 90_000L)
 
 /** Sin letra < sin sincronizar < por líneas < palabra a palabra. */

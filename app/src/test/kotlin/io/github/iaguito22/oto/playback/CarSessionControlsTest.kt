@@ -23,6 +23,7 @@ class CarSessionControlsTest {
                 djFullOnce = false,
                 shuffleEnabled = false,
                 repeatMode = Player.REPEAT_MODE_OFF,
+                inCar = true,
             ),
         )
         assertTrue(buttons.isEmpty())
@@ -39,6 +40,7 @@ class CarSessionControlsTest {
                 djFullOnce = false,
                 shuffleEnabled = true,
                 repeatMode = Player.REPEAT_MODE_ALL,
+                inCar = true,
             ),
         )
         assertEquals(
@@ -70,6 +72,7 @@ class CarSessionControlsTest {
                 djFullOnce = false,
                 shuffleEnabled = false,
                 repeatMode = Player.REPEAT_MODE_OFF,
+                inCar = true,
             ),
         )
         assertEquals(
@@ -86,6 +89,20 @@ class CarSessionControlsTest {
         assertEquals("Oír esta entera", buttons[2].label)
     }
 
+    /** El reproductor multimedia de Android enseña los primeros botones: sin coche, ni aleatorio ni lo que iba detrás. */
+    @Test
+    fun androidMediaPlayerShowsNoShuffleOutsideTheCar() {
+        for (shuffle in listOf(false, true)) {
+            val buttons = CarSessionControls.describe(
+                CarControlsState(
+                    hasTrack = true, liked = false, inDj = false, djMode = DjMode.Club, djFullOnce = false,
+                    shuffleEnabled = shuffle, repeatMode = Player.REPEAT_MODE_OFF, inCar = false,
+                ),
+            )
+            assertEquals(listOf(CAR_LIKE_ACTION), buttons.map { it.action })
+        }
+    }
+
     @Test
     fun djClubShowsOnlyLikeAndOtroAmbiente() {
         val buttons = CarSessionControls.describe(
@@ -97,6 +114,7 @@ class CarSessionControlsTest {
                 djFullOnce = false,
                 shuffleEnabled = false,
                 repeatMode = Player.REPEAT_MODE_OFF,
+                inCar = true,
             ),
         )
         assertEquals(
@@ -143,6 +161,7 @@ class CarSessionControlsTest {
                 djFullOnce = false,
                 shuffleEnabled = false,
                 repeatMode = Player.REPEAT_MODE_OFF,
+                inCar = true,
             ),
         )
         assertEquals(R.drawable.ic_car_shuffle_off, buttons.first { it.action == CAR_SHUFFLE_ACTION }.customIconResId)

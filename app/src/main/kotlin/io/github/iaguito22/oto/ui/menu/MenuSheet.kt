@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -79,6 +80,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -93,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -132,6 +135,7 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.exoplayer.offline.Download
+import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -163,6 +167,8 @@ import io.github.iaguito22.oto.playback.collectionPlayback
 import io.github.iaguito22.oto.playback.toggleCollection
 import io.github.iaguito22.oto.toHeard
 import io.github.iaguito22.oto.toSong
+import io.github.iaguito22.oto.playback.SleepTimer
+import io.github.iaguito22.oto.playback.SongArtists
 import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
@@ -195,7 +201,7 @@ private data class Naming(val rename: LocalPlaylist? = null, val folder: String?
  * Un aviso de abajo. Con [undo] dura más y lleva «Deshacer»; [commit] hace de verdad lo avisado cuando el aviso se va
  * sin deshacerlo (o lo tapa otro, o se cierra el Menú).
  */
-private class Notice(val text: String, val undo: (() -> Unit)? = null, val commit: (() -> Unit)? = null)
+internal class Notice(val text: String, val undo: (() -> Unit)? = null, val commit: (() -> Unit)? = null)
 
 /** El id con el que una carpeta suena como una lista (y se vuelve a abrir desde lo que suena). */
 const val FOLDER_PREFIX = "folder:"
@@ -733,6 +739,7 @@ fun MenuSheet(
                     } else removeLater("ds:${song.id}", "«${song.title}» ya no está descargada") { prefs.setDownloadSong(song, false) }
                 },
                 onArtist = { id, name -> held = null; vm.openArtist(id, name) },
+                onAlbum = { album -> held = null; vm.open(album) },
                 onRemove = h.list?.let { list ->
                     {
                         held = null
@@ -744,6 +751,7 @@ fun MenuSheet(
                 },
                 // En la página de un artista no se ofrece ir a él.
                 here = ((top as? Page.Remote)?.item as? ArtistItem)?.id,
+                inAlbum = (top as? Page.Remote)?.item is AlbumItem,
             )
         }
         Floating(djMenu.takeIf { it }, onDismiss = { djMenu = false }) {
@@ -838,21 +846,29 @@ fun MenuSheet(
     }
 }
 
-/** El aviso: una frase y, si se puede, «Deshacer». */
+/** El aviso: una frase y, si se puede, «Deshacer». Si no cabe, se acortan los nombres y no el final ([fitNames]). */
 @Composable
-private fun NoticePill(n: Notice, onUndo: () -> Unit) {
+internal fun NoticePill(n: Notice, background: Color = Oto.colors.field, onUndo: () -> Unit) {
     val c = Oto.colors
     Row(
         Modifier
             .padding(bottom = Space.sm)
             .widthIn(max = 360.dp)
-            .height(36.dp)
-            .clip(CircleShape)
-            .background(c.field)
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(background)
             .padding(start = 14.dp, end = if (n.undo != null) Space.xs else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(n.text, style = OtoType.rowSub, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        val measurer = rememberTextMeasurer()
+        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+            val room = constraints.maxWidth
+            val text = remember(n, room, measurer) {
+                fitNames(n.text) { measurer.measure(it, OtoType.rowSub, softWrap = false, maxLines = 1).size.width <= room }
+            }
+            // Dos líneas solo para lo que no tiene nombre que acortar, o con la letra del sistema muy grande.
+            Text(text, style = OtoType.rowSub, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 4.dp))
+        }
         if (n.undo != null) {
             Spacer(Modifier.width(Space.xs))
             Text(
@@ -1452,7 +1468,7 @@ private fun LocalView(
             }
             val art = @Composable {
                 Box {
-                    if (likes) LikedArt(112.dp) else Mosaic(list.songs, 112.dp)
+                    if (likes) LikedArt(112.dp, songs = list.songs) else Mosaic(list.songs, 112.dp)
                 }
             }
             PageHeader(onBack, art, list.name, sub, onMenu = { onMenu(list) }) {
@@ -1530,6 +1546,41 @@ private fun PlaybackSettings(prefs: Prefs) {
         if (l) "Al acabar una lista nueva, vuelve a empezar." else "Al acabar una lista nueva, siguen canciones parecidas.",
         l,
     ) { scope.launch { prefs.setLoop(!l) } }
+}
+
+private val SLEEP_MINUTES = listOf(15, 30, 60)
+
+/** El temporizador para dormir (ver [SleepTimer]). Con el ordenador sonando, se le para a él; ahí, solo por minutos. */
+@Composable
+private fun SleepRow(app: OtoApp) {
+    val timer = app.sleepTimer
+    val mode by timer.mode.collectAsStateWithLifecycle()
+    val remote by app.devices.following.collectAsStateWithLifecycle()
+    val m = mode
+    val left by produceState(0, m) {
+        if (m is SleepTimer.Mode.Minutes) while (true) {
+            value = SleepTimer.minutesLeft(m.endsAt, android.os.SystemClock.elapsedRealtime())
+            delay(1_000)
+        }
+    }
+    val options = listOf("No", "15 min", "30 min", "1 h") + if (remote == null || m == SleepTimer.Mode.EndOfSong) listOf("Canción") else emptyList()
+    ChoiceRow(
+        R.drawable.ic_bedtime, "Temporizador para dormir",
+        when (m) {
+            null -> "La música se para sola, bajando el volumen poco a poco."
+            is SleepTimer.Mode.Minutes -> if (left <= 1) "Se para en menos de un minuto." else "Se para en $left min."
+            SleepTimer.Mode.EndOfSong -> "Se para al acabar la canción que suena."
+        },
+        options,
+        when (m) { null -> 0; is SleepTimer.Mode.Minutes -> SLEEP_MINUTES.indexOf(m.minutes) + 1; SleepTimer.Mode.EndOfSong -> 4 },
+        58.dp,
+    ) { i ->
+        when (i) {
+            0 -> timer.cancel()
+            4 -> timer.endOfSong()
+            else -> timer.minutes(SLEEP_MINUTES[i - 1])
+        }
+    }
 }
 
 /** Cómo se ve la pantalla de lo que suena: la gota, el tiempo y la letra. */
@@ -1698,17 +1749,25 @@ private fun Settings(connection: PlayerConnection, onBack: () -> Unit, onTutoria
             item(key = "audio") { SettingsGroup("Audio") { AudioSettings(app.prefs) } }
             item(key = "playback") {
                 SettingsGroup("Reproducción") {
+                    // Siempre a la vista y juntas: sin el modelo, las mejores transiciones no salen.
                     SmartMixRow(app.prefs)
+                    StemMixDetails(app)
                     SettingsDivider()
                     CrossfadeRow(app.prefs)
                     SettingsDivider()
-                    StemMixRow(app)
-                    SettingsDivider()
                     PlaybackSettings(app.prefs)
+                    SettingsDivider()
+                    SleepRow(app)
                 }
             }
             item(key = "appearance") { SettingsGroup("Apariencia") { ScreenSettings(app.prefs) } }
-            item(key = "storage") { SettingsGroup("Almacenamiento") { SpaceRow(app) } }
+            item(key = "storage") {
+                SettingsGroup("Almacenamiento") {
+                    SpaceRow(app)
+                    SettingsDivider()
+                    LibraryCopiesRow(app)
+                }
+            }
             item(key = "about") {
                 SettingsGroup("Oto") {
                     if (io.github.iaguito22.oto.ui.isla.supportsAndroidUpdates) {
@@ -1876,7 +1935,7 @@ private fun SmartMixRow(prefs: Prefs) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Mezcla inteligente", style = OtoType.rowTitle, color = c.text)
-            Text("Al ritmo de la música. Si no se aplica, se usa el fundido.",
+            Text("Une las canciones al ritmo, con filtros y cruce de graves. Si no se aplica, se usa el fundido.",
                 style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.padding(top = 2.dp, bottom = Space.sm))
             Row(Modifier.fillMaxWidth().height(36.dp).clip(CircleShape).background(c.field).drawBehind {
                 val width = size.width / choices.size
@@ -1896,24 +1955,6 @@ private fun SmartMixRow(prefs: Prefs) {
     }
 }
 
-/** Separación vocal local (ONNX MDX-Net): cuándo se usa y descarga bajo demanda del modelo. */
-@Composable
-private fun StemMixRow(app: OtoApp) {
-    val stemMode by app.player.stemMixMode.collectAsStateWithLifecycle()
-    val stemState by app.player.stemModelState.collectAsStateWithLifecycle()
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val status = when (stemState) {
-        StemModelState.NotInstalled -> "Sin descargar"
-        is StemModelState.Downloading -> "Descargando…"
-        is StemModelState.Ready -> "Instalado"
-        is StemModelState.Error -> "Error de descarga"
-    }
-    SettingRow(R.drawable.ic_graphic_eq, "Separación vocal", "${stemMode.label} · $status", expanded) { expanded = !expanded }
-    AnimatedVisibility(expanded) {
-        StemMixDetails(app, stemMode, stemState)
-    }
-}
-
 @Composable
 internal fun StemUpdate(app: OtoApp) {
     var open by remember { mutableStateOf(false) }
@@ -1928,8 +1969,6 @@ internal fun StemUpdate(app: OtoApp) {
         open = false
         app.scope.launch { app.prefs.finishStemIntro(null) }
     }
-    val mode by app.player.stemMixMode.collectAsStateWithLifecycle()
-    val state by app.player.stemModelState.collectAsStateWithLifecycle()
     val c = Oto.colors
     androidx.compose.ui.window.Dialog(onDismissRequest = ::close,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1942,7 +1981,7 @@ internal fun StemUpdate(app: OtoApp) {
                 modifier = Modifier.padding(start = Space.md, top = 4.dp, bottom = 4.dp))
             SmartMixRow(app.prefs)
             Box(Modifier.fillMaxWidth().padding(horizontal = Space.md).height(1.dp).background(c.text.copy(alpha = 0.09f)))
-            StemMixDetails(app, mode, state, standalone = true)
+            StemMixDetails(app)
             Text("Listo", style = OtoType.rowTitle, color = c.accent,
                 modifier = Modifier.align(Alignment.End).padding(end = Space.md, top = Space.sm)
                     .clip(CircleShape).background(c.accent.copy(alpha = 0.14f))
@@ -1951,8 +1990,11 @@ internal fun StemUpdate(app: OtoApp) {
     }
 }
 
+/** Separación vocal local (ONNX MDX-Net): cuándo se usa y descarga bajo demanda del modelo. */
 @Composable
-private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemModelState, standalone: Boolean = false) {
+private fun StemMixDetails(app: OtoApp) {
+    val stemMode by app.player.stemMixMode.collectAsStateWithLifecycle()
+    val stemState by app.player.stemModelState.collectAsStateWithLifecycle()
     val c = Oto.colors
     val haptics = LocalHapticFeedback.current
     val smart by app.prefs.smartMixMode.collectAsStateWithLifecycle(initialValue = SmartMixMode.Always)
@@ -1960,17 +2002,17 @@ private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemMo
     val choices = StemMixMode.entries
     val at by animateFloatAsState(stemMode.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "stemMix")
     Row(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 10.dp)) {
-        if (standalone) {
-            SettingIcon(R.drawable.ic_graphic_eq)
-            Spacer(Modifier.width(10.dp))
-        } else Spacer(Modifier.width(42.dp))
+        SettingIcon(R.drawable.ic_graphic_eq)
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(if (standalone) "Separación vocal (IA local)" else "Modelo de IA local", style = OtoType.rowTitle, color = c.text)
+            Text("Separación vocal", style = OtoType.rowTitle, color = c.text)
             Text(
                 if (!enabled) "Activa la mezcla inteligente para usar la separación vocal." else when (stemMode) {
-                    StemMixMode.Off -> "Desactivada: mezclas clásicas con ecualizador, eco y filtros."
-                    StemMixMode.DjOnly -> "Aísla voz e instrumental en el móvil solo en el DJ; si no has bajado el modelo, mezcla normal."
-                    StemMixMode.Always -> "Aísla voz e instrumental en el DJ y en listas con mezcla inteligente."
+                    StemMixMode.Off -> "Desactivada: las mezclas usan solo ecualizador, eco y filtros."
+                    StemMixMode.DjOnly -> "Separa la voz de la música para que no se pisen dos cantantes al mezclar. Solo en el DJ."
+                    StemMixMode.Always -> if (smart == SmartMixMode.Always && stemState is StemModelState.Ready)
+                        "Separa la voz de la música para que no se pisen dos cantantes al mezclar. En aleatorio, acerca un poco las canciones que encajan."
+                        else "Separa la voz de la música para que no se pisen dos cantantes al mezclar."
                 },
                 style = OtoType.rowSub,
                 color = c.textMuted,
@@ -1992,16 +2034,28 @@ private fun StemMixDetails(app: OtoApp, stemMode: StemMixMode, stemState: StemMo
             }
             Spacer(Modifier.height(Space.sm))
             when (val s = stemState) {
-                StemModelState.NotInstalled -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    Text("Modelo MDX-Net (~${StemModelManager.APPROX_SIZE_MB} MB)", style = OtoType.rowSub, color = c.textMuted, modifier = Modifier.weight(1f))
-                    Text(
-                        "Descargar",
-                        style = OtoType.rowSub,
-                        color = c.accent,
-                        modifier = Modifier.clip(CircleShape).background(c.accent.copy(alpha = 0.16f))
-                            .clickable { app.player.downloadStemModel() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                StemModelState.NotInstalled -> {
+                    // Aviso de que falta el modelo: qué se pierde sin él, cuánto ocupa y el botón para bajarlo.
+                    val amber = Color(0xFFFFCF7A)
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.md)).background(amber.copy(alpha = 0.12f)).padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Falta el modelo para las mejores transiciones", style = OtoType.rowTitle, color = c.text)
+                            Text(
+                                "Sin él, Oto mezcla solo con filtros y ecualizador. Se descarga una vez (unos ${StemModelManager.APPROX_SIZE_MB} MB) y funciona en tu móvil.",
+                                style = OtoType.rowSub, color = c.textMuted,
+                            )
+                        }
+                        Row(
+                            Modifier.clip(CircleShape).background(c.accent).clickable { app.player.downloadStemModel() }.padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_download), null, Modifier.size(16.dp), tint = c.onAccent)
+                            Text("Descargar", style = OtoType.rowTitle, color = c.onAccent)
+                        }
+                    }
                 }
                 is StemModelState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2166,7 +2220,7 @@ internal fun bytes(n: Long): String =
     if (n >= 1L shl 30) "%.1f GB".format(n / (1L shl 30).toDouble()) else "${(n + (1L shl 19)) shr 20} MB"
 
 @Composable
-private fun SettingRow(icon: Int, title: String, body: String, expanded: Boolean = false, onClick: () -> Unit) {
+internal fun SettingRow(icon: Int, title: String, body: String, expanded: Boolean = false, onClick: () -> Unit) {
     val c = Oto.colors
     Row(
         Modifier
@@ -2383,7 +2437,7 @@ private fun PlaylistCard(p: LocalPlaylist, onClick: () -> Unit, modifier: Modifi
             .combinedClickable(remember { MutableInteractionSource() }, ripple(color = c.text), onLongClick = onLongClick, onClick = onClick)
             .padding(Space.xs + 2.dp),
     ) {
-        if (p.id == LIKED_ID) LikedArt(140.dp) else Mosaic(p.songs, 140.dp)
+        if (p.id == LIKED_ID) LikedArt(140.dp, songs = p.songs) else Mosaic(p.songs, 140.dp)
         Spacer(Modifier.height(Space.sm))
         Text(p.name, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(count(p.songs.size), style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
@@ -2882,23 +2936,50 @@ private fun ColumnScope.SongActions(
     download: Boolean?,
     onDownload: () -> Unit,
     onArtist: (String, String) -> Unit,
+    onAlbum: (AlbumItem) -> Unit,
     onRemove: (() -> Unit)?,
     here: String?,
+    inAlbum: Boolean,
 ) {
     val c = Oto.colors
     val context = LocalContext.current
     val song = h.song
     FloatHeader({ Art(song.thumbnail, 48.dp, Radius.sm) }, song.title, song.artists.joinToString { it.name })
     Spacer(Modifier.height(Space.xs))
-    ActionRow(R.drawable.ic_queue_music, "Reproducir a continuación", onClick = onNext)
+    // Las canciones de tus listas no traen ni el álbum ni los artistas por separado: se piden al abrir el menú.
+    val own = song.artists.map { it.name to it.id }
+    var details by remember(song.id) { mutableStateOf(SongArtists.knownDetails(song.id)) }
+    var asked by remember(song.id) { mutableStateOf(details != null) }
+    LaunchedEffect(song.id) {
+        if (details == null && (SongArtists.needsLookup(own) || song.album == null && !inAlbum)) details = SongArtists.details(song.id)
+        asked = true
+    }
+    ActionRow(R.drawable.ic_play_next, "Reproducir a continuación", onClick = onNext)
     ActionRow(R.drawable.ic_queue_music, "Añadir a la cola", onClick = onEnqueue)
     ActionRow(R.drawable.ic_graphic_eq, "Arrancar DJ desde aquí", onClick = onStartDj)
     if (onRemoteQueue != null) ActionRow(R.drawable.ic_link_devices, "Añadir a la cola del ordenador", onClick = onRemoteQueue)
     ActionRow(R.drawable.ic_add, "Guardar en…", onClick = onSave)
     if (download != null) ActionRow(if (download) R.drawable.ic_download else R.drawable.ic_close, if (download) "Descargar" else "Quitar la descarga", onClick = onDownload)
-    song.artists.firstOrNull { it.id != null && it.id != here }?.let { a -> ActionRow(R.drawable.ic_person, "Ir a ${a.name}") { onArtist(a.id!!, a.name) } }
+    SongArtists.links(own, details?.linked, here).forEach { (name, id) -> ActionRow(R.drawable.ic_person, "Ir a $name") { onArtist(id.orEmpty(), name) } }
+    if (!inAlbum) AlbumRow(song, song.album ?: details?.album, asked, onAlbum)
     ActionRow(R.drawable.ic_share, "Compartir") { shareSong(context, song.id, song.title, song.artists.joinToString { it.name }) }
     if (onRemove != null) ActionRow(R.drawable.ic_delete, if (h.list == LIKED_ID) "Quitar de Me gusta" else "Quitar de esta lista", onClick = onRemove)
+}
+
+/**
+ * «Ir al álbum». Está desde el principio, apagada mientras se pregunta cuál es: si apareciera después, movería lo de
+ * debajo justo al ir a tocarlo. Tocada antes de tiempo, se abre en cuanto se sabe.
+ */
+@Composable
+private fun AlbumRow(song: SongItem, album: Album?, asked: Boolean, onAlbum: (AlbumItem) -> Unit) {
+    val c = Oto.colors
+    var waiting by remember(song.id) { mutableStateOf(false) }
+    val go = { a: Album -> onAlbum(AlbumItem(browseId = a.id, playlistId = "", title = a.name, artists = song.artists, thumbnail = song.thumbnail)) }
+    LaunchedEffect(album, waiting) { if (waiting && album != null) go(album) }
+    val none = album == null && asked
+    ActionRow(R.drawable.ic_vinyl, if (none) "No está en ningún álbum" else "Ir al álbum", tint = if (album == null) c.textFaint else c.text) {
+        if (album != null) go(album) else if (!asked) waiting = true
+    }
 }
 
 @Composable
@@ -2921,7 +3002,7 @@ private fun ColumnScope.ListActions(
         downloadState >= list.songs.size -> " · descargada"
         else -> " · bajando $downloadState de ${list.songs.size}"
     }
-    FloatHeader({ if (list.id == LIKED_ID) LikedArt(48.dp) else Mosaic(list.songs, 48.dp) }, list.name, sub)
+    FloatHeader({ if (list.id == LIKED_ID) LikedArt(48.dp, songs = list.songs) else Mosaic(list.songs, 48.dp) }, list.name, sub)
     if (list.songs.isNotEmpty() || downloaded) {
         if (!downloaded) ActionRow(R.drawable.ic_download, "Descargar", onClick = onDownload)
         else ActionRow(R.drawable.ic_download_done, "Quitar la descarga", onClick = onDownload)
@@ -2995,7 +3076,7 @@ private const val SONGS_PER_COLUMN = 4
 private const val TILES = 6
 private val TILE = 56.dp
 private const val NOTICE_MS = 1_800L
-private const val UNDO_MS = 4_000L
+internal const val UNDO_MS = 4_000L
 
 /** El rojo suave de lo que pide un segundo toque. */
 private val DANGER = Color(0xFFFF8A80)

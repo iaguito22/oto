@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fondo del widget: se tiñe con el color de la carátula (ver PlayerWidgets). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#FF1B1B1D" />
+    <corners android:radius="@android:dimen/system_app_widget_background_radius" />
+</shape>

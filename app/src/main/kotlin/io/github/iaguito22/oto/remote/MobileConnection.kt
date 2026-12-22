@@ -39,7 +39,7 @@ class MobileConnection(private val app: OtoApp) {
             return JSONObject().put("name", "Oto móvil").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
                 .put("playing", s.playing).put("buffering", s.buffering).put("duration", s.durationMs).put("position", position)
                 .put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()/audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)).put("index", queue.indexOfFirst { it.index == s.index }).put("shuffle", player.localShuffleEnabled()).put("loop", player.localLoopMode.value != LoopMode.Off)
-                .put("wholeTracks", player.localWholeTracks.value.takeIf { it || player.listMixAvailable.value })
+                .put("wholeTracks", player.localWholeTracks.value)
                 .put("queue", queueJson(queue))
                 .put("radioSeed", player.localRadioSeed())
                 .put("sourceKind", player.localSource.value?.kind).put("sourceTitle", player.localSource.value?.title).put("sourceLocal", player.localSource.value?.local)
@@ -119,9 +119,10 @@ class MobileConnection(private val app: OtoApp) {
     private val replica = LibraryReplica(app.prefs, java.io.File(app.filesDir, "library-replica.json"))
     val syncNotice = replica.notice
     private val bridge = LinkedPlayback(adapter)
-    val link: LocalLink = LocalLink(app.scope, { adapter.snapshot().put("libraryHash",replica.digest()) }) { command ->
+    val link: LocalLink = LocalLink(app.scope, { adapter.snapshot().put("libraryHash",replica.digest()).put("lyricsHash",app.lyrics.choices.digest()) }) { command ->
         when(command.optString("action")) {
             "library" -> replica.export()
+            "lyrics" -> app.lyrics.choices.export()
             // El ordenador se acaba de traer la música: el teléfono pasa a mostrarlo y controlarlo.
             "follow" -> withContext(Dispatchers.Main) { adopt = true; followRemote(link.remote.value); JSONObject().put("ok", true) }
             else -> bridge.execute(command).also {
@@ -149,6 +150,8 @@ class MobileConnection(private val app: OtoApp) {
                 }
             }
         }
+        // Desfases y letras descartadas. Un Oto anterior no manda el resumen y no se le pide nada.
+        app.scope.launch(Dispatchers.IO) { app.lyrics.syncChoices(link) }
     }
     val canResume get() = prefs.contains("pair")
     /** El puerto del ordenador según el último QR (para la pista del cortafuegos). */

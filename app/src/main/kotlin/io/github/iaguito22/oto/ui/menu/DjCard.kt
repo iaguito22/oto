@@ -93,12 +93,13 @@ fun DjArt(size: Dp, spinning: Boolean) {
     }
     val shape = remember(size) { RoundedCornerShape(if (size < 64.dp) Radius.sm else Radius.md) }
     val accent = c.accent
+    // Fondo discreto, como el de una lista sin carátula: el color lo pone solo la galleta.
+    val tile = c.field
     Box(
         Modifier
             .size(size)
             .clip(shape)
             .drawWithCache {
-                val bg = Brush.radialGradient(listOf(lerp(accent, c.base, 0.25f), lerp(accent, c.base, 0.8f)))
                 val r = this.size.minDimension * 0.39f
                 val center = Offset(this.size.width / 2, this.size.height / 2)
                 val sheen = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), center, r)
@@ -109,7 +110,7 @@ fun DjArt(size: Dp, spinning: Boolean) {
                 val grooveColor = Color.White.copy(alpha = 0.05f)
                 val holeColor = lerp(accent, c.base, 0.8f)
                 onDrawBehind {
-                    drawRect(bg)
+                    drawRect(tile)
                     drawCircle(shadowColor, r * 1.03f, center + Offset(0f, r * 0.04f))
                     drawCircle(Color(0xFF121212), r, center)
                     var g = 0.45f

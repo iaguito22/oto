@@ -63,13 +63,8 @@ sealed interface Lyrics {
 }
 
 /** Lo que se busca: el título y el artista tal como los da YouTube, y la duración para no equivocarse de versión. */
-data class LyricsQuery(val id: String, val title: String, val artist: String, val album: String?, val durationMs: Long)
-
-/** El ajuste a mano de una letra, para la vista: «Sincronía: tal cual», «Letra +0,9 s» (más tarde) o «Letra −0,3 s». */
-fun lyricsOffsetLabel(ms: Long): String =
-    if (ms == 0L) "Sincronía: tal cual"
-    else "Letra " + (if (ms > 0) "+" else "−") + "${kotlin.math.abs(ms) / 1000},${kotlin.math.abs(ms) % 1000 / 100}" + " s"
-
-/** De cuánto en cuánto se ajusta y hasta dónde. */
-const val LYRICS_OFFSET_STEP_MS = 100L
-const val LYRICS_OFFSET_MAX_MS = 5_000L
+data class LyricsQuery(
+    val id: String, val title: String, val artist: String, val album: String?, val durationMs: Long,
+    /** Cotejar los tiempos por palabra con tu grabación ([LyricsTiming]). No si ya la ajustaste a mano: la descuadraría. */
+    val align: Boolean = true,
+)

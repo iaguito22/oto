@@ -149,7 +149,7 @@ internal fun CustomMixStudio(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        HoverAction(MobileIcons.arrowBack, "Volver al DJ", onClick = {
+        BackButton("Volver al DJ", onClick = {
             controller.stopPreview()
             onBack()
         })

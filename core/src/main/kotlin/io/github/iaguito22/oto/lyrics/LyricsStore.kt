@@ -1,12 +1,17 @@
 package io.github.iaguito22.oto.lyrics
 
 import io.github.iaguito22.oto.MemCache
+import io.github.iaguito22.oto.remote.LocalLink
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -18,11 +23,21 @@ import java.util.concurrent.ConcurrentHashMap
  * canción ([get]); la pantalla de la letra, si llega antes, se suma a esa misma petición en vez de lanzar otra.
  * «No hay letra» también se guarda, pero solo unos días: las fuentes la van teniendo con el tiempo.
  */
-class LyricsStore(private val dir: File) {
-    private data class Cached(val lyrics: Lyrics, val refreshSpacing: Boolean = false)
+class LyricsStore(
+    private val dir: File,
+    /** Lo decidido a mano. Las apps lo guardan en los datos; sin decir nada, junto a las letras. */
+    val choices: LyricsChoices = LyricsChoices(File(dir, OFFSETS_FILE)),
+    private val fetch: suspend (LyricsQuery, Set<String>) -> LyricsSource.Fetched = { q, skip -> LyricsSource.fetch(q, skip) },
+) {
+    /** [unchecked]: palabra a palabra guardada antes de cotejarla con la duración de la canción (#16). */
+    private data class Cached(val lyrics: Lyrics, val refreshSpacing: Boolean = false, val unchecked: Boolean = false)
     private val memory = MemCache<String, Lyrics>(64)
     private val romMemory = MemCache<String, Map<String, String>>(64)
     private val running = ConcurrentHashMap<String, CompletableDeferred<LyricsSource.Fetched>>()
+
+    /** La canción cuya letra ha cambiado sin cambiar de canción: se vuelve a mirar con [peek]. */
+    private val _updates = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val updates: SharedFlow<String> = _updates.asSharedFlow()
 
     /** Lo que ya está en memoria, sin esperar a nada. */
     fun peek(id: String): Lyrics? = memory.get(id)
@@ -34,19 +49,32 @@ class LyricsStore(private val dir: File) {
 
     /** Lo que ya está en memoria o guardado en disco, sin pedir nada por red. */
     suspend fun cached(id: String): Lyrics? =
-        memory.get(id) ?: read(id)?.lyrics?.also { memory.put(id, it) }
+        // Sin cotejar no pasa a memoria: [get] tiene que poder revisarla.
+        memory.get(id) ?: read(id)?.let { c -> c.lyrics.also { if (!c.unchecked) memory.put(id, it) } }
 
     suspend fun get(q: LyricsQuery): LyricsSource.Fetched {
         memory.get(q.id)?.let { return LyricsSource.Fetched(it, true) }
-        read(q.id)?.lyrics?.let { memory.put(q.id, it); return LyricsSource.Fetched(it, true) }
+        val saved = read(q.id)
+        // Las de antes se vuelven a pedir una vez, cotejadas, y también la que sigue cantando cuando la
+        // canción acaba. Si la ajustaste a mano, se queda como está.
+        val recheck = saved != null && (saved.unchecked || !LyricsTiming.fits(saved.lyrics, q.durationMs)) &&
+            q.durationMs > 0 && offsetMs(q.id) == 0L
+        if (saved != null && !recheck) { memory.put(q.id, saved.lyrics); return LyricsSource.Fetched(saved.lyrics, true) }
         val mine = CompletableDeferred<LyricsSource.Fetched>()
         val other = running.putIfAbsent(q.id, mine)
         if (other != null) return other.await()
         return try {
-            LyricsSource.fetch(q).also { r ->
-                if (r.final) r.lyrics?.let { memory.put(q.id, it); write(q.id, it) }
-                mine.complete(r)
-            }
+            val fresh = if (saved == null) fetchFor(q) else runCatching { withTimeoutOrNull(RECHECK_WAIT_MS) { fetchFor(q) } }
+                .onFailure { if (it is CancellationException) throw it }.getOrNull()
+            // Sin red, o si ahora solo hay algo peor, sigue valiendo la guardada (mientras sea de esta canción).
+            val r = if (saved != null && (fresh?.lyrics as? Lyrics.Synced)?.wordByWord != true && LyricsTiming.fits(saved.lyrics, q.durationMs)) {
+                if (fresh?.final == true) write(q.id, saved.lyrics)
+                memory.put(q.id, saved.lyrics)
+                LyricsSource.Fetched(saved.lyrics, true)
+            } else fresh ?: LyricsSource.Fetched(null, false)
+            if (r.final) r.lyrics?.let { if (it !== saved?.lyrics && !discarded(q.id, it)) { memory.put(q.id, it); write(q.id, it) } }
+            mine.complete(r)
+            r
         } catch (e: Throwable) {
             mine.completeExceptionally(e)
             throw e
@@ -55,8 +83,12 @@ class LyricsStore(private val dir: File) {
         }
     }
 
+    private suspend fun fetchFor(q: LyricsQuery) = fetch(q.copy(align = offsetMs(q.id) == 0L), choices.of(q.id).skip)
+
     /** Guarda una letra mejor que llegó al reintentar. */
     suspend fun put(id: String, lyrics: Lyrics) {
+        // Ya guardada: reescribirla le pondría fecha de hoy, y «no hay letra» no caducaría nunca en lo que más suena.
+        if (memory.get(id) == lyrics || discarded(id, lyrics)) return
         memory.put(id, lyrics)
         write(id, lyrics)
     }
@@ -67,7 +99,7 @@ class LyricsStore(private val dir: File) {
         val cached = read(q.id) ?: return null
         val old = cached.lyrics as? Lyrics.Synced ?: return null
         if (!cached.refreshSpacing) return old.takeUnless(::missingLatinWordSpaces)
-        val fresh = LyricsSource.fetch(q).lyrics as? Lyrics.Synced
+        val fresh = fetchFor(q).lyrics as? Lyrics.Synced
         if (fresh != null && fresh.wordByWord && !missingLatinWordSpaces(fresh)) {
             put(q.id, fresh)
             return fresh
@@ -76,6 +108,126 @@ class LyricsStore(private val dir: File) {
         if (latest == old) write(q.id, old, retrySpacingAt = System.currentTimeMillis() + SPACING_RETRY_MS)
         return null
     }
+
+    /**
+     * Una letra sin sincronizar guardada hace más de una semana se vuelve a buscar, por si ya la hay sincronizada.
+     * Mientras se busca, y si no hay nada mejor, sigue la que estaba. Las sincronizadas no se tocan.
+     */
+    suspend fun refreshPlain(q: LyricsQuery) {
+        val old = (peek(q.id) ?: read(q.id)?.lyrics) as? Lyrics.Plain ?: return
+        val saved = withContext(Dispatchers.IO) { File(dir, "${q.id}.json").lastModified() }
+        if (System.currentTimeMillis() - saved < PLAIN_RETRY_MS || !refreshing.add(q.id)) return
+        try {
+            val found = fetchFor(q)
+            // Por si mientras tanto se ha cambiado a mano.
+            if ((peek(q.id) ?: old) != old) return
+            val better = found.lyrics as? Lyrics.Synced
+            if (better != null && !discarded(q.id, better)) replace(q.id, better)
+            else if (found.final) write(q.id, old) // Otra semana.
+        } finally {
+            refreshing.remove(q.id)
+        }
+    }
+
+    private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    enum class Other { Found, None, Failed }
+
+    /** Si esta canción tiene fuentes descartadas: se puede volver a la primera letra. */
+    fun hasDiscarded(id: String): Boolean = choices.of(id).skip.isNotEmpty()
+
+    /**
+     * «Esta letra no es»: descarta la fuente de [current] y busca en las demás. La primera letra se guarda aparte, con su
+     * desfase, para poder volver ([restoreFirst]). Si la red falla no cambia nada.
+     */
+    suspend fun discard(q: LyricsQuery, current: Lyrics): Other {
+        val provider = sourceOf(current)?.let(LyricsSource::providerOf) ?: return Other.None
+        val skip = choices.of(q.id).skip + provider
+        val found = try {
+            fetch(q, skip)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Otra letra")
+            return Other.Failed
+        }
+        val next = found.lyrics?.takeUnless { it == Lyrics.Missing && !found.final } ?: return Other.Failed
+        withContext(Dispatchers.IO) {
+            val first = File(dir, "${q.id}$FIRST")
+            if (choices.of(q.id).skip.isEmpty()) runCatching { File(dir, "${q.id}.json").copyTo(first, overwrite = true) }
+        }
+        choices.edit(q.id) { it.copy(offsetMs = 0, skip = skip, firstOffset = if (it.skip.isEmpty()) it.offsetMs else it.firstOffset) }
+        replace(q.id, next)
+        return if (next == Lyrics.Missing) Other.None else Other.Found
+    }
+
+    /** Deshace [discard]: la primera letra, con el desfase que tenía. false si hubo que buscarla y no se pudo. */
+    suspend fun restoreFirst(q: LyricsQuery): Boolean {
+        val first = withContext(Dispatchers.IO) { File(dir, "${q.id}$FIRST").takeIf { it.exists() } }?.let { read(q.id, it, anySource = true)?.lyrics }
+            ?: fetch(q.copy(align = choices.of(q.id).firstOffset == 0L), emptySet()).let { r -> r.lyrics?.takeIf { r.final || it != Lyrics.Missing } }
+            ?: return false
+        choices.edit(q.id) { it.copy(offsetMs = it.firstOffset, skip = emptySet(), firstOffset = 0) }
+        replace(q.id, first)
+        withContext(Dispatchers.IO) { File(dir, "${q.id}$FIRST").delete() }
+        return true
+    }
+
+    /** Une lo decidido a mano en el otro dispositivo. Donde cambie la fuente, la letra se vuelve a mirar. */
+    suspend fun mergeChoices(remote: JSONObject) {
+        for (id in choices.merge(remote)) {
+            val first = withContext(Dispatchers.IO) { File(dir, "$id$FIRST").takeIf { it.exists() } }
+            if (choices.of(id).skip.isEmpty()) {
+                val old = first?.let { read(id, it, anySource = true)?.lyrics }
+                if (old != null) { replace(id, old); first.delete(); continue }
+            } else if (first == null) withContext(Dispatchers.IO) {
+                runCatching { File(dir, "$id.json").takeIf { it.exists() }?.copyTo(File(dir, "$id$FIRST")) }
+            }
+            forget(id)
+            _updates.tryEmit(id)
+        }
+    }
+
+    /**
+     * Trae lo decidido en el otro dispositivo cada vez que no coincide. Va aparte de la biblioteca porque un Oto anterior
+     * no lo entiende: no manda `lyricsHash` y entonces no se le pide.
+     */
+    suspend fun syncChoices(link: LocalLink) {
+        var checked: String? = null
+        link.remote.collect { state ->
+            val hash = state?.optString("lyricsHash")?.takeIf { it.isNotEmpty() } ?: return@collect
+            if (hash == checked) return@collect
+            if (hash == choices.digest()) { checked = hash; return@collect }
+            try {
+                mergeChoices(link.command(JSONObject().put("action", "lyrics")))
+                checked = hash
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "No se pudieron traer los ajustes de letra")
+            }
+        }
+    }
+
+    private suspend fun replace(id: String, lyrics: Lyrics) {
+        forget(id)
+        memory.put(id, lyrics)
+        write(id, lyrics)
+        _updates.tryEmit(id)
+    }
+
+    private suspend fun forget(id: String) {
+        memory.remove(id); romMemory.remove(id)
+        withContext(Dispatchers.IO) { File(dir, "$id.json").delete(); File(dir, "$id.rom.json").delete() }
+    }
+
+    private fun sourceOf(l: Lyrics) = when (l) {
+        is Lyrics.Synced -> l.source
+        is Lyrics.Plain -> l.source
+        Lyrics.Missing -> null
+    }
+
+    private fun discarded(id: String, l: Lyrics) =
+        choices.of(id).skip.let { skip -> skip.isNotEmpty() && sourceOf(l)?.let(LyricsSource::providerOf) in skip }
 
     /** La pronunciación de una letra (japonés, chino, coreano, cirílico), también guardada. */
     suspend fun romanized(id: String, lyrics: Lyrics.Synced): Map<String, String>? {
@@ -90,13 +242,12 @@ class LyricsStore(private val dir: File) {
         return r
     }
 
-    private suspend fun read(id: String): Cached? = withContext(Dispatchers.IO) {
-        val file = File(dir, "$id.json")
+    private suspend fun read(id: String, file: File = File(dir, "$id.json"), anySource: Boolean = false): Cached? = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext null
         runCatching {
             val o = JSONObject(file.readText())
             val version = o.optInt("matchVersion")
-            if (version != 2 && version != MATCH_VERSION) return@runCatching null
+            if (version !in 2..MATCH_VERSION) return@runCatching null
             // Las sincronizadas de LRCLIB elegidas antes del consenso (19/11) pueden ir desplazadas: se vuelven a pedir.
             if (version == 2 && o.optString("t") == "synced" && o.optString("src") == "LRCLIB") return@runCatching null
             when (o.getString("t")) {
@@ -104,12 +255,14 @@ class LyricsStore(private val dir: File) {
                 "plain" -> Cached(Lyrics.Plain(o.getJSONArray("l").strings(), o.getString("src")))
                 else -> {
                     val src = o.getString("src")
-                    val lines = o.getJSONArray("l").objects().map(::line).let { if (src == "NetEase") LyricsSource.fixEvenLines(it) else it }
+                    val lines = o.getJSONArray("l").objects().map(::line).let { if (src == "NetEase") LyricsSource.dropClosingCredits(LyricsSource.fixEvenLines(it)) else it }
                     val lyrics = Lyrics.Synced(lines, src, o.optString("lang").ifEmpty { null })
-                    Cached(lyrics, o.optLong("retrySpacingAt") <= System.currentTimeMillis() && missingLatinWordSpaces(lyrics))
+                    Cached(lyrics, o.optLong("retrySpacingAt") <= System.currentTimeMillis() && missingLatinWordSpaces(lyrics),
+                        unchecked = version < MATCH_VERSION && lyrics.wordByWord)
                 }
             }
         }.onFailure { Timber.w(it, "Letra guardada ilegible: %s", id) }.getOrNull()
+            ?.takeIf { anySource || !discarded(id, it.lyrics) }
     }
 
     private suspend fun write(id: String, l: Lyrics, retrySpacingAt: Long? = null) = withContext(Dispatchers.IO) {
@@ -147,25 +300,11 @@ class LyricsStore(private val dir: File) {
      * versión del audio (Iago, 25/11: «In the End» 1,1 s tarde, «Can You Feel My Heart» 0,9 s antes) y ninguna fuente
      * lo puede saber; medirlo contra el audio falló en 2 de 4 canciones comprobadas.
      */
-    private val _offsets = MutableStateFlow(readOffsets())
-    val offsets: StateFlow<Map<String, Long>> = _offsets
+    val offsets: StateFlow<Map<String, Long>> get() = choices.offsets
 
-    fun offsetMs(id: String?): Long = id?.let { _offsets.value[it] } ?: 0L
+    fun offsetMs(id: String?): Long = id?.let { offsets.value[it] } ?: 0L
 
-    suspend fun setOffset(id: String, ms: Long) {
-        val next = _offsets.updateAndGet { if (ms == 0L) it - id else it + (id to ms) }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                dir.mkdirs()
-                File(dir, OFFSETS_FILE).writeText(JSONObject(next as Map<*, *>).toString())
-            }.onFailure { Timber.w(it, "No se pudo guardar el desfase de la letra") }
-        }
-    }
-
-    private fun readOffsets(): Map<String, Long> = runCatching {
-        val o = JSONObject(File(dir, OFFSETS_FILE).readText())
-        o.keys().asSequence().associateWith { o.getLong(it) }
-    }.getOrDefault(emptyMap())
+    suspend fun setOffset(id: String, ms: Long) = choices.edit(id) { it.copy(offsetMs = ms) }
 
     private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -202,8 +341,12 @@ class LyricsStore(private val dir: File) {
 
     private companion object {
         const val MISSING_MS = 3 * 24 * 3600_000L
+        const val PLAIN_RETRY_MS = 7 * 24 * 3600_000L
+        const val FIRST = ".primera.json"
         const val SPACING_RETRY_MS = 24 * 3600_000L
-        const val MATCH_VERSION = 3
+        const val MATCH_VERSION = 4
+        /** Lo que se espera a cotejar una letra ya guardada antes de enseñarla tal cual. */
+        const val RECHECK_WAIT_MS = 6_000L
         const val MAX_FILES = 1500
         const val TRIM_EVERY_WRITES = 25
         const val OFFSETS_FILE = "desfases.json"

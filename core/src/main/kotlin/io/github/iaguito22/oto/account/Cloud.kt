@@ -11,6 +11,9 @@ import io.github.iaguito22.oto.toHeard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -114,9 +118,8 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 prefs.cloudSelection.collectLatest { raw ->
                     val choice=CloudSelection.decode(raw)
                     if(choice==null) { _state.value=CloudState.Off; return@collectLatest }
-                    combine(prefs.playlists, prefs.liked) { l, likes -> l to likes }
-                        .debounce(DEBOUNCE_MS)
-                        .collect { withContext(Dispatchers.IO) { operation.withLock { runCatching { sync(choice) }.onFailure { fail(it) } } } }
+                    val changes = combine(prefs.playlists, prefs.liked) { l, likes -> l to likes }.debounce(DEBOUNCE_MS)
+                    retrying(changes) { withContext(Dispatchers.IO) { operation.withLock { attempt { sync(choice) } } } }
                 }
             }
         }
@@ -128,6 +131,9 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         prefs.setCloud(null)
         _state.value = CloudState.Off
     }
+
+    /** Si merece la pena volver a intentarlo solo. */
+    private suspend fun attempt(sync: suspend () -> Unit): Boolean = try { sync(); false } catch (e: Throwable) { fail(e); e !is NeedsReview }
 
     private fun fail(e: Throwable) {
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -286,10 +292,33 @@ internal const val OTO_MANIFEST_TITLE = "Oto · copia de tus listas"
 /** Con esto empieza la descripción de cada lista que Oto sube a tu cuenta. Importar de YouTube Music las salta. */
 internal const val OTO_LIST_NOTE = "Lista de Oto. "
 
+/** Algo que tiene que mirar quien usa Oto: repetirlo no lo arregla. */
+internal class NeedsReview(message: String) : IllegalStateException(message)
+
 internal fun ensureSafePlaylistCreation(id: String, name: String, pending: Set<String>, existingNames: List<String>) {
-    check(id !in pending) { "No se sabe si se creó «$name». Revisa YouTube Music antes de volver a exportarla." }
-    check(existingNames.none { it.trim().equals(name.trim(), ignoreCase = true) }) {
-        "Ya existe una lista llamada «$name» en YouTube Music. Revisa la lista antes de exportar para evitar duplicados."
+    if (id in pending) throw NeedsReview("No se sabe si se creó «$name». Revisa YouTube Music antes de volver a exportarla.")
+    if (existingNames.any { it.trim().equals(name.trim(), ignoreCase = true) }) {
+        throw NeedsReview("Ya existe una lista llamada «$name» en YouTube Music. Revisa la lista antes de exportar para evitar duplicados.")
+    }
+}
+
+/** Lo que espera la copia tras un fallo: antes se quedaba sin subir hasta el siguiente cambio en tus listas. */
+internal val CLOUD_RETRY_MS = longArrayOf(30_000, 120_000, 600_000, 1_800_000)
+
+/**
+ * [attempt] con cada cambio, de uno en uno. Si devuelve true (falló y puede ir mejor luego) se repite tras cada espera de
+ * [waits] (la última se repite), o antes si llega otro cambio.
+ */
+internal suspend fun retrying(changes: Flow<*>, waits: LongArray = CLOUD_RETRY_MS, attempt: suspend () -> Boolean): Unit = coroutineScope {
+    val wake = Channel<Unit>(Channel.CONFLATED)
+    launch { changes.collect { wake.send(Unit) } }
+    for (ignored in wake) {
+        var failures = 0
+        while (attempt()) {
+            val wait = waits[failures.coerceAtMost(waits.lastIndex)]
+            failures++
+            withTimeoutOrNull(wait) { wake.receive() }
+        }
     }
 }
 

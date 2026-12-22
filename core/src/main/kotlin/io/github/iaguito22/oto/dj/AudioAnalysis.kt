@@ -2458,8 +2458,15 @@ val DjTransitionStyle.label: String
         DjTransitionStyle.EnergyDropCut -> "Corte en drop"
     }
 
-/** Nombre del plan para la cola y `oto.mix`: el de su estilo, salvo el corte al acabar la frase, que no es un drop. */
+/**
+ * Nombre del plan para la cola y `oto.mix`: el del puente, el mismo que se enseña cuando ya está preparado. [style] junta
+ * varios puentes en uno (el vinilo va con los cortes) y el aviso cambiaba de «Corte en drop» a «Frenazo de vinilo» (#11).
+ */
 val DjTransitionPlan.label: String
+    get() = bridgeSpec?.label ?: style.label
+
+/** Nombre de la mezcla en vivo (sin puente): ahí un vinilo suena como un corte, porque el frenazo solo lo hace el puente. */
+val DjTransitionPlan.liveLabel: String
     get() = if (bridgeSpec?.phraseEndCut == true) DjBridgeSpec.PHRASE_END_CUT_LABEL else style.label
 
 /** Plan de transición ejecutable por Android (`Crossfade`/`SmartMix`) y Desktop (`DesktopAudioEngine`/`DesktopAudioMix`). */
@@ -2510,6 +2517,15 @@ data class DjTransitionPlan(
  * Planificador compartido de transiciones según BPM, salto de género/tanda, análisis real de audio y segmentos ADHD.
  */
 object DjTransitionPlanner {
+    /**
+     * Listas y radio: lo que puede durar una mezcla con la voz separada si la de siempre sería más corta (unos 4 compases, lo
+     * mínimo para un relevo de voces). Si la de siempre es más larga, manda ella.
+     */
+    internal const val LIST_VOICE_MIX_MS = 8_000L
+
+    /** Listas y radio: canción de más (el final de A o el principio de B) que puede saltarse una mezcla con la voz separada. */
+    internal const val LIST_VOICE_SKIP_MS = 8_000L
+
     private const val BEAT_MATCH_MAX_PCT = 6.0
     private const val ECHO_OUT_MIN_PCT = 10.0
     /** Lo que se deja sonar tras el último verso antes de empezar a mezclar (la última sílaba y su cola). */
@@ -2581,7 +2597,7 @@ object DjTransitionPlanner {
         val hasV4Bars = outgoingAudio?.bars?.isNotEmpty() == true && incomingAudio?.bars?.isNotEmpty() == true
         val hasSyncedPair = outgoingLyrics != null && incomingLyrics != null
         if (baseFade > 0L && (outgoingVocals.any { it.isChorus } || outgoingLyrics != null || hasV4Bars || hasSyncedPair || (!effectiveDjSession && incomingDurationMs > 0L && (outgoingAudio?.analyzedMs ?: 0L) > 0L))) {
-            val spec = DjBridgePlanner.plan(
+            fun bridge(stems: Boolean, room: DjBridgePlanner.VoiceRoom = DjBridgePlanner.VoiceRoom()) = DjBridgePlanner.plan(
                 outgoingDurationMs = safeOutDur,
                 incomingDurationMs = incomingDurationMs,
                 configuredFadeMs = baseFade,
@@ -2599,9 +2615,20 @@ object DjTransitionPlanner {
                 autoLength = auto,
                 recentStyles = recentStyles,
                 incomingFromStart = incomingFromStart,
-                stemsAvailable = stemsAvailable,
+                stemsAvailable = stems,
                 longClubFromMs = longClubFromMs,
+                voiceRoom = room,
             )
+            // Listas y radio: la voz separada mejora la mezcla sin alargarla ni comerse canción (Iago, 22/12: lo largo se
+            // queda en el DJ). La referencia es la mezcla que saldría sin ella.
+            val spec = if (stemsAvailable && !effectiveDjSession) {
+                val plain = bridge(false)
+                bridge(true, DjBridgePlanner.VoiceRoom(
+                    maxMs = maxOf(LIST_VOICE_MIX_MS, plain.transitionDurationMs),
+                    fromMs = plain.cueOutStartMs - LIST_VOICE_SKIP_MS,
+                    entryToMs = plain.entryInMs + LIST_VOICE_SKIP_MS,
+                ))
+            } else bridge(stemsAvailable)
             return fromBridgeSpec(spec, outgoingAudio, incomingAudio)
         }
 

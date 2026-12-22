@@ -48,7 +48,7 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
     LazyColumn(Modifier.fillMaxSize(), contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(28.dp)) {
         item(key = "header") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HoverAction(MobileIcons.arrowBack, "Volver", onClick = onBack)
+                BackButton(onClick = onBack)
                 Text("Tu resumen", style = OtoType.display)
                 Text(if (recap.empty) "Aún no hay escuchas en este ordenador" else "Desde el $since · en este ordenador", style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
             }

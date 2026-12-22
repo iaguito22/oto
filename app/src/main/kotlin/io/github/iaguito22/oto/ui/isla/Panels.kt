@@ -13,6 +13,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -35,15 +37,19 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -54,6 +60,7 @@ import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.playback.DjSlotChange
 import io.github.iaguito22.oto.playback.NextMix
 import io.github.iaguito22.oto.playback.QueueEntry
+import io.github.iaguito22.oto.playback.nearest
 import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Radius
 import androidx.compose.foundation.layout.Box
@@ -85,6 +92,9 @@ import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.playback.PlayerConnection
 import io.github.iaguito22.oto.ui.menu.Art
 import io.github.iaguito22.oto.ui.menu.Empty
+import io.github.iaguito22.oto.ui.menu.Notice
+import io.github.iaguito22.oto.ui.menu.NoticePill
+import io.github.iaguito22.oto.ui.menu.UNDO_MS
 import io.github.iaguito22.oto.ui.menu.djGenreLabel
 import io.github.iaguito22.oto.ui.menu.LoopButton
 import io.github.iaguito22.oto.ui.menu.ShuffleButton
@@ -122,7 +132,10 @@ private fun Divider(text: String, modifier: Modifier = Modifier) {
 /** Mantener la gota: lo que viene después. Tocar una salta a ella; mantenerla la mueve y deslizarla la quita. */
 @Composable
 fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = true, onClose: () -> Unit) {
-    val queue by connection.queue.collectAsStateWithLifecycle()
+    val all by connection.queue.collectAsStateWithLifecycle()
+    // Con el ordenador al mando, lo quitado se esconde ya y se le manda al irse el aviso: así deshacer no depende de él.
+    var hidden by remember { mutableStateOf(emptyList<QueueEntry>()) }
+    val queue = remember(all, hidden) { hidden.fold(all) { q, h -> q.nearest(h)?.let { q - it } ?: q } }
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     // Mientras se arrastra, una copia que se reordena al momento; al soltar se manda al reproductor y, cuando este
@@ -132,6 +145,37 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
     LaunchedEffect(queue) { if (dragged == null) local = null }
     DisposableEffect(sheet) { onDispose { sheet.reordering = false } }
     val shown = local ?: queue
+
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    // Cuántas veces ha vuelto cada una: su fila se hace nueva, porque la de antes se quedó deslizada fuera.
+    val revived = remember { mutableStateMapOf<String, Int>() }
+    val pending by rememberUpdatedState(notice)
+    val remove = { e: QueueEntry ->
+        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        notice?.commit?.invoke()
+        val back = { revived[e.id] = (revived[e.id] ?: 0) + 1 }
+        if (connection.mirrored) {
+            hidden = hidden + e
+            notice = Notice("Quitada de la cola", undo = { back(); hidden = hidden - e }, commit = { connection.removeRemote(e) })
+        } else {
+            val removed = connection.removeWithUndo(e.index)
+            notice = removed?.let { Notice("Quitada de la cola", undo = { back(); connection.undoRemove(it) }) }
+        }
+    }
+    LaunchedEffect(notice) {
+        val n = notice ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(UNDO_MS)
+        if (notice === n) { notice = null; n.commit?.invoke() }
+    }
+    DisposableEffect(Unit) { onDispose { pending?.commit?.invoke() } }
+    // Mandada al ordenador, sigue escondida hasta que llega su cola sin ella (o no llega: entonces se vuelve a ver).
+    LaunchedEffect(hidden, notice) {
+        if (hidden.isEmpty() || notice != null) return@LaunchedEffect
+        kotlinx.coroutines.delay(3_000)
+        hidden = emptyList()
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Grab()
         val source by connection.source.collectAsStateWithLifecycle()
@@ -177,15 +221,21 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
         }
         Row(Modifier.padding(start = Space.lg, end = Space.lg, bottom = Space.sm).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             OutputChip(Modifier.weight(1f, fill = false), active = open)
-            val available by connection.listMixAvailable.collectAsStateWithLifecycle()
             val localWhole by connection.localWholeTracks.collectAsStateWithLifecycle()
             val remoteWhole by connection.remoteWholeTracks.collectAsStateWithLifecycle()
-            val whole = if (connection.mirrored) remoteWhole else localWhole.takeIf { it || available }
-            if ((source != null || queue.isNotEmpty()) && source?.kind != "Radio" && source?.kind != "DJ" && whole != null) {
-                QueueChip(if (whole) "Temas completos" else "Mezclas", whole, {
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    connection.setWholeTracks(!whole)
-                }, if (whole) R.drawable.ic_check else R.drawable.ic_transition_fade)
+            val whole = if (connection.mirrored) remoteWhole else localWhole
+            if ((source != null || queue.isNotEmpty()) && source?.kind != "DJ" && whole != null) {
+                // Las dos opciones a la vista: se ve cuál está puesta y qué hace la otra.
+                Row(Modifier.clip(CircleShape).background(Oto.colors.field), verticalAlignment = Alignment.CenterVertically) {
+                    for ((choice, label) in listOf(false to "Mezclas", true to "Enteras")) {
+                        QueueChip(label, whole == choice, {
+                            if (whole != choice) {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                connection.setWholeTracks(choice)
+                            }
+                        }, plain = true)
+                    }
+                }
             } else if (isDj && !connection.mirrored && !djSlotCarriesMix) {
                 MixTransitionBadgeSlot(connection, active = open, modifier = Modifier.widthIn(max = 164.dp))
             }
@@ -313,7 +363,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
                                         }
                                     },
                                 ) {
-                                    Removable(onRemove = { haptics.performHapticFeedback(HapticFeedbackType.Confirm); connection.remove(e.index) }) {
+                                    key(revived[e.id] ?: 0) { Removable(onRemove = { remove(e) }) {
                                         SongRow(
                                             e.title, e.artist, e.artwork, current = false, onClick = { connection.skipTo(e.index); onClose() },
                                             modifier = Modifier
@@ -349,7 +399,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
                                                     },
                                                 ),
                                         )
-                                    }
+                                    } }
                                 }
                             }
                         }
@@ -366,6 +416,20 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
                 }
             }
         }
+    }
+    // Encima de la lista y opaco: debajo hay letras.
+    val solid = Oto.colors.field.compositeOver(Oto.colors.base)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = Space.sm)) {
+        androidx.compose.animation.AnimatedVisibility(
+            notice != null,
+            enter = fadeIn(tween(Motion.EFFECTS)) + scaleIn(spring(dampingRatio = 0.7f, stiffness = 600f), initialScale = 0.9f),
+            exit = fadeOut(tween(Motion.EFFECTS_FAST)) + scaleOut(tween(Motion.EFFECTS_FAST), targetScale = 0.95f),
+        ) {
+            var last by remember { mutableStateOf<Notice?>(null) }
+            notice?.let { last = it }
+            last?.let { n -> NoticePill(n, solid) { if (notice === n) { notice = null; n.undo?.invoke() } } }
+        }
+    }
     }
 }
 
@@ -681,9 +745,9 @@ private fun DjQueueControls(connection: PlayerConnection) {
 }
 
 @Composable
-private fun QueueChip(label: String, selected: Boolean, onClick: () -> Unit, icon: Int? = null) {
+private fun QueueChip(label: String, selected: Boolean, onClick: () -> Unit, icon: Int? = null, plain: Boolean = false) {
     val c = Oto.colors
-    val bg = if (selected) c.accent.copy(alpha = 0.20f) else c.field
+    val bg = if (selected) c.accent.copy(alpha = 0.20f) else if (plain) Color.Transparent else c.field
     val fg = if (selected) c.accent else c.textMuted
     Row(
         Modifier

@@ -80,6 +80,9 @@ object LogScrub {
         Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""") to "[correo]",
         Regex("""\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b""") to "[ip]",
         Regex("""(?i)\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b""") to "[ip]",
+        // La carpeta personal lleva el nombre de usuario del PC: también en rutas de programas que Oto no escribe.
+        Regex("""(?i)\b[a-z]:[\\/]+Users[\\/]+(?:[^\\/\r\n"'<>|:;*?]{1,64}(?=[\\/])|[^\\/\s"'<>|:;*?]+)""") to "[carpeta personal]",
+        Regex("""(?<![\w.])/(?:home|Users)/[^/\s"'<>:;]+""") to "[carpeta personal]",
         // Cadenas largas sin espacios (visitorData, firmas, tokens que no se reconocen por nombre).
         Regex("""[A-Za-z0-9_\-+/%]{48,}={0,2}""") to "[…]",
     )

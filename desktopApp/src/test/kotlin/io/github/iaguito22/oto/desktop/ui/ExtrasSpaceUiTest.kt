@@ -56,7 +56,7 @@ class ExtrasSpaceUiTest {
             // apartado «Fondo» (plegado) → se abre
             scene.click(380f, Y_FONDO)
             scene.shot("3-fondo-abierto")
-            scene.click(30f, 30f)
+            scene.click(17f, 17f)
             assertTrue("la cabecera vuelve a Ajustes", back)
         } finally {
             scene.close()
@@ -65,5 +65,5 @@ class ExtrasSpaceUiTest {
         }
     }
 
-    companion object { const val Y_TOGGLE = 120f; const val Y_FONDO = 1248f }
+    companion object { const val Y_TOGGLE = 85f; const val Y_FONDO = 1219f }
 }

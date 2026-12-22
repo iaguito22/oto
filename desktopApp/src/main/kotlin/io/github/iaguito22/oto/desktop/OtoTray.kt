@@ -21,9 +21,6 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -33,6 +30,7 @@ import io.github.iaguito22.oto.desktop.ui.FineSlider
 import io.github.iaguito22.oto.desktop.ui.LibraryArt
 import io.github.iaguito22.oto.desktop.ui.MobileIcons
 import io.github.iaguito22.oto.desktop.ui.OtoType
+import io.github.iaguito22.oto.desktop.ui.DockIcons
 import io.github.iaguito22.oto.desktop.ui.VolumePercentage
 import java.awt.EventQueue
 import java.awt.MouseInfo
@@ -147,7 +145,7 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: (() -> Uni
                     Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal=10.dp)
                         .onPointerEvent(PointerEventType.Scroll) { e -> e.changes.firstOrNull()?.scrollDelta?.y?.let { if(it != 0f) setVolume(volume - it*.04f) } },
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                        Icon(when { volume <= 0f -> Icons.AutoMirrored.Rounded.VolumeOff; volume < .5f -> Icons.AutoMirrored.Rounded.VolumeDown; else -> Icons.AutoMirrored.Rounded.VolumeUp },
+                        Icon(DockIcons.volume(volume),
                             "Volumen",Modifier.size(16.dp).clickable(interactionSource=null,indication=null) { setVolume(if(volume > 0f) 0f else .5f) },tint=Color.White.copy(alpha=.65f))
                         FineSlider(volume,setVolume,Modifier.weight(1f),label="Volumen")
                         VolumePercentage(volume, Modifier.width(42.dp), always = true)

@@ -212,7 +212,7 @@ private fun ListRow(l: LocalPlaylist, status: String, got: Int, onClick: () -> U
     ) {
         // Lo que baja lleva su aro en la esquina; lo bajado, la marca.
         Box {
-            if (l.id == LIKED_ID) LikedArt(52.dp) else Mosaic(l.songs, 52.dp)
+            if (l.id == LIKED_ID) LikedArt(52.dp, songs = l.songs) else Mosaic(l.songs, 52.dp)
             DownloadMark(got, l.songs.size, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp), size = 22.dp)
         }
         Spacer(Modifier.width(Space.md))

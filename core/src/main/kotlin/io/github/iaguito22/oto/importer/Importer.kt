@@ -56,6 +56,8 @@ sealed interface ImportState {
         val startedAtMs: Long = 0L,
         val source: ImportSource = ImportSource.Spotify,
         val fetching: Boolean = false,
+        /** Sin buscar por la conexión: no se sabe si existen. */
+        val unreachable: Int = 0,
     ) : ImportState
 
     /** [stopped]: se paró a medias; lo guardado hasta entonces se queda. */
@@ -67,10 +69,27 @@ sealed interface ImportState {
         val source: ImportSource = ImportSource.Spotify,
         val elapsedMs: Long = 0L,
         val failed: List<SourceList> = emptyList(),
+        /** De las listas de [failed], canciones que no se pudieron buscar por la conexión. */
+        val unreachable: Int = 0,
+        /** De [failed], las que ya tenías y no se han reemplazado por estar a medias. */
+        val kept: List<String> = emptyList(),
     ) : ImportState {
         // Una continuación caducada volvería a fallar. Reiniciar solo las listas afectadas.
         fun retryLists() = failed.map { if (it.pendingYouTubeId == null) it else it.copy(tracks = emptyList(), pendingContinuation = null) }
     }
+}
+
+/** Qué falta tras una importación incompleta, para el resumen. */
+fun importFailure(s: ImportState.Done): String {
+    val names = s.failed.joinToString { it.name }
+    if (s.unreachable == 0) return "No se pudieron importar: $names"
+    val songs = if (s.unreachable == 1) "1 canción no se pudo buscar" else "${s.unreachable} canciones no se pudieron buscar"
+    val kept = when (s.kept.size) {
+        0 -> ""
+        1 -> " «${s.kept.single()}» no se ha reemplazado: solo se le ha añadido lo encontrado."
+        else -> " ${s.kept.joinToString { "«$it»" }} no se han reemplazado: solo se les ha añadido lo encontrado."
+    }
+    return "$songs por la conexión, en: $names.$kept"
 }
 
 /**
@@ -102,6 +121,18 @@ class Importer(
         job = scope.launch(Dispatchers.IO) { run(lists, merge) }
     }
 
+    // Cómo se pidió la última vez y qué listas no existían entonces: al reintentar no hace falta volver a preguntar.
+    @Volatile private var lastMerge = false
+    @Volatile private var createdHere: Set<String> = emptySet()
+
+    /** Otra vez lo que falló, igual que se pidió. Lo ya encontrado no se vuelve a buscar. */
+    fun retry() {
+        val done = _state.value as? ImportState.Done ?: return
+        val lists = done.retryLists()
+        if (job?.isActive == true || lists.isEmpty()) return
+        job = scope.launch(Dispatchers.IO) { run(lists, lastMerge, retrying = true) }
+    }
+
     fun stop() {
         job?.cancel()
     }
@@ -111,7 +142,12 @@ class Importer(
         if (job?.isActive != true) _state.value = ImportState.Idle
     }
 
-    private suspend fun run(lists: List<SourceList>, merge: Boolean) {
+    private suspend fun run(lists: List<SourceList>, merge: Boolean, retrying: Boolean = false) {
+        lastMerge = merge
+        if (!retrying) {
+            val known = runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
+            createdHere = if (known == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in known } }
+        }
         val isYouTube = lists.all { it.isYouTube }
         val source = if (isYouTube) ImportSource.YouTube else ImportSource.Spotify
         val startedAt = System.currentTimeMillis()
@@ -274,11 +310,15 @@ class Importer(
     private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, source: ImportSource, merge: Boolean) {
         val total = lists.sumOf { it.tracks.size }
         val missing = mutableListOf<Missing>()
+        val failed = ArrayList<SourceList>()
+        val kept = ArrayList<String>()
+        var unreachable = 0
         var songs = 0
         var saved = 0
         var savedListsCount = 0
         val gate = Semaphore(PARALLEL_SEARCH)
         val local = buildLocalIndex()
+        val had = runCatching { prefs.storedPlaylists() }.getOrNull().orEmpty().mapNotNullTo(HashSet()) { it.from }
 
         _state.value = ImportState.Running(
             list = lists.first().name,
@@ -296,6 +336,7 @@ class Importer(
             coroutineScope {
                 val doneCount = AtomicInteger(0)
                 val missingCount = AtomicInteger(0)
+                val unreachableCount = AtomicInteger(0)
                 val keyOccurrences = HashMap<String, Int>()
                 var readyImmediate = 0
 
@@ -320,7 +361,7 @@ class Importer(
                 }
 
                 // 2. Single-flight compartido entre todas las listas: una canción única = una sola búsqueda.
-                val inflight = ConcurrentHashMap<String, Deferred<Heard?>>()
+                val inflight = ConcurrentHashMap<String, Deferred<Result<Heard?>>>()
                 val perList = classified.map { listTracks ->
                     listTracks.map { (t, instant) ->
                         if (instant != null) {
@@ -330,13 +371,14 @@ class Importer(
                             val weight = keyOccurrences[key] ?: 1
                             val deferred = inflight.computeIfAbsent(key) {
                                 async(start = CoroutineStart.LAZY) {
-                                    val h = gate.withPermit { searchAndCache(key, t) }
+                                    val r = gate.withPermit { searchAndCache(key, t) }
                                     val d = doneCount.addAndGet(weight)
-                                    val m = if (h == null) missingCount.addAndGet(weight) else missingCount.get()
+                                    val m = if (r.isSuccess && r.getOrNull() == null) missingCount.addAndGet(weight) else missingCount.get()
+                                    val u = if (r.isFailure) unreachableCount.addAndGet(weight) else unreachableCount.get()
                                     _state.update { s ->
-                                        if (s is ImportState.Running) s.copy(done = d, missing = m) else s
+                                        if (s is ImportState.Running) s.copy(done = d, missing = m, unreachable = u) else s
                                     }
-                                    h
+                                    r
                                 }
                             }
                             TrackSlot.Pending(t, deferred)
@@ -357,23 +399,34 @@ class Importer(
                         if (s is ImportState.Running) s.copy(list = l.name, index = i) else s
                     }
                     val slots = perList[i]
-                    val resolved = ArrayList<Heard?>(slots.size)
+                    val resolved = ArrayList<Result<Heard?>>(slots.size)
                     for (slot in slots) {
                         resolved += when (slot) {
-                            is TrackSlot.Ready -> slot.heard
+                            is TrackSlot.Ready -> Result.success(slot.heard)
                             is TrackSlot.Pending -> slot.deferred.await()
                         }
                     }
-                    l.tracks.forEachIndexed { j, t -> if (resolved[j] == null) missing += Missing(l.name, t) }
-                    val ok = resolved.filterNotNull().distinctBy { it.id }
+                    l.tracks.forEachIndexed { j, t -> if (resolved[j].isSuccess && resolved[j].getOrNull() == null) missing += Missing(l.name, t) }
+                    // Sin conexión no se sabe si existe: la lista queda para reintentar y, si ya la tenías, no se
+                    // reemplaza por una a medias. Solo se le añade lo encontrado.
+                    val pending = resolved.count { it.isFailure }
+                    if (pending > 0) { failed += l; unreachable += pending }
+                    val replace = !merge && pending == 0
+                    if (pending > 0 && !merge && !l.liked && l.id in had) kept += l.name
+                    val ok = resolved.mapNotNull { it.getOrNull() }.distinctBy { it.id }
                     if (ok.isNotEmpty()) withContext(NonCancellable) {
-                        if (l.liked) {
-                            prefs.addLikedAll(ok)
-                        } else {
-                            prefs.importPlaylists(listOf(ImportedPlaylist(l.id, l.name, ok, saved++, l.folder)), merge)
+                        try {
+                            if (l.liked) {
+                                prefs.addLikedAll(ok)
+                            } else {
+                                prefs.importPlaylists(listOf(ImportedPlaylist(l.id, l.name, ok, saved++, l.folder, completing = l.id in createdHere && l.id in had)), merge = !replace)
+                            }
+                            savedListsCount++
+                            songs += ok.size
+                        } catch (e: java.io.IOException) {
+                            Timber.w(e, "No se pudo guardar la lista importada")
+                            if (l !in failed) failed += l
                         }
-                        savedListsCount++
-                        songs += ok.size
                     }
                     _state.update { s ->
                         if (s is ImportState.Running) s.copy(savedLists = savedListsCount) else s
@@ -384,6 +437,9 @@ class Importer(
                 lists = savedListsCount,
                 songs = songs,
                 missing = missing,
+                failed = failed,
+                unreachable = unreachable,
+                kept = kept,
                 source = source,
                 elapsedMs = System.currentTimeMillis() - startedAt,
             )
@@ -392,6 +448,9 @@ class Importer(
                 lists = savedListsCount,
                 songs = songs,
                 missing = missing,
+                failed = failed,
+                unreachable = unreachable,
+                kept = kept,
                 stopped = true,
                 source = source,
                 elapsedMs = System.currentTimeMillis() - startedAt,
@@ -402,7 +461,7 @@ class Importer(
 
     private sealed interface TrackSlot {
         class Ready(val track: SourceTrack, val heard: Heard) : TrackSlot
-        class Pending(val track: SourceTrack, val deferred: Deferred<Heard?>) : TrackSlot
+        class Pending(val track: SourceTrack, val deferred: Deferred<Result<Heard?>>) : TrackSlot
     }
 
     private suspend fun buildLocalIndex(): Map<String, Heard> {
@@ -427,8 +486,8 @@ class Importer(
     }
 
     /** Con un par de reintentos cortos: InnerTube ya hace hedged retries internamente. */
-    private suspend fun searchAndCache(key: String, t: SourceTrack): Heard? {
-        found[key]?.let { if (it.isSuccess) return it.getOrNull() }
+    private suspend fun searchAndCache(key: String, t: SourceTrack): Result<Heard?> {
+        found[key]?.let { if (it.isSuccess) return it }
         var r = searchTrack(t)
         for (wait in RETRY_MS) {
             if (r.isSuccess) break
@@ -437,7 +496,7 @@ class Importer(
         }
         r.exceptionOrNull()?.let { Timber.w(it, "Importar: falló la búsqueda de %s", t.title) }
         found[key] = r
-        return r.getOrNull()
+        return r
     }
 
     private fun trackKey(t: SourceTrack) = strictKey(t.title, t.artists.firstOrNull().orEmpty())

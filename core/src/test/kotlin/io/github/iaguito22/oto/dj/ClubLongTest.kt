@@ -119,4 +119,20 @@ class ClubLongTest {
             assertTrue("$bpm BPM: $ms ms", ms in 45_000L..64_000L)
         }
     }
+
+    @Test
+    fun noMixStartsHalfwayThroughTheSong() {
+        // Issue #8: «todas las transiciones me están saliendo justo a la mitad». A corta: 65 y 100 s antes de su final
+        // caen en su primera mitad larga, y todos sus compases valen igual.
+        for (dur in listOf(130_000L, 150_000L, 170_000L, 200_000L)) for (longFrom in listOf(0L, Long.MAX_VALUE)) {
+            val s = DjBridgePlanner.plan(
+                outgoingDurationMs = dur, incomingDurationMs = 200_000L, configuredFadeMs = 14_000L,
+                outgoingAudio = metrics("club-$dur", 124.0, dur, 0.55), incomingAudio = b, djMode = DjMode.Club,
+                isDjSession = true, stemsAvailable = true, longClubFromMs = longFrom,
+            )
+            val min = if (DjBridgePlanner.isLongClub(s)) DjBridgePlanner.CLUB_LONG_MIN_OUT_SHARE else DjBridgePlanner.MIN_OUT_SHARE
+            // Hasta un compás de margen: la salida se ajusta al «1».
+            assertTrue("$dur ms: ${s.style} sale a ${s.cueOutStartMs}", s.cueOutStartMs >= dur * min - 2_000L)
+        }
+    }
 }

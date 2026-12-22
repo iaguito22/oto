@@ -30,15 +30,20 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
 
-private class ReportAccount(val login: String, val token: String)
+internal class ReportAccount(val login: String, val token: String)
+
+/** La cuenta de GitHub de los reportes: dura hasta cerrar Oto y nunca se escribe en el perfil. */
+internal object ReportSession {
+    var account by mutableStateOf<ReportAccount?>(null)
+}
 
 @Composable
 internal fun DesktopReportDialog(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val github = remember { GitHubReporter() }
     val about = remember { listOf("Oto $desktopVersion", System.getProperty("os.name"), System.getProperty("os.arch")) }
-    // La autorización se conserva durante el reporte, sin escribir el token en el perfil.
-    var account by remember { mutableStateOf<ReportAccount?>(null) }
+    // Cerrar el diálogo no desconecta (#10): se vuelve a entrar solo tras cerrar Oto, o con «Usar otra cuenta».
+    val account = ReportSession.account
     var code by remember { mutableStateOf<GitHubReporter.DeviceCode?>(null) }
     var connecting by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
@@ -72,7 +77,7 @@ internal fun DesktopReportDialog(onClose: () -> Unit) {
                 val next = withContext(Dispatchers.IO) { github.deviceCode() }
                 code = next
                 openBrowser("https://github.com/login/device")
-                account = awaitReportAccount(github, next)
+                ReportSession.account = awaitReportAccount(github, next)
                 error = null
             } catch (e: CancellationException) {
                 throw e
@@ -93,7 +98,7 @@ internal fun DesktopReportDialog(onClose: () -> Unit) {
     }
 
     fun send() {
-        val current = account ?: return
+        val current = ReportSession.account ?: return
         if (sending || description.isBlank() || (includeLogs && logs == null)) return
         sending = true
         error = null
@@ -104,7 +109,7 @@ internal fun DesktopReportDialog(onClose: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GitHubReporter.GitHubException) {
-                if (e.unauthorized) account = null
+                if (e.unauthorized) ReportSession.account = null
                 error = e.message
             } catch (_: Exception) {
                 error = "No se pudo confirmar el envío. Revisa GitHub antes de reintentar."
@@ -133,7 +138,8 @@ internal fun DesktopReportDialog(onClose: () -> Unit) {
                     }
                     account == null -> Text("El reporte será público en GitHub y se publicará con tu cuenta.")
                     else -> {
-                        Text("El reporte será público y se publicará como @${account?.login}.")
+                        Text("El reporte será público y se publicará como @${account.login}.")
+                        TextButton(enabled = !sending, onClick = { ReportSession.account = null }) { Text("Usar otra cuenta") }
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it.take(10_000) },

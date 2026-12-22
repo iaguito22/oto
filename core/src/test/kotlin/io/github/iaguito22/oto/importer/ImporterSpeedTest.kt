@@ -50,7 +50,7 @@ class ImporterSpeedTest {
             retry.start(done.retryLists(), merge = true)
             val result = withTimeout(10000) { retry.state.first { it is ImportState.Done } as ImportState.Done }
             assertTrue(result.failed.isEmpty())
-            assertEquals("Rock", prefs.playlists.first().single().name)
+            assertEquals("Rock", prefs.storedPlaylists().single().name)
         } finally {
             scope.cancel()
         }
@@ -66,7 +66,7 @@ class ImporterSpeedTest {
             })
             importer.start(listOf(SourceList("youtube:PL1", "Origen", emptyList(), pendingYouTubeId = "PL1")), merge = true)
             withTimeout(10000) { importer.state.first { it is ImportState.Done } }
-            val saved = prefs.playlists.first().single()
+            val saved = prefs.storedPlaylists().single()
             assertEquals("Local", saved.name)
             assertEquals("Casa", saved.folder)
             assertEquals(listOf("b", "a", "c"), saved.songs.map { it.id })
@@ -88,7 +88,7 @@ class ImporterSpeedTest {
             withTimeout(10000) { importer.state.first { it is ImportState.Running && it.savedLists == 1 && it.done == 4 } }
             importer.stop()
             val done = withTimeout(10000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
-            val stored = prefs.playlists.first()
+            val stored = prefs.storedPlaylists()
             assertTrue(done.stopped)
             assertEquals(stored.size, done.lists)
             assertEquals(stored.sumOf { it.songs.size }, done.songs)
@@ -158,7 +158,7 @@ class ImporterSpeedTest {
             assertEquals(1, searches.get())
             assertEquals(ImportSource.Spotify, done.source)
             assertTrue(done.missing.isEmpty())
-            val saved = prefs.playlists.first()
+            val saved = prefs.storedPlaylists()
             assertEquals(2, saved.size)
             assertEquals(listOf("yt-local", "yt-Instant Crush"), saved[0].songs.map { it.id })
             assertEquals(listOf("yt-Instant Crush", "yt-local"), saved[1].songs.map { it.id })
@@ -207,7 +207,7 @@ class ImporterSpeedTest {
             assertEquals(3, done.lists) // LM + PL1 + PL2 (OTO_COPY omitida)
             assertEquals(6, done.songs)
             assertEquals(setOf("s-LM-1", "s-LM-2"), prefs.liked.first().map { it.id }.toSet())
-            assertEquals(setOf("youtube:PL1", "youtube:PL2"), prefs.playlists.first().mapNotNull { it.from }.toSet())
+            assertEquals(setOf("youtube:PL1", "youtube:PL2"), prefs.storedPlaylists().mapNotNull { it.from }.toSet())
         } finally {
             scope.cancel()
         }

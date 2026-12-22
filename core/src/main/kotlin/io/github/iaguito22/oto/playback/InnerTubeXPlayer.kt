@@ -122,8 +122,8 @@ object InnerTubeXPlayer {
             own.cancel(e)
             throw e
         } catch (e: StreamResolveException) {
-            val cause = e.cause
-            Result.failure(if (e.reason == StreamResolveException.Reason.NETWORK && cause != null) cause else e)
+            // Sin red no es un fallo de la canción: que se distinga siempre, también si InnerTubeX no dice la causa.
+            Result.failure(if (e.reason == StreamResolveException.Reason.NETWORK) e.cause ?: java.io.IOException(e.message, e) else e)
         } catch (e: Exception) {
             Result.failure(e)
         }

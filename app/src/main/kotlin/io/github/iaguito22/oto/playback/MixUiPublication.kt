@@ -5,7 +5,7 @@ import io.github.iaguito22.oto.dj.ChorusSafety
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.SongSection
-import io.github.iaguito22.oto.dj.label
+import io.github.iaguito22.oto.dj.liveLabel
 
 internal fun DjTransitionPlan.decisionDescription(outgoingDurationMs: Long, incomingDurationMs: Long?): String {
     val durationB = incomingDurationMs?.takeIf { it > 0L } ?: incomingAudio?.durationMs?.takeIf { it > 0L }
@@ -17,7 +17,7 @@ internal fun DjTransitionPlan.decisionDescription(outgoingDurationMs: Long, inco
 internal fun liveMixUi(pair: Pair<String, String>, startMs: Long, fadeMs: Long, plan: DjTransitionPlan?, smart: Boolean): MixUi =
     if (plan == null && smart) MixUi(-1L, -1L, null, MixUiState.Preparing, pair)
     else MixUi(startMs, startMs + fadeMs / 2, plan?.bridgeSpec?.style, MixUiState.Live, pair,
-        plan?.label ?: "Fundido suave")
+        plan?.liveLabel ?: "Fundido suave")
 
 /** Aviso de un puente: con su nombre (el corte al acabar la frase usa el estilo del corte en drop, pero no lo es). */
 internal fun DjBridgeSpec.mixUi(startMs: Long, switchMs: Long, state: MixUiState, pair: Pair<String, String>?): MixUi =

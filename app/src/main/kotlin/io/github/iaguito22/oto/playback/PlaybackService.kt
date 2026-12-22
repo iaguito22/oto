@@ -53,6 +53,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.DEFAULT_SMART_MIX_SECONDS
+import io.github.iaguito22.oto.DEFAULT_STEM_MIX
 import io.github.iaguito22.oto.SmartMixMode
 import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.MainActivity
@@ -80,6 +81,7 @@ import io.github.iaguito22.oto.dj.Kind
 import io.github.iaguito22.oto.dj.Memory
 import io.github.iaguito22.oto.dj.Play
 import io.github.iaguito22.oto.dj.Profile
+import io.github.iaguito22.oto.dj.ListMixOrder
 import io.github.iaguito22.oto.dj.RadioTempoOrder
 import io.github.iaguito22.oto.dj.SongSections
 import io.github.iaguito22.oto.dj.Track
@@ -170,6 +172,7 @@ class PlaybackService : MediaLibraryService() {
     private var shortlistFor: String? = null
     private val shortlistTried = HashSet<String>()
     private var shortlistScouts = 0
+    private var listOrderJob: Job? = null
     private var prefetched = emptyList<String>()
     private val loudness = ConcurrentHashMap<String, Double>()
     private val tracking = ConcurrentHashMap<String, String>()
@@ -184,6 +187,8 @@ class PlaybackService : MediaLibraryService() {
     private var manualQueueState = intArrayOf()
     // Lo que suena es una lista (un álbum, una tuya…) y no la radio de una canción ni el DJ.
     private var list = false
+    /** La lista la puso la app, que ya la entrega barajada. Las de Android Auto usan el aleatorio de Media3. */
+    private var appList = false
     private var preserveTransferredQueue = false
     // Lo que sigue a una lista acabada (ver [Autoplay]): lo que añade va marcado (ver [markAuto]).
     private var auto: Autoplay? = null
@@ -219,7 +224,7 @@ class PlaybackService : MediaLibraryService() {
         app.genres.ready().top(p).map { it.name }
     }
     /** Lo último que sonaba, para retomarlo desde el coche con la app cerrada (ver [PlaybackResume]). */
-    private val resumeFile by lazy { File(filesDir, "playback-resume.json") }
+    private val resumeFile by lazy { PlaybackResume.file(filesDir) }
     private var resumeJob: Job? = null
 
     /** La última búsqueda desde Android Auto: la pide en dos pasos (cuántos hay, luego cuáles). */
@@ -267,7 +272,7 @@ class PlaybackService : MediaLibraryService() {
     private var djProfile: Profile? = null
     @Volatile private var djMode = DjMode.Club
     @Volatile private var smartMixMode = SmartMixMode.Always
-    @Volatile private var stemMixMode = StemMixMode.DjOnly
+    @Volatile private var stemMixMode = DEFAULT_STEM_MIX
     private val stemSeparator by lazy {
         AndroidOnnxStemSeparator(
             modelManager = app.stemModelManager,
@@ -279,8 +284,9 @@ class PlaybackService : MediaLibraryService() {
             timingFile = File(cacheDir, "stems-cache/timing.txt"),
         )
     }
-    private val wholeTracks get() = app.player.localWholeTracks.value
-    private val smartMix: Boolean get() = !wholeTracks && smartMixMode.enabled(if (dj != null && player.currentMediaItem?.isDjItem == true) djMode else null)
+    private val wholeTracks get() = app.player.mixChoice.value == true
+    private val smartMix: Boolean get() = !wholeTracks && (smartMixMode.enabled(if (dj != null && player.currentMediaItem?.isDjItem == true) djMode else null) ||
+        (dj == null && QueueMix.forcesMix(app.player.mixChoice.value, smartMixMode.enabled(null) || classicFadeMs > 0L)))
     // Tiempo real reproducido en la pista actual (descuenta pausas e intros saltadas en modo ADHD).
     private var playAccumMs = 0L
     private var playStartedAtMs = 0L
@@ -305,10 +311,45 @@ class PlaybackService : MediaLibraryService() {
     private var gain = 1f
     private var fadeIn = 1f
     private var transportGain = 1f
+    /** Lo que baja el volumen el temporizador para dormir en su último medio minuto. */
+    private var sleepGain = 1f
     private val transportFade = TransportFade(scope) {
         transportGain = it
+        applyTransport()
+    }
+
+    private fun applyTransport() {
         applyVolume()
-        crossfade.setTransportGain(it)
+        crossfade.setTransportGain(transportGain * sleepGain)
+    }
+
+    /** El temporizador para dormir (ver [SleepTimer]): el volumen, la pausa al acabar y el «al acabar la canción». */
+    private fun watchSleepTimer() {
+        val timer = app.sleepTimer
+        scope.launch { timer.gain.collect { sleepGain = it; applyTransport() } }
+        scope.launch { timer.expired.collect { if (player.playWhenReady) requestPlayback(false) } }
+        scope.launch {
+            timer.mode.map { it == SleepTimer.Mode.EndOfSong }.distinctUntilChanged().collect { atEnd ->
+                player.pauseAtEndOfMediaItems = atEnd
+                // Sin mezcla ni recorte del DJ rápido: la que suena llega a su final (ver [Crossfade.hold]).
+                if (atEnd && djMode == DjMode.Adhd) playFullOnceForCurrent()
+                crossfade.notifyTrackDataReady()
+            }
+        }
+        player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) timer.finish()
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) timer.finish()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Pasada a mano, la que cuenta es la nueva.
+                if (player.pauseAtEndOfMediaItems && djMode == DjMode.Adhd) scope.launch { playFullOnceForCurrent() }
+            }
+        })
     }
 
     override fun onCreate() {
@@ -339,6 +380,7 @@ class PlaybackService : MediaLibraryService() {
             gain = { gain },
             onFadeIn = { fadeIn = it; applyVolume() },
             smartMix = { smartMix },
+            hold = { player.pauseAtEndOfMediaItems },
             djActive = { dj != null },
             transitionPlan = ::transitionPlanFor,
             nextStartPosition = ::nextStartPositionFor,
@@ -402,6 +444,7 @@ class PlaybackService : MediaLibraryService() {
             },
             onBridgePreparationIdle = {
                 if (dj?.mode == DjMode.Club) prefetchDjShortlist()
+                retuneListTempo()
                 lookaheadStems()
             },
             onBridgeRenderStarting = { spec, outId, inId ->
@@ -411,8 +454,9 @@ class PlaybackService : MediaLibraryService() {
             },
         )
         crossfade.start()
+        watchSleepTimer()
         app.onTrimMemoryNative = { stemSeparator.unload() }
-        scope.launch { app.player.localWholeTracks.collect { publishDjSessionExtras() } }
+        scope.launch { app.player.mixChoice.collect { publishDjSessionExtras() } }
         AudioLevels.onChunk = { sr, bass, full -> recordLiveAudioChunk(sr, bass, full) }
 
         val sessionPlayer = object : ForwardingSimpleBasePlayer(player) {
@@ -486,6 +530,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        app.widgets.attach(player, ::requestPlayback, ::toggleLike)
         watchCarLibrary()
         connectivity.registerDefaultNetworkCallback(networkCallback)
     }
@@ -560,6 +605,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         app.idleWork.playing(false)
+        app.widgets.detach()
         runCatching { saveResume(now = true) }
         AudioLevels.onChunk = null
         finalizeLiveAudioAnalysis(null, 0L)
@@ -833,6 +879,8 @@ class PlaybackService : MediaLibraryService() {
                 if (isActive && dj != null) withContext(Dispatchers.Main) { retuneDjTempo() }
                 else if (isActive && radio != null) withContext(Dispatchers.Main) { retuneRadioTempo() }
             }
+            // Con las próximas ya en la caché: la lista ajusta su orden y mide alguna más.
+            if (isActive) withContext(Dispatchers.Main) { retuneListTempo() }
             // Sin `writer = null` aquí: cada escritor se borra solo si sigue siendo el suyo (un trabajo cancelado que
             // sale tarde no puede quitar la referencia del nuevo).
         }
@@ -1296,7 +1344,7 @@ class PlaybackService : MediaLibraryService() {
     private fun applyVolume() {
         // La normalización ([gain]) va en el PCM, por canción (ver [CaptureGate.levels]): así llega también a la
         // grabación de pantalla. El volumen solo lleva el fundido.
-        player.volume = fadeIn * transportGain
+        player.volume = fadeIn * transportGain * sleepGain
     }
 
     private fun requestPlayback(playing: Boolean) {
@@ -1373,6 +1421,7 @@ class PlaybackService : MediaLibraryService() {
             djFullOnce = inDj && item != null && d?.isFullOnce(item.mediaId) == true,
             shuffleEnabled = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
+            inCar = carControllers.isNotEmpty(),
         )
         if (state == lastCarControls) return
         lastCarControls = state
@@ -1509,6 +1558,17 @@ class PlaybackService : MediaLibraryService() {
         setShuffleQueueOrder(shuffledQueueAfterEdit(order, removed, insertion, added.size))
     }
 
+    /** «Deshacer» en la cola: la quitada vuelve a su sitio, también con el aleatorio de Media3. */
+    private fun restoreToQueue(item: MediaItem, spot: QueueSpot): Boolean {
+        val order = player.queueOrder()
+        val current = order.indexOf(player.currentMediaItemIndex)
+        // Las puestas a mano van seguidas detrás de la que suena: una de la lista no se cuela entre ellas.
+        val manual = if (item.isManual) 0 else pendingManualIndices(player, order, current).size
+        val at = spot.restoredAt(order.map { player.getMediaItemAt(it).mediaId }, current, manual) ?: return false
+        editQueue(order, emptyList(), at, listOf(item.withPlaybackUri()))
+        return true
+    }
+
     private fun setShuffleQueueOrder(order: IntArray) {
         player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, kotlin.random.Random.nextLong()))
     }
@@ -1638,6 +1698,44 @@ class PlaybackService : MediaLibraryService() {
             if (at != from + i) player.moveMediaItem(at, from + i)
         }
         Timber.tag("oto.mix").i("Radio: reordenada por tempo: %s", order.joinToString())
+    }
+
+    /** El aleatorio de la lista que suena ordena un poco lo que viene a favor de las mezclas ([ListMixOrder]). */
+    private val listMixOrder: Boolean get() = list && appList && radio == null && dj == null && !player.shuffleModeEnabled &&
+        ListMixOrder.applies(app.player.localShuffle, smartMixMode, stemMixMode, stemSeparator.isAvailable, wholeTracks, app.player.queueTouched)
+
+    /** La siguiente y las que se pueden ordenar detrás. El orden físico es el de la cola: la app la entrega ya barajada. */
+    private fun listMixUpcoming(): List<ListMixOrder.Entry> {
+        val from = player.currentMediaItemIndex + 1
+        return (from until minOf(player.mediaItemCount, from + ListMixOrder.WINDOW + 1)).map { i ->
+            val item = player.getMediaItemAt(i)
+            ListMixOrder.Entry(item.mediaId, item.mediaMetadata.artist?.toString().orEmpty(), fixed = item.isManual || item.isAuto)
+        }
+    }
+
+    /**
+     * Lista en aleatorio con todas las mezclas activadas: como la radio, ordena un poco lo que viene detrás de la
+     * siguiente por tempo y tono, igual que el PC ([ListMixOrder]). No toca lo que pusiste tú. Luego mide alguna más.
+     */
+    private fun retuneListTempo() {
+        if (!listMixOrder || listOrderJob?.isActive == true) return
+        listOrderJob = scope.launch(Dispatchers.Main) {
+            val currentId = player.currentMediaItem?.mediaId
+            val before = listMixUpcoming()
+            val order = withContext(Dispatchers.Default) { ListMixOrder.order(analysisCache, before) }
+            // Si entretanto cambió la cola o la canción, este orden ya no vale.
+            if (!listMixOrder || player.currentMediaItem?.mediaId != currentId || listMixUpcoming() != before) return@launch
+            if (order != null) {
+                val from = player.currentMediaItemIndex + 2
+                val end = from + order.size
+                for ((i, id) in order.withIndex()) {
+                    val at = (from + i until end).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return@launch
+                    if (at != from + i) player.moveMediaItem(at, from + i)
+                }
+                Timber.tag("oto.mix").i("Lista: aleatorio ajustado por tempo: %s", order.joinToString())
+            }
+            prefetchListAhead()
+        }
     }
 
     private fun insertManually(song: MediaItem, next: Boolean) {
@@ -2572,23 +2670,46 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun prefetchDjShortlist() {
         val d = dj ?: return
-        if (d.mode != DjMode.Club || !player.isPlaying || shortlistJob?.isActive == true || crossfade.isPreparingBridge) return
+        if (d.mode != DjMode.Club) return
+        scoutAhead(djShortlist, androidDjShortlistBudget(saver, connectivity.isActiveNetworkMetered), "DJ Club: candidata") { measured ->
+            if (dj === d) {
+                // La revisión compara la nueva y, al publicar, pide la siguiente candidata.
+                if (measured) retuneDjTempo() else prefetchDjShortlist()
+            }
+        }
+    }
+
+    /**
+     * Lista en aleatorio con todas las mezclas activadas: mide alguna de las que se pueden ordenar y que [prefetch] aún
+     * no baja, con las mismas reglas que las candidatas del DJ Club y menos presupuesto ([androidListScoutBudget]).
+     */
+    private fun prefetchListAhead() {
+        if (!listMixOrder) return
+        val ahead = listMixUpcoming().drop(AHEAD).takeWhile { !it.fixed }.map { it.id }
+        scoutAhead(ahead, androidListScoutBudget(saver, connectivity.isActiveNetworkMetered), "Lista: canción", inQueue = true) { measured ->
+            if (measured) retuneListTempo() else prefetchListAhead()
+        }
+    }
+
+    /** Baja el principio de una de [candidates] sin analizar, la analiza y avisa en el hilo principal ([onDone]: si se midió). */
+    private fun scoutAhead(candidates: List<String>, budget: Int, label: String, inQueue: Boolean = false, onDone: (Boolean) -> Unit) {
+        if (!player.isPlaying || shortlistJob?.isActive == true || crossfade.isPreparingBridge) return
         val currentId = player.currentMediaItem?.mediaId ?: return
         if (shortlistFor != currentId) {
             shortlistFor = currentId
             shortlistTried.clear()
             shortlistScouts = 0
         }
-        val queued = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
+        val queued = if (inQueue) emptySet() else (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
         val target = androidDjShortlistTarget(
-            shortlist = djShortlist,
+            shortlist = candidates,
             queued = queued,
             tried = shortlistTried,
             known = { id ->
                 analysisCache.get(id)?.let { it.analysisVersion >= AudioMetrics.VERSION } ?: (analysisCache.tempoProfile(id) != null)
             },
             local = { app.downloads.has(it) },
-            budgetLeft = androidDjShortlistBudget(saver, connectivity.isActiveNetworkMetered) - shortlistScouts,
+            budgetLeft = budget - shortlistScouts,
         ) ?: return
         shortlistTried += target
         val local = app.downloads.has(target)
@@ -2600,7 +2721,7 @@ class PlaybackService : MediaLibraryService() {
             if (!local) {
                 val spec = runCatching {
                     resolve(DataSpec.Builder().setUri(target).setKey(target).setLength(HEAD_BYTES).build())
-                }.onFailure { Timber.w(it, "DJ Club: precarga de candidata %s", target) }.getOrNull()
+                }.onFailure { Timber.w(it, "%s: precarga de %s", label, target) }.getOrNull()
                 if (!isActive) return@launch
                 if (spec != null && spec.uri.toString() != target) {
                     val w = CacheWriter(headSource.createDataSource(), spec, null, null)
@@ -2609,18 +2730,19 @@ class PlaybackService : MediaLibraryService() {
                         w.cancel()
                         return@launch
                     }
-                    runCatching { w.cache() }.onFailure { Timber.w(it, "DJ Club: precarga de candidata %s", target) }
+                    runCatching { w.cache() }.onFailure { Timber.w(it, "%s: precarga de %s", label, target) }
                     if (shortlistWriter === w) shortlistWriter = null
                 }
             }
             while (isActive && crossfade.isPreparingBridge) delay(500L)
             if (!isActive) return@launch
             val metrics = runCatching { audioAnalyzer.analyzeIfCached(target, keyOf(target)) }.getOrNull()
-            if (metrics != null) MixLog.i("DJ Club: candidata analizada por adelantado $target (${"%.0f".format(metrics.bpm ?: 0.0)} BPM)")
-            withContext(Dispatchers.Main) {
-                if (dj !== d) return@withContext
-                // La revisión compara la nueva y, al publicar, pide la siguiente candidata.
-                if (metrics != null) retuneDjTempo() else prefetchDjShortlist()
+            if (metrics != null) MixLog.i("$label analizada por adelantado $target (${"%.0f".format(metrics.bpm ?: 0.0)} BPM)")
+            // Con este trabajo ya acabado: lo que venga puede pedir la siguiente ([shortlistJob] activo no la dejaría).
+            val self = coroutineContext[Job]
+            scope.launch(Dispatchers.Main) {
+                self?.join()
+                onDone(metrics != null)
             }
         }
     }
@@ -2833,7 +2955,8 @@ class PlaybackService : MediaLibraryService() {
         lyricsFor = item.mediaId
         lyricsJob?.cancel()
         val m = item.mediaMetadata
-        val q = LyricsQuery(item.mediaId, m.title?.toString().orEmpty(), m.artist?.toString().orEmpty(), m.albumTitle?.toString(), player.duration)
+        val q = LyricsQuery(item.mediaId, m.title?.toString().orEmpty(), m.artist?.toString().orEmpty(), m.albumTitle?.toString(),
+            player.duration.takeIf { it > 0 } ?: m.durationMs ?: 0L)
         lyricsJob = scope.launch {
             delay(if (dj != null) 450L else LYRICS_DELAY_MS)
             // En DJ/smartMix adelantamos la letra de las siguientes para planificar `LyricLoopCut` y huecos de voz a tiempo.
@@ -2854,6 +2977,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val l = runCatching { app.lyrics.get(q) }.getOrNull()?.lyrics
             if (l is Lyrics.Synced && LyricsSource.needsRomanization(l.lines)) runCatching { app.lyrics.romanized(q.id, l) }
+            if (l is Lyrics.Plain) runCatching { app.lyrics.refreshPlain(q) }
         }
     }
 
@@ -3085,12 +3209,15 @@ class PlaybackService : MediaLibraryService() {
                         add(DJ_START_FROM_CMD)
                         add(MANUAL_QUEUE_CMD)
                         add(MOVE_SHUFFLED_CMD)
+                        add(RESTORE_QUEUE_CMD)
                     }
                 }
                 .build()
             if (CarSessionControls.isAndroidAuto(controller.packageName)) {
                 carControllers += controller
                 updateQuality()
+                // Después de aceptar la conexión: los botones del coche no son los de la notificación.
+                scope.launch(Dispatchers.Main) { showLike() }
             }
             val builder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -3105,7 +3232,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            if (carControllers.remove(controller)) updateQuality()
+            if (carControllers.remove(controller)) { updateQuality(); showLike() }
         }
 
         override fun onCustomCommand(
@@ -3138,6 +3265,11 @@ class PlaybackService : MediaLibraryService() {
                     order.add(to, order.removeAt(from))
                     setShuffleQueueOrder(order.toIntArray())
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                RESTORE_QUEUE_CMD.customAction -> {
+                    val item = args.getBundle(EXTRA_QUEUE_SONG)?.let(MediaItem::fromBundle)
+                    val restored = item != null && item.mediaId.isNotBlank() && restoreToQueue(item, QueueSpot.from(args))
+                    Futures.immediateFuture(SessionResult(if (restored) SessionResult.RESULT_SUCCESS else SessionResult.RESULT_ERROR_BAD_VALUE))
                 }
                 DJ.customAction -> {
                     val requestedMode = args.getString(EXTRA_DJ_MODE)?.let { DjMode.fromSessionName(it) }
@@ -3255,6 +3387,7 @@ class PlaybackService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             @Suppress("NAME_SHADOWING") val mediaItems = mediaItems.map { it.withOriginalArtwork() }
+            appList = controller.packageName == packageName
             app.player.resetQueueOptions(inDj = false)
             val request = mediaItems.firstOrNull()?.requestMetadata?.extras
             if (request?.getBoolean("oto_exact_transfer") == true) {
@@ -3457,6 +3590,7 @@ const val EXTRA_DJ_GENRE = "genre"
 /** En los extras de cada canción del DJ: la tanda que pinchaba al ponerla (ver [io.github.iaguito22.oto.dj.Dj.tanda]). */
 const val DJ_TANDA = "oto_dj_tanda"
 const val DJ_REASON = "oto_dj_reason"
+internal val RESTORE_QUEUE_CMD = SessionCommand("io.github.iaguito22.oto.RESTORE_QUEUE", Bundle.EMPTY)
 internal val MOVE_SHUFFLED_CMD = SessionCommand("io.github.iaguito22.oto.MOVE_SHUFFLED", Bundle.EMPTY)
 internal const val SESSION_MANUAL_QUEUE = "oto_session_manual_queue"
 internal const val SESSION_RADIO_SEED = "oto_session_radio_seed"

@@ -42,6 +42,14 @@ class DjTempoProtectionTest {
         assertEquals(androidDjShortlistBudget(saver = false, metered = false), androidDjShortlistBudget(saver = true, metered = false))
     }
 
+    /** El aleatorio de las listas mide menos canciones que el DJ, y ninguna con ahorro de datos y datos móviles. */
+    @Test fun theListBudgetIsSmallerThanTheDjOne() {
+        assertEquals(0, androidListScoutBudget(saver = true, metered = true))
+        for (metered in listOf(true, false)) {
+            assertTrue(androidListScoutBudget(saver = false, metered = metered) in 1 until androidDjShortlistBudget(saver = false, metered = metered))
+        }
+    }
+
     @Test fun theShortlistTargetSkipsTheQueueWhatIsKnownAndWhatFailed() {
         val shortlist = listOf("C", "x", "y", "z")
         val target = { tried: Set<String>, budget: Int, local: (String) -> Boolean ->
