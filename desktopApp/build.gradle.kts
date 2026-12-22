@@ -79,7 +79,7 @@ compose.desktop {
             "-XX:MaxNewSize=8m",
             "-XX:CompileThresholdScaling=3.0",
             "-XX:CICompilerCount=2",
-            "-XX:ReservedCodeCacheSize=24m",
+            "-XX:ReservedCodeCacheSize=64m",
             "-XX:MinMetaspaceFreeRatio=5",
             "-XX:MaxMetaspaceFreeRatio=20",
             "-Xss384k",
@@ -100,7 +100,7 @@ compose.desktop {
                 TargetFormat.Exe,
             )
             packageName = "Oto"
-            packageVersion = "2.4.0"
+            packageVersion = "2.4.1"
             val installedVersion = checkNotNull(packageVersion)
             tasks.processResources {
                 inputs.property("otoVersion", installedVersion)
