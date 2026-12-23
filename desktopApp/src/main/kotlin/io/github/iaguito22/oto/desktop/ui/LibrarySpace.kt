@@ -684,18 +684,18 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         lifted=dragging,
                                         onPlay={player.playDj(DjMode.Club) {scope.launch{snackbar.showSnackbar(djStartFailed(player.hasOwnMusic.first()))}}}
                                     ) {djOpen=true}
-                                    e.special!=null -> PlaylistContextMenu(likedMenu()) {
+                                    e.special!=null -> PlaylistContextMenu({ likedMenu() }) {
                                         val playback = localPlayback(LIKED_ID)
                                         PlaylistCard("Me gusta",songCount(liked.songs.size),null,modifier,playlist=liked,accent=palette.primary,lifted=dragging,
                                             playback=playback,onPlay=if(liked.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(liked)}}else null) {local=LIKED_ID}
                                     }
-                                    e.folder!=null -> PlaylistContextMenu(folderMenu(e.folder)) {
+                                    e.folder!=null -> PlaylistContextMenu({ folderMenu(e.folder) }) {
                                         val id = FOLDER_PREFIX + e.folder
                                         val playback = localPlayback(id)
                                         PlaylistCard(e.folder,folderCount(e.lists.size),null,modifier,special="folder",accent=palette.primary,lifted=dragging,folderLists=e.lists,
                                             playback=playback,onPlay=if(e.lists.any{it.songs.isNotEmpty()} || playback!=CollectionPlayback.Start){{if(!player.toggleCollection(localId=id))playFolder(e.folder,e.lists)}}else null){folder=e.folder}
                                     }
-                                    else -> { val list=e.lists.first(); PlaylistContextMenu(listMenu(list)) {
+                                    else -> { val list=e.lists.first(); PlaylistContextMenu({ listMenu(list) }) {
                                         val playback = localPlayback(list.id)
                                         PlaylistCard(list.name,songCount(list.songs.size),list.songs.firstOrNull()?.artwork,modifier,
                                             onPlay=if(list.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(list)}}else null,
@@ -758,7 +758,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         LibraryWelcome(palette.primary,::findMusic,{openPreferences("Importar")},if(session==null) ({openPreferences("Cuenta")}) else null)
                                     }
                                 if(gridOrder.isNotEmpty())item(key="lists-title",span={GridItemSpan(maxLineSpan)}) {Text(if(inFolder==null) "Tus listas" else "Listas de la carpeta",style=OtoType.section)}
-                                items(gridOrder,key={it.key}) { e ->
+                                items(gridOrder,key={it.key},contentType={"card"}) { e ->
                                     ReorderableItem(reorder,e.key) { dragging ->
                                         Box(Modifier.fillMaxWidth()) {
                                             ShelvedCard(e,Modifier.fillMaxWidth().longPressDraggableHandle(enabled=e.movable,onDragStopped={saveGrid()}),dragging)
@@ -778,7 +778,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                 }
                                 if(inFolder==null && history.isNotEmpty()) {
                                     item(key="recent-title",span={GridItemSpan(maxLineSpan)}) {Text("Oído hace poco",style=OtoType.section)}
-                                    items(history.distinctBy{it.id},key={"recent:${it.id}"},span={GridItemSpan(maxLineSpan)}) {h->val actions=songActions(h,null);PlaylistContextMenu(actions){LibraryLine(h.title,h.artist,h.artwork,{player.play(h.toSong())},Modifier.bleed()){if(h.id==np.id)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title,actions)}}}
+                                    items(history.distinctBy{it.id},key={"recent:${it.id}"},span={GridItemSpan(maxLineSpan)},contentType={"recent"}) {h->PlaylistContextMenu({ songActions(h,null) }){LibraryLine(h.title,h.artist,h.artwork,{player.play(h.toSong())},Modifier.bleed()){if(h.id==np.id)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title){ songActions(h,null) }}}}
                                 }
                             }
                         }
@@ -955,17 +955,21 @@ private fun LibraryNavigation(name:String,icon:androidx.compose.ui.graphics.vect
     }) { content() } }
 }
 
-@Composable internal fun LibraryArt(url:String?,modifier:Modifier=Modifier,rounded:Boolean=true,alignment:Alignment=Alignment.Center) {
-    var pixels by remember { mutableIntStateOf(0) }
+@Composable internal fun LibraryArt(url:String?,modifier:Modifier=Modifier,rounded:Boolean=true,alignment:Alignment=Alignment.Center,sizeHint:Dp?=null) {
+    val initialPixels = if (sizeHint != null) artworkSize(with(LocalDensity.current) { sizeHint.roundToPx() }) else 0
+    var pixels by remember(initialPixels) { mutableIntStateOf(initialPixels) }
     val previous=remember(url) { object { var value:ImageBitmap?=null } }
-    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0)pixels=artworkSize(maxOf(it.width,it.height)) }.then(if(rounded) Modifier.clip(ArtShape) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
+    Box(modifier.onSizeChanged { if(it.width>0 && it.height>0) { val actual = artworkSize(maxOf(it.width,it.height)); if (actual != pixels) pixels = actual } }.then(if(rounded) Modifier.clip(ArtShape) else Modifier).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
         if(pixels==0) LibraryArtPlaceholder()
         else key(url,pixels) {
             // La primera composición de una imagen en caché ya contiene la imagen:
             // reabrir no crea decenas de transiciones desde un marcador vacío.
-            var bitmap by remember { mutableStateOf(ArtworkLoader.cached(url,pixels) ?: previous.value) }
+            val cached = remember(url, pixels) { ArtworkLoader.cached(url, pixels) }
+            var bitmap by remember { mutableStateOf(cached ?: previous.value) }
             val opacity=remember { Animatable(if(bitmap!=null) 1f else 0f) }
-            LaunchedEffect(url,pixels) { ArtworkLoader.load(url,pixels).first?.let { bitmap=it;previous.value=it } }
+            if (cached == null && !url.isNullOrBlank()) {
+                LaunchedEffect(url,pixels) { ArtworkLoader.load(url,pixels).first?.let { bitmap=it;previous.value=it } }
+            }
             LaunchedEffect(bitmap) { if(bitmap!=null && opacity.value<1f)opacity.animateTo(1f,tween(130)) }
             val fading by remember { derivedStateOf { opacity.value < 0.999f } }
             if (fading) {
@@ -1111,14 +1115,17 @@ private fun BoxScope.CollectionCardPlay(title: String, playback: CollectionPlayb
         contentAlignment = Alignment.Center,
     ) { CollectionPlayIcon(playing, 23.dp, Color(0xFF171A18), hovered = hovered) }
 }
+@Composable internal fun PlaylistContextMenu(items:List<ContextMenuItem>,content:@Composable ()->Unit) =
+    PlaylistContextMenu({ items }, content)
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable internal fun PlaylistContextMenu(items:List<ContextMenuItem>,content:@Composable ()->Unit) {
+@Composable internal fun PlaylistContextMenu(items:()->List<ContextMenuItem>,content:@Composable ()->Unit) {
     var open by remember { mutableStateOf(false) }
     var at by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     Box(Modifier.onPointerEvent(PointerEventType.Press) { if(it.buttons.isSecondaryPressed) { at = it.changes.first().position; open=true;it.changes.forEach { change->change.consume() } } }) {
         content()
         // Solo componer el menú desplegable cuando se abre: evita cientos de slot tables de Popup en listas largas.
-        if (open) PointerMenu(items,at,::listMenuColor,220.dp) { open=false }
+        if (open) PointerMenu(items(),at,::listMenuColor,220.dp) { open=false }
     }
 }
 @Composable private fun LibraryLine(title:String,sub:String,url:String?,click:()->Unit,modifier:Modifier=Modifier,trailing:@Composable ()->Unit={}) {
@@ -1126,7 +1133,7 @@ private fun BoxScope.CollectionCardPlay(title: String, playback: CollectionPlayb
     val hovered by interaction.collectIsHoveredAsState()
     val glow = animateFloatAsState(if(hovered).055f else 0f,tween(80),label="songHover")
     Row(modifier.fillMaxWidth().cascadeIn().clip(RowShape).drawBehind { val a = glow.value; if (a > 0.001f) drawRect(Color.White.copy(alpha = a)) }.hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-        LibraryArt(url,Modifier.size(44.dp).clip(rowArtShape(8.dp)),rounded=false);Column(Modifier.weight(1f)){Text(title,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(sub,Modifier.steadyLine(OtoType.rowSub),style=OtoType.rowSub,maxLines=1,color=Color.White.copy(alpha=.4f))};trailing()
+        LibraryArt(url,Modifier.size(44.dp).clip(rowArtShape(8.dp)),rounded=false,sizeHint=44.dp);Column(Modifier.weight(1f)){Text(title,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(sub,Modifier.steadyLine(OtoType.rowSub),style=OtoType.rowSub,maxLines=1,color=Color.White.copy(alpha=.4f))};trailing()
     }
 }
 /** Si no hay nada en la biblioteca: ni listas, ni carpetas, ni Me gusta, ni artistas, ni nada escuchado. No da valor hasta haber leído todo. */
@@ -1167,8 +1174,7 @@ private fun WelcomeAction(label:String,icon:androidx.compose.ui.graphics.vector.
     val songActions=rememberSongActions(player,prefs,save,onArtist)
     LazyColumn(contentPadding=PaddingValues(bottom=LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(2.dp)) {
         itemsIndexed(songs,key={i,h->"${h.id}:$i"}){i,h ->
-            val actions=songActions(h,null)
-            PlaylistContextMenu(actions) { LibraryLine(h.title,h.artist,h.artwork,{play(i)},Modifier.bleed()) {if(h.id==current)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title,actions)} }
+            PlaylistContextMenu({ songActions(h,null) }) { LibraryLine(h.title,h.artist,h.artwork,{play(i)},Modifier.bleed()) {if(h.id==current)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=Color.White.copy(alpha=.7f));SongMenuButton(h.title){ songActions(h,null) }} }
         }
         if(songs.isEmpty())item{EmptyLibrary("Todavía no hay canciones aquí.")}
     }
@@ -1219,7 +1225,7 @@ internal fun listsWith(lists:List<LocalPlaylist>,songId:String):Set<String> = li
 @Composable internal fun SaveDestination(name:String,artwork:String?,saved:Boolean,palette:ArtworkPalette,liked:Boolean,onClick:()->Unit) {
     Row(Modifier.fillMaxWidth().bleed().clip(RowShape).clickable(onClick=onClick).padding(horizontal=8.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if(liked) Box(Modifier.size(40.dp).clip(rowArtShape(8.dp)).background(palette.primary.copy(alpha=.18f)),contentAlignment=Alignment.Center) { Icon(MobileIcons.favorite,null,Modifier.size(19.dp),tint=palette.primary) }
-        else LibraryArt(artwork,Modifier.size(40.dp).clip(rowArtShape(8.dp)),rounded=false)
+        else LibraryArt(artwork,Modifier.size(40.dp).clip(rowArtShape(8.dp)),rounded=false,sizeHint=40.dp)
         Text(name,Modifier.weight(1f).steadyLine(OtoType.body),style=OtoType.body,maxLines=1,overflow=TextOverflow.Ellipsis)
         CheckMark(saved,palette.primary,Modifier.semantics { contentDescription=if(saved) "Guardado" else "No guardado" })
     }
@@ -1237,20 +1243,26 @@ private fun CaelestiaHome(shelves: List<Shelf>?, lists: List<LocalPlaylist>, lik
     var filter by remember { mutableIntStateOf(0) }
     var moodMenu by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val visibleShelves = shelves.orEmpty().mapNotNull { shelf ->
-        val items = shelf.items.filter { when(filter) { 1 -> it is SongItem || it is AlbumItem; 2 -> it is PlaylistItem; else -> true } }
-        if(items.isEmpty()) null else shelf.copy(items = items)
-    }
-    val shortcuts = buildList {
-        if(filter != 1) {
-            add(HomeShortcut("local:${liked.id}", liked.name, liked.songs.firstOrNull()?.artwork) { onLocal(liked.id) })
-            lists.take(8).forEach { list -> add(HomeShortcut("local:${list.id}", list.name, list.songs.firstOrNull()?.artwork) { onLocal(list.id) }) }
+    val visibleShelves = remember(shelves, filter) {
+        shelves.orEmpty().mapNotNull { shelf ->
+            val items = shelf.items.filter { when(filter) { 1 -> it is SongItem || it is AlbumItem; 2 -> it is PlaylistItem; else -> true } }
+            if(items.isEmpty()) null else shelf.copy(items = items)
         }
-        if(filter != 2) history.take(8).forEach { song -> add(HomeShortcut("remote:${song.id}", song.title, song.artwork) { onOpen(song.toSong()) }) }
-        visibleShelves.flatMap { it.items }.take(12).forEach { item -> add(HomeShortcut("remote:${item.id}", item.title, item.thumbnail) { onOpen(item) }) }
-    }.distinctBy { it.key }.take(8)
+    }
+    val currentOnLocal by rememberUpdatedState(onLocal)
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    val shortcuts = remember(filter, liked, lists, history, visibleShelves) {
+        buildList {
+            if(filter != 1) {
+                add(HomeShortcut("local:${liked.id}", liked.name, liked.songs.firstOrNull()?.artwork) { currentOnLocal(liked.id) })
+                lists.take(8).forEach { list -> add(HomeShortcut("local:${list.id}", list.name, list.songs.firstOrNull()?.artwork) { currentOnLocal(list.id) }) }
+            }
+            if(filter != 2) history.take(8).forEach { song -> add(HomeShortcut("remote:${song.id}", song.title, song.artwork) { currentOnOpen(song.toSong()) }) }
+            visibleShelves.flatMap { it.items }.take(12).forEach { item -> add(HomeShortcut("remote:${item.id}", item.title, item.thumbnail) { currentOnOpen(item) }) }
+        }.distinctBy { it.key }.take(8)
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item(key = "filters") {
+        item(key = "filters", contentType = "filters") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Todo", "Música", "Listas").forEachIndexed { index, label ->
                     FilterChip(selected = filter == index, onClick = { filter = index }, label = { Text(label) }, shape = CircleShape, border = null,
@@ -1273,7 +1285,7 @@ private fun CaelestiaHome(shelves: List<Shelf>?, lists: List<LocalPlaylist>, lik
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             row.forEach { item ->
                                 Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(.08f)).clickable(onClick = item.action), verticalAlignment = Alignment.CenterVertically) {
-                                    LibraryArt(item.artwork, Modifier.size(48.dp), rounded = false)
+                                    LibraryArt(item.artwork, Modifier.size(48.dp), rounded = false, sizeHint = 48.dp)
                                     Text(item.title, Modifier.weight(1f).padding(horizontal = 8.dp), style = OtoType.rowTitle.copy(fontSize = 12.sp, lineHeight = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -1286,7 +1298,7 @@ private fun CaelestiaHome(shelves: List<Shelf>?, lists: List<LocalPlaylist>, lik
         if(filter == 0 && mood == null && hasPersonal) item(key = "personal") { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { personal() } }
         if(error != null) item { LoadNotice(error, onRetry = onRetry) }
         if(shelves == null && error == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        visibleShelves.forEachIndexed { index, shelf -> item(key = "shelf:$index:${shelf.title}") {
+        visibleShelves.forEachIndexed { index, shelf -> item(key = "shelf:$index:${shelf.title}", contentType = "shelf") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val key = "$index:${shelf.title}"
                 val all = key in expanded

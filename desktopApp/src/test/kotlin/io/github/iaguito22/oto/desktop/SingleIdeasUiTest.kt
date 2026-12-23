@@ -76,7 +76,7 @@ class SingleIdeasUiTest {
 
     @Composable private fun dockFor(p: Player, modifier: Modifier, mini: Boolean, percent: Boolean = false) =
         Dock(modifier, mini, true, rememberGraphicsLayer(), null, 1f, now, p.position, true, accent, false,
-            false, LoopMode.Off, false, null, {}, {}, {}, {}, { p.sought = it }, {}, {}, {}, {}, p.volume, { p.volume = it }, { p.muted++ }, {}, {}, {}, {}, null, { _, _ -> },
+            false, LoopMode.Off, { false }, null, {}, {}, {}, {}, { p.sought = it }, {}, {}, {}, {}, p.volume, { p.volume = it }, { p.muted++ }, {}, {}, {}, {}, null, { _, _ -> },
             false, {}, showRemaining = p.remaining, onRemaining = { p.remaining = !p.remaining }, volumePercent = percent)
 
     /** Con los dos paneles abiertos el dock mide 640 dp (630 en la ventana más estrecha): el ajuste encendido tiene que verse. */

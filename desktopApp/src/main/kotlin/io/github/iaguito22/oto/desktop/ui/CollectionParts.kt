@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.iaguito22.oto.Heard
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.LocalKeyboardNav
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 
@@ -55,7 +54,7 @@ import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
  * La `LazyRow` lleva `bleed()` y ese mismo relleno a los lados, para no cortarlo en la primera.
  */
 internal fun Modifier.coverClick(onClick: () -> Unit): Modifier = composed {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val focused by source.collectIsFocusedAsState()
     val lit = animateFloatAsState(if (hovered || focused && LocalKeyboardNav.current) 1f else 0f, tween(100), label = "coverHover")
@@ -132,7 +131,7 @@ internal fun SongRow(
     playing: Boolean,
     accent: Color,
     modifier: Modifier,
-    art: @Composable () -> Unit = { LibraryArt(h.artwork, Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false) },
+    art: @Composable () -> Unit = { LibraryArt(h.artwork, Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false, sizeHint = 48.dp) },
     titleColor: Color = Color.Unspecified,
     subAlpha: Float = .45f,
     trailing: @Composable () -> Unit,

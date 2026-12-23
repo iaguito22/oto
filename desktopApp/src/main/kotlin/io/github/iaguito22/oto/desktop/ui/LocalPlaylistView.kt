@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -111,19 +112,18 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                 if(list.id==LIKED_ID)Text("Haz clic derecho en la carátula de lo que suena y elige «Me gusta».",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f)) else TextButton(onClick=onFind){Text("Buscar canciones")}
             }
         }
-        items(rows,key={"${it.value.id}:${it.index}"}) { (i,h) ->
-            val actions=songActions(h,list.id)
-            PlaylistContextMenu(actions) {
+        items(rows,key={"${it.value.id}:${it.index}"},contentType={"song"}) { (i,h) ->
+            PlaylistContextMenu({ songActions(h,list.id) }) {
                 // Como en Oto: carátula, título y artista; sin columnas de tabla.
                 val interaction = remember { MutableInteractionSource() }
                 val hovered by interaction.collectIsHoveredAsState()
-                val fill by animateColorAsState(when {
+                val fill = animateColorAsState(when {
                     h.id == currentId -> palette.primary.copy(if (hovered) .16f else .09f)
                     hovered -> LocalDesktopColors.current.bgCardHover
                     else -> Color.Transparent
                 }, androidx.compose.animation.core.tween(80), label = "playlistHover")
-                SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).background(fill).hoverable(interaction).clickable{play(i)},
-                    titleColor=if(h.id==currentId)palette.primary else Color.White,subAlpha=.64f) {SongMenuButton(h.title,actions)}
+                SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).drawBehind { val c = fill.value; if (c.alpha > 0.001f) drawRect(c) }.hoverable(interaction).clickable{play(i)},
+                    titleColor=if(h.id==currentId)palette.primary else Color.White,subAlpha=.64f) {SongMenuButton(h.title){ songActions(h,list.id) }}
             }
         }
         if(list.songs.isNotEmpty() && find.isNullOrBlank()) item(key="suggestions") { PlaylistSuggestions(list,currentId,player,prefs,palette,songActions) }
@@ -185,12 +185,13 @@ private fun Modifier.playlistCoverGlow(accent: Color) = drawWithCache {
     return modes[listId]?.shuffle ?: default
 }
 
-@Composable internal fun PlaylistMosaic(list:LocalPlaylist,accent:Color,modifier:Modifier=Modifier,radius:Dp=14.dp) {
+@Composable internal fun PlaylistMosaic(list:LocalPlaylist,accent:Color,modifier:Modifier=Modifier,radius:Dp=14.dp,sizeHint:Dp?=null) {
     val arts=remember(list){list.songs.take(4).map{it.artwork}}
+    val cellHint = sizeHint?.div(2)
     Box(modifier.clip(RoundedCornerShape(radius)).background(Color.White.copy(alpha=.04f)),contentAlignment=Alignment.Center) {
         if(list.id==LIKED_ID) LikedCover(list,accent,Modifier.fillMaxSize())
-        else if(arts.size>1) Column(Modifier.fillMaxSize()) { for(row in 0..1) Row(Modifier.weight(1f)) { for(col in 0..1) LibraryArt(arts.getOrNull(row*2+col),Modifier.weight(1f).fillMaxHeight(),rounded=false) } }
-        else if(arts.isNotEmpty()) LibraryArt(arts.first(),Modifier.fillMaxSize(),rounded=false)
+        else if(arts.size>1) Column(Modifier.fillMaxSize()) { for(row in 0..1) Row(Modifier.weight(1f)) { for(col in 0..1) LibraryArt(arts.getOrNull(row*2+col),Modifier.weight(1f).fillMaxHeight(),rounded=false,sizeHint=cellHint) } }
+        else if(arts.isNotEmpty()) LibraryArt(arts.first(),Modifier.fillMaxSize(),rounded=false,sizeHint=sizeHint)
         else Icon(MobileIcons.libraryMusic,null,Modifier.size(38.dp),tint=Color.White.copy(alpha=.22f))
     }
 }

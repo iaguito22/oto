@@ -32,7 +32,6 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 
 @Composable
 internal fun SheetCircleIconButton(
@@ -66,7 +65,7 @@ internal fun MenuTabPill(
     accent: Color,
     onClick: () -> Unit,
 ) {
-    var hovered by remember(LocalHoverEpoch.current) { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf(false) }
     val growth by animateFloatAsState(if(hovered) 1.06f else 1f, tween(150), label="pillHover")
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(

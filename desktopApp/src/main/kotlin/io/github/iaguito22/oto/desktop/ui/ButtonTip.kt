@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import kotlinx.coroutines.delay
 
 /** Solo «Una ventana» las enseña: en el mini y en las ventanas pequeñas taparían los propios botones. */
@@ -55,27 +56,31 @@ internal fun tipPosition(anchor: IntRect, window: IntSize, tip: IntSize, gap: In
 /** Hasta cuándo la siguiente etiqueta sale al momento: al ir de un botón al de al lado no se vuelve a esperar. */
 private object TipWarmth { var until = 0L }
 
+/** El botón que enseña su etiqueta: solo hay un ratón, así que nunca hay dos a la vez. */
+private var tipOwner by mutableStateOf<Any?>(null)
+
 /**
  * El nombre de un botón de solo icono, y su atajo, al dejar el ratón encima. Va dentro del botón: se coloca respecto a
- * él. Pulsar la quita, y salir de la ventana también.
+ * él. Pulsar la quita hasta que el ratón salga y vuelva.
  */
 @Composable
 internal fun ButtonTip(label: String, hovered: Boolean, pressed: Boolean = false, beside: Boolean = false) {
     if (!LocalButtonTips.current) return
-    val epoch = LocalHoverEpoch.current
-    var shown by remember(epoch) { mutableStateOf(false) }
-    var dismissed by remember(epoch) { mutableStateOf(false) }
-    LaunchedEffect(epoch, hovered, pressed) {
+    val me = remember { Any() }
+    var dismissed by remember { mutableStateOf(false) }
+    DisposableEffect(me) { onDispose { if (tipOwner === me) tipOwner = null } }
+    LaunchedEffect(hovered, pressed) {
         if (pressed) dismissed = true
         if (!hovered) dismissed = false
         if (hovered && !dismissed) {
             delay(if (System.nanoTime() < TipWarmth.until) 70 else 480)
-            shown = true
-        } else {
-            if (shown) TipWarmth.until = System.nanoTime() + 350_000_000L
-            shown = false
+            tipOwner = me
+        } else if (tipOwner === me) {
+            TipWarmth.until = System.nanoTime() + 350_000_000L
+            tipOwner = null
         }
     }
+    val shown by remember { derivedStateOf { tipOwner === me } }
     if (shown) TipPopup(label, beside)
 }
 

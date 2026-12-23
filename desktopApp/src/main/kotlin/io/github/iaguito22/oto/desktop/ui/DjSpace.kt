@@ -68,7 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.subtleHoverScale
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.dj.DjGenre
@@ -244,7 +243,7 @@ private fun DjBooth(state: DjStageState, accent: Color, onPlay: () -> Unit, onRe
 /** Superficie pulsable de la pestaña: fondo siempre visible y, elegida, teñida y con borde del acento. */
 @Composable
 private fun DjPick(selected: Boolean, accent: Color, modifier: Modifier, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val shape = RoundedCornerShape(16.dp)
@@ -425,7 +424,7 @@ internal fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier
 
 @Composable
 private fun DjButton(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val src = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     val bg by animateColorAsState(Color.White.copy(alpha = if (hovered) .17f else .09f),
         tween(150), label = "djButtonBg")

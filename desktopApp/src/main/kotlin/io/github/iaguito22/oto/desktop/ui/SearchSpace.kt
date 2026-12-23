@@ -77,7 +77,7 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
                     Column(Modifier.padding(bottom=8.dp)) {
                         Text("En tu música",Modifier.padding(top=2.dp,bottom=4.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f))
                         own.artist?.let { a -> OwnLine(a.name,"Artista",songCount(a.songs),a.artwork,true) {onRemember(null);onArtist(a.id,a.name)} }
-                        own.songs.forEach { o -> PlaylistContextMenu(songActions(o.song,null)) {
+                        own.songs.forEach { o -> PlaylistContextMenu({ songActions(o.song,null) }) {
                             OwnLine(o.song.title,o.song.artist,o.where,o.song.artwork,false,color=if(o.song.id==currentId)palette.primary else Color.White) {onRemember(o.song.toSong());player.play(o.song.toSong())}
                         } }
                     }
@@ -103,8 +103,8 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
                             }
                         }
                     } else if(item is SongItem) {
-                        val h=item.toHeard();val actions=songActions(h,null)
-                        PlaylistContextMenu(actions) { SearchLine(item.title,subtitle,item.thumbnail,false,open) { SongMenuButton(item.title,actions) } }
+                        val h=item.toHeard()
+                        PlaylistContextMenu({ songActions(h,null) }) { SearchLine(item.title,subtitle,item.thumbnail,false,open) { SongMenuButton(item.title){ songActions(h,null) } } }
                     } else SearchLine(item.title,subtitle,item.thumbnail,item is ArtistItem,open)
                 }
                 if(view.holes>0) item(key="holes",contentType="holes") {SearchHoles(topCard && view.results.isEmpty(),view.holes)}
@@ -118,7 +118,7 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
     val shape=if(round)CircleShape else rowArtShape(8.dp)
     Row(Modifier.bleed().fillMaxWidth().clip(RowShape).clickable(onClick=click).padding(horizontal=Bleed,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if(icon!=null) Box(Modifier.size(32.dp).clip(CircleShape).background(Color.White.copy(alpha=.06f)),contentAlignment=Alignment.Center){Icon(icon,null,Modifier.size(18.dp),tint=Color.White.copy(alpha=.5f))}
-        else Box(Modifier.size(32.dp).clip(shape)){LibraryArt(art,Modifier.fillMaxSize(),rounded=false)}
+        else Box(Modifier.size(32.dp).clip(shape)){LibraryArt(art,Modifier.fillMaxSize(),rounded=false,sizeHint=32.dp)}
         Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(title,Modifier.weight(1f,fill=false).steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,color=color,maxLines=1,overflow=TextOverflow.Ellipsis)
             if(sub!=null)Text(sub,Modifier.widthIn(max=130.dp).steadyLine(OtoType.rowSub),style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -152,7 +152,7 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
 
 @Composable private fun SearchLine(title:String,subtitle:String,art:String?,round:Boolean,click:()->Unit,trailing:@Composable ()->Unit={}) {
     Row(Modifier.bleed().fillMaxWidth().clip(RowShape).clickable(onClick=click).padding(Bleed),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(48.dp).clip(if(round)CircleShape else rowArtShape(8.dp))){LibraryArt(art,Modifier.fillMaxSize(),rounded=false)}
+        Box(Modifier.size(48.dp).clip(if(round)CircleShape else rowArtShape(8.dp))){LibraryArt(art,Modifier.fillMaxSize(),rounded=false,sizeHint=48.dp)}
         Column(Modifier.weight(1f)){Text(title,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(subtitle,Modifier.steadyLine(OtoType.rowSub),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1,overflow=TextOverflow.Ellipsis)}
         trailing()
     }

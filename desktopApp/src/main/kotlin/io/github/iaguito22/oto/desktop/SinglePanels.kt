@@ -29,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
@@ -59,7 +60,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun PanelHandle(accent: Color, gap: Dp, label: String, start: () -> Dp, reversed: Boolean = false,
     drag: (Dp) -> Unit, end: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
     val line by animateFloatAsState(if (dragging) 1f else if (hovered) .55f else 0f, tween(90), label = "borde")
@@ -106,7 +107,7 @@ internal fun SingleLibraryRail(width: () -> Dp, target: Dp, accent: Color, activ
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = if (wide) 12.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (wide) Arrangement.spacedBy(2.dp) else Arrangement.Center) {
             if (wide) {
-                val titleSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+                val titleSource = remember { MutableInteractionSource() }
                 val titleHover by titleSource.collectIsHoveredAsState()
                 Row(Modifier.weight(1f).clip(RowShape)
                     .pointerHoverIcon(PointerIcon.Hand).clickable(titleSource, null, onClickLabel = "Ir a Tu música") { onSection(0) }.subtleHoverScale(titleSource)
@@ -160,12 +161,12 @@ internal fun SingleLibraryRail(width: () -> Dp, target: Dp, accent: Color, activ
                 }
                 }
             }
-            items(top, key = { it.key }) { shelf(it, true) }
-            if (top.isNotEmpty() && rest.isNotEmpty()) item(key = "entrada:fin-de-fijadas") {
+            items(top, key = { it.key }, contentType = { if (it.folder != null) "folder" else "list" }) { shelf(it, true) }
+            if (top.isNotEmpty() && rest.isNotEmpty()) item(key = "entrada:fin-de-fijadas", contentType = "divider") {
                 Box(Modifier.animateItem(placementSpec = glide).fillMaxWidth().padding(horizontal = if (wide) 6.dp else 14.dp, vertical = 5.dp)
                     .height(1.dp).background(Color.White.copy(.08f)))
             }
-            items(rest, key = { it.key }) { shelf(it, false) }
+            items(rest, key = { it.key }, contentType = { if (it.folder != null) "folder" else "list" }) { shelf(it, false) }
         }
     }
 }
@@ -297,11 +298,11 @@ internal fun TopButton(icon: ImageVector, label: String, enabled: Boolean = true
 private fun LibraryRow(wide: Boolean, fallback: ImageVector, title: String, subtitle: String, active: Boolean, accent: Color,
     onPlay: (() -> Unit)?, dj: Boolean = false, mosaic: LocalPlaylist? = null, folderLists: List<LocalPlaylist>? = null,
     playback: CollectionPlayback = CollectionPlayback.Start, pinned: Boolean = false, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val focused by source.collectIsFocusedAsState()
     val keyboard = LocalKeyboardNav.current
-    val bg by animateColorAsState(if (active) accent.copy(if (hovered) .19f else .135f) else if (focused && keyboard) accent.copy(.105f) else if (hovered) Color.White.copy(.055f) else Color.Transparent, tween(80))
+    val bg = animateColorAsState(if (active) accent.copy(if (hovered) .19f else .135f) else if (focused && keyboard) accent.copy(.105f) else if (hovered) Color.White.copy(.055f) else Color.Transparent, tween(80))
     val label = Modifier.semantics {
         if (!wide) contentDescription = title
         if (onPlay != null) customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(playback.label(title)) { onPlay(); true })
@@ -309,7 +310,7 @@ private fun LibraryRow(wide: Boolean, fallback: ImageVector, title: String, subt
         // Con la fila enfocada, P o Mayús+Intro reproduce la lista.
         if (e.type == KeyEventType.KeyDown && (e.key == Key.P || e.key == Key.Enter && e.isShiftPressed)) { onPlay(); true } else false
     })
-    Row(Modifier.fillMaxWidth().then(label).clip(RowShape).background(bg).hoverable(source)
+    Row(Modifier.fillMaxWidth().then(label).clip(RowShape).drawBehind { val c = bg.value; if (c.alpha > 0.001f) drawRect(c) }.hoverable(source)
         .pointerHoverIcon(PointerIcon.Hand).clickable(source, null, onClick = onClick).subtleHoverScale(source, 1.012f)
         // Plegada quedan 4 dp: con los 8 del riel, la carátula de 48 cabe entera y centrada en los 72.
         .padding(horizontal = if (wide) 6.dp else 4.dp, vertical = 6.dp),
@@ -317,7 +318,7 @@ private fun LibraryRow(wide: Boolean, fallback: ImageVector, title: String, subt
         Box(Modifier.size(48.dp).clip(rowArtShape(6.dp)).background(Color.White.copy(.07f)), contentAlignment = Alignment.Center) {
             if (dj) DjCover(accent, Modifier.fillMaxSize())
             else if (folderLists != null) FolderArt(folderLists, Modifier.fillMaxSize())
-            else if (mosaic != null) PlaylistMosaic(mosaic, accent, Modifier.fillMaxSize(), radius = 0.dp)
+            else if (mosaic != null) PlaylistMosaic(mosaic, accent, Modifier.fillMaxSize(), radius = 0.dp, sizeHint = 48.dp)
             else Icon(fallback, null, Modifier.size(22.dp), tint = if (active) accent else Color.White.copy(.7f))
             val controlsVisible = hovered || focused && keyboard || playback == CollectionPlayback.Pause
             val play by animateFloatAsState(if (controlsVisible && onPlay != null) 1f else 0f, tween(90), label = "reproducirLista")

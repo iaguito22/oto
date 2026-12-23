@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import io.github.iaguito22.oto.desktop.DesktopPreferences
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.playback.PlaybackNotice
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.playback.NowPlaying
@@ -440,7 +439,7 @@ private val NoticeAmber = Color(0xFFFFCF7A)
 internal fun PlaybackErrorNotice(error: String, modifier: Modifier = Modifier) {
     val notice = remember(error) { PlaybackNotice.of(error) }
     val retry = LocalRetryPlayback.current
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val measurer = androidx.compose.ui.text.rememberTextMeasurer(4)
     Box(modifier) {

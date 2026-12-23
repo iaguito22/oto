@@ -54,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.LocalPlaylist
-import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.LocalKeyboardNav
 import io.github.iaguito22.oto.desktop.subtleHoverScale
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
@@ -62,7 +61,7 @@ import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 /** Las acciones de fila conservan el gesto de los enlaces y muestran también el foco de teclado. */
 @Composable
 internal fun Modifier.iconAction(onClick: () -> Unit, label: String? = null): Modifier {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -83,7 +82,7 @@ internal fun Modifier.iconAction(onClick: () -> Unit, label: String? = null): Mo
 /** Solo [fill] indica un estado activo y conserva su fondo en reposo. */
 @Composable
 internal fun PanelIconButton(icon: ImageVector, label: String, size: Dp = 38.dp, fill: Color? = null, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()

@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
@@ -154,7 +155,9 @@ private fun LyricsBody(view: LyricsView, live: Boolean, playing: Boolean, positi
             // La lista solo se coloca en píxeles enteros y al frenar se veía a saltos (#15): esto es lo que le falta.
             var belowPixel by remember { mutableFloatStateOf(0f) }
             val firstActive = remember { active }
-            val openedAt = remember { System.nanoTime() }
+            // Mientras la letra se abre o se cierra ([LyricsReveal]) sube entera, sin la cascada de entrada.
+            val reveal = LocalLyricsReveal.current
+            val openedAt = remember { if (Snapshot.withoutReadObservation { reveal?.moving == true }) 0L else System.nanoTime() }
             BoxWithConstraints(Modifier.fillMaxSize().lyricsFade()) {
                 LaunchedEffect(active, dragged, following, syncRequest, live) {
                     if (!live || !following || dragged || rows.isEmpty()) return@LaunchedEffect
@@ -186,6 +189,7 @@ private fun LyricsBody(view: LyricsView, live: Boolean, playing: Boolean, positi
                                 rom?.get(row.line.text), romanize, clock, !following, styles, measurer,
                                 { scope.launch { prefs.setRomanize(!romanize) } },
                                 { following = true; syncRequest++; seek((row.start - lead).coerceAtLeast(0)) },
+                                warm = { d -> reveal == null || d <= reveal.warm },
                             )
                         }
                         is LyricRow.Gap -> GapDots(row, i == active, clock, Color.White)
@@ -309,6 +313,7 @@ private fun FocusedLine(
     measurer: TextMeasurer,
     onHold: () -> Unit,
     onTap: () -> Unit,
+    warm: (Int) -> Boolean,
 ) {
     // El enfoque cambia poco a poco: de golpe, daba un salto en cada línea (#15).
     val density = LocalDensity.current
@@ -318,7 +323,7 @@ private fun FocusedLine(
         line, dist, order, rom, showRom, clock, measurer, styles, Color.White, onHold, onTap,
         // Las dos siguientes ya se componen encendidas: así el cambio de línea no tiene que medir letras en el mismo
         // fotograma en que empieza a animarse.
-        preview = !browsing && (dist == 1 || dist == 2),
+        preview = !browsing && (dist == 1 || dist == 2) && warm(dist),
         vibrato = true,
     ) {
         rotationZ = UNSNAP

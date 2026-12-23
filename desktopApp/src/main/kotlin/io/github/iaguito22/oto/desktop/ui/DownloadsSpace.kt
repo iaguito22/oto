@@ -98,7 +98,7 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
                 }
             }
             if (lists.isNotEmpty()) item(key = "listsTitle") { DownloadHeading("Listas", lists.size) }
-            items(lists, key = { "l:${it.id}" }) { list ->
+            items(lists, key = { "l:${it.id}" }, contentType = { "list" }) { list ->
                 val got = list.songs.count { it.id in doneIds }
                 val stuck = list.songs.filter { entries[it.id]?.error != null }
                 val errors = stuck.size
@@ -123,12 +123,12 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
                 }
             }
             if (lists.isNotEmpty() && songs.isNotEmpty()) item(key = "songsTitle") { DownloadHeading("Canciones", songs.size) }
-            items(songs, key = { "s:${it.id}" }) { song ->
+            items(songs, key = { "s:${it.id}" }, contentType = { "song" }) { song ->
                 val entry = entries[song.id]
                 val problem = entry?.error
-                PlaylistContextMenu(songActions(song, null)) {
+                PlaylistContextMenu({ songActions(song, null) }) {
                     DownloadRow({ player.play(song.toSong()) }) {
-                        LibraryArt(song.artwork, Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false)
+                        LibraryArt(song.artwork, Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false, sizeHint = 48.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(song.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = if (song.id == currentId) accent else colors.text)

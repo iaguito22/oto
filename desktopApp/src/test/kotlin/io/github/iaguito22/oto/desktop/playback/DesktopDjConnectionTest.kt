@@ -265,14 +265,23 @@ class DesktopDjConnectionTest {
                     .put("queue", JSONArray(songs.take(4).map { it.toHeard().toJson() }))
                 LinkedPlayback(link).execute(JSONObject().put("action", "transfer").put("state", state))
                 check(player, songs) { asked.count { it == songs[1].id } }
-            } finally { player.setPlaying(false); server.stop(0) }
+            } finally {
+                player.setPlaying(false)
+                server.stop(0)
+                // El motor queda retenido hasta que muere la JVM (shutdown hook): que no arrastre el WAV.
+                player.resolveStream = { _, _ -> Result.failure(java.io.IOException("prueba acabada")) }
+            }
         }
 
     private suspend fun DesktopPlayerConnection.awaitDjQueue() {
         withTimeout(10_000L) { djActive.first { it } }
-        withTimeout(10_000L) { djNextUp.first { it.size == 3 } }
+        // Son dos StateFlow: el DJ publica djNextUp un instante antes que queue.
+        withTimeout(10_000L) {
+            combine(djNextUp, queue, state) { picks, queue, now ->
+                picks.map { it.track.id } to queue.drop(now.index + 1).map { it.id }
+            }.first { (picks, upcoming) -> picks.size == 3 && picks == upcoming }
+        }
         assertDj(true)
-        assertEquals(djNextUp.value.map { it.track.id }, queue.value.drop(state.value.index + 1).map { it.id })
     }
 
     @Test

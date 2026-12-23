@@ -41,9 +41,8 @@ internal fun SmartSpace(list: LocalPlaylist, currentId: String?, player: Desktop
             }
         }
         itemsIndexed(list.songs, key = { i, h -> "${h.id}:$i" }) { i, h ->
-            val actions = songActions(h, null)
-            PlaylistContextMenu(actions) {
-                SongRow(h, h.id == currentId, palette.primary, Modifier.fillMaxWidth().bleed().clip(RowShape).clickable { player.playLocal(list, i, false) }) { SongMenuButton(h.title, actions) }
+            PlaylistContextMenu({ songActions(h, null) }) {
+                SongRow(h, h.id == currentId, palette.primary, Modifier.fillMaxWidth().bleed().clip(RowShape).clickable { player.playLocal(list, i, false) }) { SongMenuButton(h.title) { songActions(h, null) } }
             }
         }
     } }

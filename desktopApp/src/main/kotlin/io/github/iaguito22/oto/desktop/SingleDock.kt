@@ -85,7 +85,7 @@ private fun MiniArtwork(url: String?, size: Dp, enabled: Boolean, onToggle: () -
     val canToggle by rememberUpdatedState(enabled)
     val previous by rememberUpdatedState(onPrev)
     val next by rememberUpdatedState(onNext)
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
     val scope = rememberCoroutineScope()
     val settling = remember { Animatable(0f) }
     var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -175,7 +175,7 @@ private fun MiniArtwork(url: String?, size: Dp, enabled: Boolean, onToggle: () -
 /** Botón sin fondo, como los de Spotify: se ilumina al pasar el puntero. */
 @Composable
 internal fun DockButton(icon: ImageVector, label: String, tint: Color, size: Dp = 36.dp, enabled: Boolean = true, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -201,6 +201,13 @@ private fun ToggleDockButton(icon: ImageVector, label: String, on: Boolean, acce
     }
 }
 
+/** Aparte para que abrir la letra solo recomponga su botón, y no el dock entero. */
+@Composable
+private fun LyricsDockButton(open: () -> Boolean, accent: Color, onClick: () -> Unit) {
+    val on = open()
+    ToggleDockButton(if (on) MobileIcons.lyrics else DockIcons.lyrics, "Letra (Ctrl+L)", on, accent, onClick)
+}
+
 /**
  * Dock flotante de cristal: muestrea lo que tiene detrás (desenfocado) y deja los controles centrados en él.
  * Con la ventana normal no se esconde nada; en el mini se van quitando cosas según el ancho.
@@ -215,7 +222,7 @@ internal val DockBackdropColorFilter: ColorFilter = run {
 @Composable
 internal fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockBlurLayer: GraphicsLayer, backdropImage: ImageBitmap?, backdropOpacity: Float,
     now: io.github.iaguito22.oto.playback.NowPlaying, position: StateFlow<Long>, drawing: Boolean,
-    accent: Color, saved: Boolean, shuffle: Boolean, loopMode: LoopMode, lyricsOpen: Boolean,
+    accent: Color, saved: Boolean, shuffle: Boolean, loopMode: LoopMode, lyricsOpen: () -> Boolean,
     nextMix: DesktopPlayerConnection.NextMix?,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onSwipePrev: () -> Unit, onSeek: (Long) -> Unit,
     onShuffle: () -> Unit, onLoop: () -> Unit, onLyrics: () -> Unit, onSave: () -> Unit,
@@ -228,7 +235,7 @@ internal fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockB
     val shape = RoundedCornerShape(if (mini) MiniRadius else DockRadius)
     val glass = androidx.compose.ui.graphics.lerp(Color(0xFF1A1A1A), accent, .42f)
     val rim = androidx.compose.ui.graphics.lerp(Color.White, accent, .48f)
-    val hover = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val currentDrag by rememberUpdatedState(onDragWindow)
     val currentMini by rememberUpdatedState(onMini)
@@ -380,7 +387,7 @@ internal fun Dock(modifier: Modifier, mini: Boolean, customFrame: Boolean, dockB
             }
             Row(Modifier.width(side), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                if (showLyrics) ToggleDockButton(if (lyricsOpen) MobileIcons.lyrics else DockIcons.lyrics, "Letra (Ctrl+L)", lyricsOpen, accent, onLyrics)
+                if (showLyrics) LyricsDockButton(lyricsOpen, accent, onLyrics)
                 val volumePreview = remember { mutableStateOf<Float?>(null) }
                 val shownVolume = volumePreview.value ?: volume
                 Row(Modifier.weight(1f, fill = false).volumeWheel(volume, onVolume), verticalAlignment = Alignment.CenterVertically,
@@ -439,7 +446,7 @@ private fun MiniPin(pinned: Boolean, accent: Color, onPin: () -> Unit, size: Dp)
 /** Reproducir / pausa: solo el icono, grande y blanco; al pasar el puntero se enciende un resplandor del acento detrás. */
 @Composable
 private fun DockPlay(playing: Boolean, enabled: Boolean, accent: Color, onClick: () -> Unit) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -514,7 +521,7 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
         verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (showTimes) Box(Modifier.width(38.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.CenterStart) { DockTime(seconds) }
         if (duration > 0) key(trackId, duration) {
-            var pointed by remember(LocalHoverEpoch.current) { mutableStateOf<Float?>(null) }
+            var pointed by remember { mutableStateOf<Float?>(null) }
             // El ratón se escucha donde está la barra en reposo: al levantarse no lo pierde por abajo.
             Box(Modifier.weight(1f)
                 .onPointerEvent(PointerEventType.Enter) { pointed = pointedFraction(it.changes.first().position.x, size.width) }
@@ -529,7 +536,7 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
             }
         } else Spacer(Modifier.weight(1f))
         if (showTimes && duration > 0) {
-            val endSource = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+            val endSource = remember { MutableInteractionSource() }
             val endHover by endSource.collectIsHoveredAsState()
             val endPressed by endSource.collectIsPressedAsState()
             Box(Modifier.width(38.dp).align(Alignment.CenterVertically).pointerHoverIcon(PointerIcon.Hand)
@@ -546,7 +553,7 @@ private fun DockProgress(trackId: String?, duration: Long, clock: StateFlow<Long
 @Composable
 private fun DockSlider(value: Float, modifier: Modifier, label: String, preview: MutableState<Float?>,
     mix: MixMark? = null, accent: Color = Color.White, edge: Boolean = false, live: Boolean = false, onCommit: (Float) -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val applied = remember { object { var value = -1f } }
     FineSlider(value, {

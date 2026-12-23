@@ -65,9 +65,9 @@ internal fun AlbumSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerC
             songs==null -> item{LinearProgressIndicator(Modifier.fillMaxWidth(),color=palette.primary)}
             songs.isEmpty() -> item{Text("No hay canciones disponibles.",Modifier.padding(20.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))}
             else -> itemsIndexed(songs,key={i,s->"${s.id}:$i"}){i,song ->
-                val h=song.toHeard();val actions=songActions(h,null)
-                PlaylistContextMenu(actions) {
-                    SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).clickable{play(i)}) {SongMenuButton(h.title,actions)}
+                val h=song.toHeard()
+                PlaylistContextMenu({ songActions(h,null) }) {
+                    SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).clickable{play(i)}) {SongMenuButton(h.title){ songActions(h,null) }}
                 }
             }
         }

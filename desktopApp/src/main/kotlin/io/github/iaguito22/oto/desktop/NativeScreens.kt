@@ -31,6 +31,27 @@ internal fun primaryButtonDown(): Boolean {
 
 private fun hwndOf(window: Window) = WinDef.HWND(Native.getWindowPointer(window))
 
+private interface PointAt : com.sun.jna.win32.StdCallLibrary {
+    fun WindowFromPoint(point: WinDef.POINT.ByValue): WinDef.HWND?
+}
+private val pointAt by lazy { Native.load("user32", PointAt::class.java) }
+
+/** El ratón está de verdad sobre el contenido de [window], sin otra ventana delante. Null si no se puede saber. */
+internal fun pointerOver(window: Window): Boolean? {
+    if ((window as? java.awt.Frame)?.let { it.extendedState and java.awt.Frame.ICONIFIED != 0 } == true) return false
+    if (!onWindows) return null
+    return runCatching {
+        val user = User32.INSTANCE
+        val p = WinDef.POINT.ByValue()
+        if (!user.GetCursorPos(p)) return null
+        val hwnd = hwndOf(window)
+        val top = pointAt.WindowFromPoint(p)?.let { user.GetAncestor(it, 2) } // GA_ROOT
+        // WM_NCHITTEST: en los bordes y en la franja que arrastra, el ratón es de Windows.
+        top == hwnd && user.SendMessage(hwnd, WM_NCHITTEST, WinDef.WPARAM(0),
+            WinDef.LPARAM(((p.y and 0xFFFF).toLong() shl 16) or (p.x and 0xFFFF).toLong())).toInt() == 1
+    }.getOrNull()
+}
+
 internal fun physicalBounds(window: Window): DockRect? {
     if (!onWindows || !window.isShowing) return null
     return runCatching {

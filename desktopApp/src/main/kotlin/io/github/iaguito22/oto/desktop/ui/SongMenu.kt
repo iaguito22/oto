@@ -341,12 +341,22 @@ private fun FloatingSongMenu(items: List<ContextMenuItem>, at: java.awt.Point?, 
 
 /** El botón ··· de una canción con sus opciones. */
 @Composable
-internal fun SongMenuButton(title: String, actions: List<ContextMenuItem>) {
+internal fun SongMenuButton(title: String, actions: List<ContextMenuItem>) =
+    SongMenuButton(title) { actions }
+
+@Composable
+internal fun SongMenuButton(title: String, actions: () -> List<ContextMenuItem>) {
     var open by remember { mutableStateOf(false) }
+    var mounted by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<ContextMenuItem>>(emptyList()) }
     Box {
-        HoverAction(MobileIcons.moreHoriz, "Opciones de $title", onClick = { open = true }, tip = false)
-        LibraryDropdownMenu(open, { open = false }, shape = RoundedCornerShape(18.dp), modifier = Modifier.width(240.dp)) {
-            actions.forEach { item ->
+        HoverAction(MobileIcons.moreHoriz, "Opciones de $title", onClick = {
+            items = actions()
+            mounted = true
+            open = true
+        }, tip = false)
+        if (mounted) LibraryDropdownMenu(open, { open = false }, shape = RoundedCornerShape(18.dp), modifier = Modifier.width(240.dp)) {
+            items.forEach { item ->
                 DropdownMenuItem(
                     text = { Text(item.label, style = OtoType.rowSub, color = if (item.label.startsWith("Quitar de")) Danger else Color.White) },
                     onClick = { open = false; item.onClick() },

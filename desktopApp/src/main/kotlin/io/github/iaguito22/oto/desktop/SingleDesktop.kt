@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -211,9 +209,6 @@ internal val PanelRim = Brush.verticalGradient(listOf(Color.White.copy(.115f), C
 
 internal fun Modifier.island() = clip(IslandShape).background(PanelColor).border(1.dp, PanelRim, IslandShape)
 
-/** Sube al salir el puntero de la ventana o al perder el foco: los hovers se reinician y no se quedan encendidos. */
-internal val LocalHoverEpoch = compositionLocalOf { 0 }
-
 /** Verdadero tras usar el teclado (Tab, flechas, Intro); falso al pulsar con el ratón. El anillo de foco solo se ve con teclado. */
 internal val LocalKeyboardNav = compositionLocalOf { false }
 
@@ -318,7 +313,9 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     }
     val accent = palette.primary
     val coverBeat by prefs.coverBeat.collectAsState(initial = true)
-    var lyricsOpen by remember { mutableStateOf(false) }
+    val lyricsReveal = remember { LyricsReveal() }
+    // No leerlo al componer aquí ni en la ventana: abrir la letra las recomponía enteras en su primer fotograma.
+    var lyricsOpen by lyricsReveal::open
     var devicesOpen by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<Heard?>(null) }
     val sheetOpen = devicesOpen || saving != null
@@ -326,10 +323,12 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     var searchRequest by remember { mutableStateOf(false) }
     val workspaceFocus = remember { FocusRequester() }
     var restoreWorkspaceFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(sheetOpen, lyricsOpen) {
-        if (!sheetOpen && !lyricsOpen && restoreWorkspaceFocus) {
-            workspaceFocus.restoreFocusedChild()
-            restoreWorkspaceFocus = false
+    LaunchedEffect(sheetOpen) {
+        snapshotFlow { lyricsOpen }.collect { lyrics ->
+            if (!sheetOpen && !lyrics && restoreWorkspaceFocus) {
+                workspaceFocus.restoreFocusedChild()
+                restoreWorkspaceFocus = false
+            }
         }
     }
     fun keepWorkspaceFocus() {
@@ -513,7 +512,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     fun closePanel(): Boolean = when {
         devicesOpen -> { devicesOpen = false; true }
         saving != null -> { saving = null; true }
-        lyricsOpen -> { lyricsOpen = false; true }
+        lyricsOpen -> { lyricsReveal.closeInPlace(); true }
         recentsOpen -> { recentsOpen = false; true }
         else -> false
     }
@@ -522,7 +521,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         keepWorkspaceFocus()
         expandMini()
         recentsOpen = false
-        lyricsOpen = !lyricsOpen
+        if (lyricsOpen) lyricsReveal.closeInPlace() else lyricsOpen = true
     }
     fun openSearch() {
         restoreWorkspaceFocus = false
@@ -734,7 +733,6 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                 }
         }
         val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-        var hoverEpoch by remember { mutableIntStateOf(0) }
         var keyboardNav by remember { mutableStateOf(false) }
         fun toggleMini() {
             if (miniTransition) return
@@ -786,12 +784,13 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                 setVolume = ::setVolume, raise = ::show, quit = quit),
         )
         SmoothWheel.Driver(window)
+        val windowDrawing by rememberUpdatedState(drawing)
+        LaunchedEffect(lyricsReveal) { lyricsReveal.follow { windowDrawing } }
         MaterialTheme(colorScheme = darkColorScheme(primary = accent, onPrimary = Color(0xFF101010), primaryContainer = Color(0xFF303630), secondary = accent, secondaryContainer = Color(0xFF303630), tertiary = accent, background = Color(0xFF0B0B0B), surface = Color(0xFF121212), surfaceVariant = Color(0xFF2A2A2A), surfaceTint = Color.Transparent, surfaceContainerLowest = Color(0xFF0E0E0E), surfaceContainerLow = Color(0xFF151515), surfaceContainer = Color(0xFF1A1A1A), surfaceContainerHigh = Color(0xFF202020), surfaceContainerHighest = Color(0xFF282828)), typography = OtoTypography) {
             val baseDensity = LocalDensity.current
             val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-            LaunchedEffect(windowFocused) { if (!windowFocused) hoverEpoch++ }
             val aboveDock = rememberInsetScroll(LocalBringIntoViewSpec.current, 0.dp, FloatingScrollEnd * SingleScale) { keyboardNav }
-            CompositionLocalProvider(LocalContentColor provides Color(0xFFEDEDED), LocalHoverEpoch provides hoverEpoch, LocalKeyboardNav provides keyboardNav,
+            CompositionLocalProvider(LocalContentColor provides Color(0xFFEDEDED), LocalKeyboardNav provides keyboardNav,
                 LocalDesktopShortcutCapture provides shortcutCapture, LocalButtonTips provides !mini,
                 LocalRetryPlayback provides { if (mirrored != null) mobile("toggle") else player.retryCurrent() },
                 LocalBringIntoViewSpec provides aboveDock,
@@ -807,8 +806,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && e.key in listOf(Key.Tab, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.Spacebar)) keyboardNav = true
                         false
-                    }
-                    .onPointerEvent(PointerEventType.Exit) { hoverEpoch++ }) {
+                    }) {
                     Box(Modifier.matchParentSize().drawWithCache {
                         val g1 = Brush.radialGradient(listOf(accent.copy(alpha = .16f), Color.Transparent), center = Offset(size.width * .14f, size.height * .18f), radius = size.maxDimension * .55f)
                         val g2 = Brush.radialGradient(listOf(accent.copy(alpha = .10f), Color.Transparent), center = Offset(size.width * .86f, size.height * .82f), radius = size.maxDimension * .6f)
@@ -900,7 +898,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 var lastX = Float.NaN
                                 var lastY = Float.NaN
                                 var lastDrawing = false
-                                var lastLyrics = false
+                                var lastLyrics = 0
                             }
                         }
                         Column(Modifier.fillMaxSize().drawWithContent {
@@ -917,8 +915,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     dockBlurCache.lastX != dockBackdrop.x ||
                                     dockBlurCache.lastY != dockBackdrop.y ||
                                     dockBlurCache.lastDrawing != drawing ||
-                                    dockBlurCache.lastLyrics != lyricsOpen
-                                val minIntervalNs = if (lyricsOpen) 500_000_000L else 10_000_000_000L
+                                    dockBlurCache.lastLyrics != lyricsReveal.backdropVersion
+                                val minIntervalNs = if (lyricsReveal.covering) 500_000_000L else 10_000_000_000L
                                 if (keyChanged || (nowNs - dockBlurCache.lastRecordNs) >= minIntervalNs) {
                                     dockBlurCache.lastRecordNs = nowNs
                                     dockBlurCache.lastBackdrop = curBackdrop
@@ -928,7 +926,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     dockBlurCache.lastX = dockBackdrop.x
                                     dockBlurCache.lastY = dockBackdrop.y
                                     dockBlurCache.lastDrawing = drawing
-                                    dockBlurCache.lastLyrics = lyricsOpen
+                                    dockBlurCache.lastLyrics = lyricsReveal.backdropVersion
                                     val bgInset = inset.toPx()
                                     val fullW = size.width + bgInset * 2f
                                     val fullH = size.height + bgInset * 2f
@@ -1039,13 +1037,12 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         if (libraryWide) libWidth[spacious] = width.coerceIn(240.dp, minOf(420.dp, limit)).value
                                     }, end = { draggingPanel = false; saveLibrary(); libWidth.save(spacious) })
                                 Box(Modifier.weight(1f).fillMaxHeight().island().settledWidth(centerTarget)) {
-                                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (lyricsOpen) 0f else 1f }.focusProperties {
+                                    BehindLyrics(lyricsReveal, drawing && !mini, Modifier.fillMaxSize().focusProperties {
                                         onEnter = { if (lyricsOpen) cancelFocusChange() }
                                     }.focusGroup()) {
                                         CompositionLocalProvider(
                                             LocalFloatingDockInset provides FloatingScrollEnd,
                                             LocalBackOutset provides EmbeddedBackOutset,
-                                            LocalWindowDrawing provides (drawing && !mini && !lyricsOpen),
                                         ) {
                                             LibrarySpace(player, prefs, menu, importer, account, cloud, login, downloads, palette, ::openSave, ::openDevices,
                                                 navigation = navRequest, jump = jump, onAccountFromMobile = { devices.requestAccount(); openDevices() },
@@ -1069,8 +1066,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                 onEmbeddedRecentsFocus = { recentRowsFocused = it }, onQuit = quit, menus = libraryMenus)
                                         }
                                     }
-                                    Reveal(lyricsOpen && drawing, Modifier.fillMaxSize(), enter = fadeIn(tween(130)) + slideInVertically(spring(.78f, 700f)) { it / 10 },
-                                        exit = fadeOut(tween(100)) + slideOutVertically(tween(130)) { it / 14 }) {
+                                    LyricsInFront(lyricsReveal, Modifier.fillMaxSize()) {
                                         val lyrics by player.lyrics.collectAsState()
                                         val lyricsLoading by player.lyricsLoading.collectAsState()
                                         // La reparación (espacios de NetEase) solo vale para la letra de la que salió: al cambiar de
@@ -1082,13 +1078,13 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             lyricsStore.repairNetEaseSpacing(query, lyrics)?.let { repair = lyrics to it }
                                         }
                                         val repairedLyrics = repair?.takeIf { it.first === lyrics }?.second ?: lyrics
-                                        val phoneLyrics = rememberRemoteLyrics(lyricsStore, mirrored?.now, lyricsOpen && drawing)
+                                        val phoneLyrics = rememberRemoteLyrics(lyricsStore, mirrored?.now, drawing)
                                         // Se consulta en cada fotograma: al pasar la música del móvil al PC la letra sigue con el reloj bueno.
                                         val lyricMirror by rememberUpdatedState(devices.mirror)
                                         val lyricFocus = remember { FocusRequester() }
-                                        LaunchedEffect(Unit) { if (lyricsOpen) lyricFocus.requestFocus() }
+                                        LaunchedEffect(Unit) { snapshotFlow { lyricsOpen }.collect { if (it) lyricFocus.requestFocus() } }
                                         // Se cierra con el botón del dock, Ctrl+L o Esc. Solo quedan − / + discretos arriba.
-                                        val sizeHover = remember(hoverEpoch) { MutableInteractionSource() }
+                                        val sizeHover = remember { MutableInteractionSource() }
                                         val sizeHovered by sizeHover.collectIsHoveredAsState()
                                         BoxWithConstraints(Modifier.fillMaxSize()
                                             .focusRequester(lyricFocus).focusable()
@@ -1101,7 +1097,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                     lyricsStore, prefs, lyricsScale[spacious] * 1.12f, bottomInset = DockHeight + 24.dp, about = now)
                                             }
                                             val tools by animateFloatAsState(if (sizeHovered) 1f else .35f, tween(100), label = "tamañoLetra")
-                                            Row(Modifier.align(Alignment.TopEnd).padding(8.dp).hoverable(sizeHover).graphicsLayer { alpha = tools }) {
+                                            Row(Modifier.align(Alignment.TopEnd).padding(8.dp).hoverable(sizeHover).graphicsLayer { alpha = tools * lyricsReveal.progress.coerceIn(0f, 1f) }) {
                                                 TopButton(Icons.Rounded.Remove, "Reducir letra") { changeLyricsScale(spacious, -.1f) }
                                                 TopButton(Icons.Rounded.Add, "Ampliar letra") { changeLyricsScale(spacious, .1f) }
                                             }
@@ -1167,7 +1163,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 mini, customFrame, dockBlurLayer, backdrop, backdropOpacity,
                                 now, if (mirrored == null) player.positionMs else devices.mirror.position, drawing, accent, saved,
                                 mirrored?.shuffle ?: shuffle, mirrored?.let { if (it.loop) LoopMode.All else LoopMode.Off } ?: loopMode,
-                                lyricsOpen, nextMix.takeIf { mirrored == null },
+                                { lyricsOpen }, nextMix.takeIf { mirrored == null },
                                 onToggle = ::playPause, onPrev = ::previous, onNext = ::next, onSwipePrev = ::swipePrevious, onSeek = ::seek,
                                 onShuffle = {
                                     if (currentMirror == null) player.setShuffle(!shuffle) else mobile("shuffle", !currentMirror.shuffle)
@@ -1216,7 +1212,7 @@ internal fun Modifier.subtleHoverScale(source: MutableInteractionSource, amount:
 
 internal fun Modifier.trackLink(action: (() -> Unit)?, label: String? = null): Modifier =
     if (action == null) this else composed {
-        val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+        val source = remember { MutableInteractionSource() }
         pointerHoverIcon(PointerIcon.Hand)
             .clickable(source, null, onClickLabel = label, onClick = action)
             .subtleHoverScale(source)

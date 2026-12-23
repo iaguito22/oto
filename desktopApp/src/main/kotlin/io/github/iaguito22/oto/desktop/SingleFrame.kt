@@ -126,7 +126,7 @@ private fun ResizeGrip(modifier: Modifier, edge: Int, cursor: Int, onResize: (In
 /** Tu cuenta en la cabecera: la foto en un círculo o, sin ella (o mientras llega), la inicial sobre el color de acento. */
 @Composable
 internal fun AccountButton(signedIn: Boolean, name: String, photo: String?, accent: Color, onClick: () -> Unit) {
-    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -189,7 +189,7 @@ internal fun Modifier.captionHole(caption: SingleCaptionZones, control: CaptionH
 /** Minimizar, maximizar y cerrar: tenues y sin fondo; se encienden con el puntero cerca. */
 @Composable
 internal fun SingleWindowControls(accent: Color, maximized: Boolean, minimize: () -> Unit, maximize: () -> Unit, close: () -> Unit) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(Modifier.hoverable(interaction), verticalAlignment = Alignment.CenterVertically) {
         WindowGlyph(Icons.Rounded.Remove, "Minimizar", hovered, accent, minimize)
@@ -202,9 +202,10 @@ internal fun SingleWindowControls(accent: Color, maximized: Boolean, minimize: (
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun WindowGlyph(icon: ImageVector, label: String, revealed: Boolean, glow: Color, onClick: () -> Unit, size: Dp = 30.dp, tint: Color? = null) {
-    val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
     val keyboard = LocalKeyboardNav.current
     val active = hovered || focused && keyboard
     val ink by animateColorAsState(
@@ -213,7 +214,7 @@ internal fun WindowGlyph(icon: ImageVector, label: String, revealed: Boolean, gl
     Box(Modifier.size(size).pointerHoverIcon(PointerIcon.Hand)
         .clickable(interaction, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, label, Modifier.size(size * .56f).subtleHoverScale(interaction, 1.08f), tint = ink)
-        ButtonTip(label, hovered)
+        ButtonTip(label, hovered, pressed)
     }
 }
 
@@ -225,7 +226,7 @@ private fun BoxScope.SingleScrim(label: String, dismiss: () -> Unit) {
             drawRect(Color.Black.copy(.52f), Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out))
         }
         .focusProperties { canFocus = false }
-        .clickable(remember(LocalHoverEpoch.current) { MutableInteractionSource() }, null, onClickLabel = label, onClick = dismiss))
+        .clickable(remember { MutableInteractionSource() }, null, onClickLabel = label, onClick = dismiss))
 }
 
 /** El margen de una hoja: su título y lo que lleve dentro empiezan aquí. */
