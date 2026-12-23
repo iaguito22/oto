@@ -16,12 +16,13 @@ Publicada el 22/12 sin instalar, sin oír y sin probar en un móvil. Todo esto t
 - Fluidez nueva de «Una ventana» (no está en la 2.4.1): falta medirla con fondo vivo y la dedicada, a 144 Hz, tras una mezcla de Club, en Linux y junto con los cambios de tamaño de ventana. Lo medido hasta ahora: `rendimiento.md`.
 - Opciones de Java en Linux (no está en la 2.4.1): arrancar el DEB y el paquete de Arch, con y sin ahorro. El lanzador de Arch solo se ha probado con un Java falso.
 - Cerrar y abrir con cola y con DJ; cortar la red a mitad de canción; recuperar una copia de las listas; «Esta letra no es» y que lo elegido pase al otro aparato.
+- Pasar el DJ (normal y rápido) del móvil al PC y al revés, sonando y en pausa: sigue por donde iba, sin corte y con los botones del DJ. Con tests en el PC; en Android solo compila. Probar también con una 2.4.1 al otro lado.
 - Menú contextual con clics reales en carátula, mini y los tres reproductores modulares: el clic derecho no debe pausar ni dar Me gusta.
 - «Una ventana»: arrastrar las esquinas y reordenar la cola con música; foto de la cuenta real; letra del móvil a tiempo y saltar pulsando una línea. La ventana Letra del modo modular solo compila.
 - Tras un arranque lento (recién encendido el PC, con la gráfica dedicada): esquinas redondas, Snap y cambiar el tamaño sin tirones (#17, no está en la 2.4.1). Probado con un parón simulado de 6 s.
 - Mezclas (no está en la 2.4.1): «Mezclando» entra justo en la marca de la barra, mover la barra a un punto anterior no pierde la mezcla (#10), y la letra de B va a tiempo durante el cruce y después, también al pausar a mitad. Probado con el motor y una salida simulada, no en la app.
 - Cambio de tamaño con la superficie reservada (no está en la 2.4.1): arrastrar bordes y esquinas con el ratón en el PC de Iago (144 Hz), pasar la ventana entre sus dos pantallas con distinta escala, y con fondo vivo. Probado con un arrastre simulado en el portátil.
-- Snap de verdad con el ratón → mini → volver, en mitades y cuartos, y llevar el mini a un borde (no está en la 2.4.1; probado con un ajuste simulado). Arrastrar la ventana desde el margen de arriba, también maximizada.
+- Snap de verdad con el ratón → mini → volver, en mitades y cuartos, y llevar el mini a un borde (no está en la 2.4.1; Iago vio que ya no se deshace solo). Con dos monitores de distinta escala (GL-DESKTOP): que el mini llene su ventana al cruzar de uno a otro; probado con un cambio de escala simulado en un solo monitor. Arrastrar la ventana desde el margen de arriba, también maximizada.
 - Letra sin saltos de píxel y a 120 Hz en el monitor (#15); aire entre paneles maximizada (#13).
 - Fondo vivo: verlo con Wallpaper Engine y con dos monitores; que se cierre tras un minuto tapado y vuelva; espectro con música de verdad.
 - Teclado (no está en la 2.4.1): Espacio sobre un interruptor de Ajustes con el foco de Tab; en varias ventanas, Ctrl+K y escribir con el foco en el reproductor (visto con un guion que no siempre lograba ponérselo).
@@ -50,6 +51,8 @@ Publicada el 22/12 sin instalar, sin oír y sin probar en un móvil. Todo esto t
 - Al abrir el PC no debe salir «sonando en el móvil» si no suena; al pasar la música no debe empezar la cola de nuevo.
 
 **De oído** (el agente no oye)
+- Cruces largos de Club y `phraseRelay` frente a la 2.4.1: oír las parejas dudosas de `scratchpad/revision-dj/oir`. En `m37` la voz de B entra 2,3 s dentro de una frase; en `m12` y `m36` pasan 4,7 y 3,0 s entre una voz y otra.
+- PC sin gráfica para los stems: la separación usa ahora ¼ de los hilos (antes ½), así que el plan puede quedarse sin stems más veces (`oto.mix`: «Descartado por plazo»). Falta medirlo en un PC así.
 - Mezclas nuevas del 22/12: estirado, relevo suave, drop entero, bucle que se abre, voz separada en listas (`dj/mezclas.md`, `dj/voces.md`). Aprobadas por Iago con los pares del motor, no dentro de la app.
 - Corte de la letra con el bucle de la intro de B (#18): `phraseRelay` no actúa ahí, porque el corte de A lo fija `introLoopPlan` con la vuelta de los golpes de B. En 64 relevos medidos con la voz separada, 4 con bucle siguen partiendo una frase (`m47`, `m117`, `m130` y `m145` de `scratchpad/hueco-18/brusco/muestra-buena.txt`).
 - Primera mezcla de cada arranque en el móvil: B ya no debe entrar ~420 ms tarde (`oto.mix`: «B tras saltar err=…», «recuperar WAV→B»).
@@ -79,6 +82,7 @@ Publicada el 22/12 sin instalar, sin oír y sin probar en un móvil. Todo esto t
 - **Audios largos en Android:** ya no se bajan enteros con el DJ o las mezclas, pero falta analizar el final (como `analyzeTail` en el PC): su mezcla de salida es la sencilla. Sin probar en el móvil.
 - **Audios largos en el PC, por ver en la app:** sesión de horas desde la búsqueda, saltar por en medio, pausa larga (la dirección caduca) y la mezcla al final.
 - `PlaylistOrderUiTest` falla a veces con el PC cargado, con un orden distinto cada vez.
+- `PanelAlignmentUiTest.laBibliotecaPlegadaCentraLasCaratulas` falla a veces («faltan carátulas»): `draw` da 300 ms fijos a que carguen. Probablemente baste con esperar a que estén.
 
 ## 3. DJ
 

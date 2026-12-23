@@ -2054,6 +2054,9 @@ class PlaybackService : MediaLibraryService() {
         return null
     }
 
+    /** Traída del ordenador a mitad: no salta a su trozo del DJ rápido, el trozo empieza donde va. */
+    private var adhdStayFor: String? = null
+
     private fun applyAdhdForCurrent(durMs: Long) {
         val item = player.currentMediaItem ?: return
         val d = dj
@@ -2069,7 +2072,9 @@ class PlaybackService : MediaLibraryService() {
             val pos = player.currentPosition
             // Entrando por un fundido (saltar se oiría como un corte) o ya por delante de su trozo (se activó el DJ rápido
             // a mitad de canción, o se reanudó): el trozo cuenta desde aquí y su final se vuelve a elegir en frase.
-            val fromHere = if (crossfade.handingOver) kotlin.math.abs(pos - seg.startMs) > SKIP_TOLERANCE_MS else pos > seg.startMs + SKIP_TOLERANCE_MS
+            val fromHere = if (crossfade.handingOver) kotlin.math.abs(pos - seg.startMs) > SKIP_TOLERANCE_MS
+                else pos > seg.startMs + SKIP_TOLERANCE_MS || item.mediaId == adhdStayFor
+            adhdStayFor = null
             if (crossfade.handingOver || fromHere) {
                 if (fromHere) {
                     val track = djTracks[item.mediaId] ?: item.toHeard().toDjFallbackTrack(durMs)
@@ -2424,8 +2429,11 @@ class PlaybackService : MediaLibraryService() {
             ?.let { DjMode.fromSessionName(it) }
             ?: djMode
         app.player.resetQueueOptions(inDj = true)
+        args.getString(EXTRA_DJ_GENRE)?.let { app.player.useDjGenre(it.ifEmpty { null }) }
         djGenreName = app.player.djGenre.value
         djMode = modeToUse
+        preserveTransferredQueue = false
+        adhdStayFor = trackId.takeIf { args.getBoolean(EXTRA_DJ_STAY) }
         val seed = Track(
             id = trackId,
             title = title,
@@ -3570,6 +3578,7 @@ const val DJ_FULL_ONCE_COMMAND = "io.github.iaguito22.oto.DJ_FULL_ONCE"
 const val DJ_VETO_COMMAND = "io.github.iaguito22.oto.DJ_VETO"
 const val DJ_START_FROM_COMMAND = "io.github.iaguito22.oto.DJ_START_FROM"
 const val EXTRA_DJ_GENRE = "genre"
+const val EXTRA_DJ_STAY = "stay"
 /** En los extras de cada canción del DJ: la tanda que pinchaba al ponerla (ver [io.github.iaguito22.oto.dj.Dj.tanda]). */
 const val DJ_TANDA = "oto_dj_tanda"
 const val DJ_REASON = "oto_dj_reason"

@@ -37,6 +37,7 @@ class MobileConnection(private val app: OtoApp) {
                 .put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()/audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)).put("index", queue.indexOfFirst { it.index == s.index }).put("shuffle", player.localShuffleEnabled()).put("loop", player.localLoopMode.value != LoopMode.Off)
                 .put("wholeTracks", player.localWholeTracks.value)
                 .put("radioSeed", player.localRadioSeed())
+                .put("djGenre", if (player.localSource.value?.kind == "DJ") player.djGenre.value.orEmpty() else null)
         }
         override suspend fun like() { player.localState.value.toHeard()?.let { app.prefs.toggleLike(it) } }
         override fun toggle() = player.here { player.toggle() }
@@ -58,6 +59,7 @@ class MobileConnection(private val app: OtoApp) {
             player.here { player.remove(entry.index) }
         }
         override fun dj(mode: DjMode) = player.here { player.playDj(mode) {} }
+        override fun continueDj(mode: DjMode, genre: String?) = player.continueDj(mode, genre)
         override fun addToQueue(song: SongItem, next: Boolean) = player.here { if (next) player.playNext(song) else player.enqueue(song) }
         override fun setPlaying(on: Boolean) = player.setLocalPlaying(on)
         override fun volume(value: Float) {

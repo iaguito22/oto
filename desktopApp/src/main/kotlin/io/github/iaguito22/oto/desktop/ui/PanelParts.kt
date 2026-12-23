@@ -12,6 +12,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -31,11 +32,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -52,12 +56,31 @@ import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 import io.github.iaguito22.oto.desktop.LocalKeyboardNav
+import io.github.iaguito22.oto.desktop.subtleHoverScale
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 
-/**
- * Botón redondo del panel «Ahora suena». Siempre con fondo: en ese panel, lo que se pulsa lleva fondo y lo que solo
- * informa, no. Con [fill] va relleno del acento (algo encendido).
- */
+/** Las acciones de fila conservan el gesto de los enlaces y muestran también el foco de teclado. */
+@Composable
+internal fun Modifier.iconAction(onClick: () -> Unit, label: String? = null): Modifier {
+    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val alpha by animateFloatAsState(
+        when {
+            pressed -> .16f
+            focused && LocalKeyboardNav.current -> .14f
+            hovered -> .085f
+            else -> 0f
+        }, tween(90), label = "iconAction",
+    )
+    return background(Color.White.copy(alpha = alpha))
+        .pointerHoverIcon(PointerIcon.Hand)
+        .clickable(source, null, onClickLabel = label, onClick = onClick)
+        .subtleHoverScale(source)
+}
+
+/** Solo [fill] indica un estado activo y conserva su fondo en reposo. */
 @Composable
 internal fun PanelIconButton(icon: ImageVector, label: String, size: Dp = 38.dp, fill: Color? = null, onClick: () -> Unit) {
     val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
@@ -67,10 +90,9 @@ internal fun PanelIconButton(icon: ImageVector, label: String, size: Dp = 38.dp,
     val lit = hovered || focused && LocalKeyboardNav.current
     val glow by animateFloatAsState(if (lit) 1f else 0f, tween(90), label = "panelButton")
     val scale by animateFloatAsState(if (pressed) .9f else if (lit) 1.05f else 1f, spring(.55f, 1100f), label = "panelButtonScale")
-    val background = fill?.let { lerp(it, Color.White, .14f * glow) } ?: Color.White.copy(alpha = .10f + .08f * glow)
+    val background = fill?.let { lerp(it, Color.White, .14f * glow) } ?: Color.White.copy(alpha = .085f * glow)
     Box(
         Modifier.size(size).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(background)
-            .border(1.dp, Color.White.copy(alpha = if (fill != null) 0f else .10f + .06f * glow), CircleShape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(source, null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -104,6 +126,7 @@ internal val BackRowHeight = 36.dp
  * Tarjeta de la siguiente canción, con la mezcla que toca. Sin [active] es una fila normal, con la misma composición:
  * así un arrastre que cruza la tarjeta no se corta. Con [expanded] a false (mientras se reordena la cola) queda
  * a la altura de una fila normal: con alturas distintas, dos filas se intercambiarían sin parar.
+ * Con el ratón encima (o el foco) se aclara la tarjeta entera; la fila de dentro no pinta su propio marco.
  */
 @Composable
 internal fun NextUpCard(accent: Color, active: Boolean, expanded: Boolean, mix: DesktopPlayerConnection.NextMix?, modifier: Modifier = Modifier,
@@ -111,7 +134,13 @@ internal fun NextUpCard(accent: Color, active: Boolean, expanded: Boolean, mix: 
     val shape = RoundedCornerShape(16.dp)
     val enter = fadeIn(tween(100)) + expandVertically(spring(.82f, 800f))
     val exit = fadeOut(tween(70)) + shrinkVertically(tween(90))
-    Column(modifier.fillMaxWidth().then(if (active) Modifier.clip(shape).background(accent.copy(alpha = .13f)).border(1.dp, accent.copy(alpha = .26f), shape) else Modifier)) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val lit by animateFloatAsState(if (active && (hovered || focused)) 1f else 0f, tween(160), label = "nextUpHover")
+    val card = if (active) Modifier.clip(shape).background(accent.copy(alpha = .13f)).background(Color.White.copy(alpha = .05f * lit))
+        .border(1.dp, accent.copy(alpha = .26f + .14f * lit), shape) else Modifier
+    Column(modifier.fillMaxWidth().hoverable(interaction).onFocusChanged { focused = it.hasFocus }.then(card)) {
         AnimatedVisibility(active && expanded, enter = enter, exit = exit) {
             Text("Siguiente", style = OtoType.label.copy(fontSize = 11.5.sp), color = lerp(accent, Color.White, .35f),
                 modifier = Modifier.padding(start = 8.dp, top = 6.dp))

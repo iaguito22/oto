@@ -88,14 +88,17 @@ class BackCornerUiTest {
         return image
     }
 
-    /** Dónde empieza el círculo del botón, en dp: buscando el primer salto de color desde la izquierda y desde arriba. */
+    /** En reposo solo se ve la flecha. Su centro queda a 17 dp de cada borde del botón. */
     private fun corner(image: Image, density: Float): Pair<Float, Float> {
         val b = Bitmap.makeFromImage(image)
-        fun lum(x: Int, y: Int) = b.getColor(x, y).let { (it shr 16 and 255) + (it shr 8 and 255) + (it and 255) }
-        fun edge(at: (Int) -> Int) = (4..(70 * density).toInt()).firstOrNull { abs(at(it) - at(it - 1)) > 14 } ?: -1
-        val left = edge { lum(it, (32 * density).toInt()) }
-        val top = edge { lum(left + (17 * density).toInt(), it) }
-        return left / density to top / density
+        val area = (10 * density).toInt() until (53 * density).toInt()
+        fun ink(x: Int, y: Int) = b.getColor(x, y).let { (it shr 16 and 255) + (it shr 8 and 255) + (it and 255) > 360 }
+        fun edge(hasInk: (Int) -> Boolean): Float {
+            val first = area.firstOrNull(hasInk) ?: return -1f
+            val last = area.last(hasInk)
+            return (first + last + 1) / (2 * density) - 17f
+        }
+        return edge { x -> area.any { y -> ink(x, y) } } to edge { y -> area.any { x -> ink(x, y) } }
     }
 
     /** Qué parte de la página cambia entre dos capturas (0..1), sin contar el botón. */

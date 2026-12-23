@@ -3,15 +3,27 @@ package io.github.iaguito22.oto.desktop.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -20,6 +32,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -29,9 +43,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.iaguito22.oto.Heard
+import io.github.iaguito22.oto.desktop.LocalHoverEpoch
+import io.github.iaguito22.oto.desktop.LocalKeyboardNav
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 
 // Piezas que comparten las pantallas de listas, álbumes y artistas, los diálogos de la biblioteca y los paneles de cuenta e importar.
+
+/**
+ * Pulsar una carátula con su título debajo, en una fila que se desplaza. Con el ratón encima (o el foco del teclado) sale
+ * un fondo redondeado que sobresale [Bleed] por cada lado, con las esquinas paralelas a las de la carátula; no ocupa sitio.
+ * La `LazyRow` lleva `bleed()` y ese mismo relleno a los lados, para no cortarlo en la primera.
+ */
+internal fun Modifier.coverClick(onClick: () -> Unit): Modifier = composed {
+    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val focused by source.collectIsFocusedAsState()
+    val lit = animateFloatAsState(if (hovered || focused && LocalKeyboardNav.current) 1f else 0f, tween(100), label = "coverHover")
+    drawBehind {
+        val a = lit.value
+        if (a > .001f) {
+            val out = Bleed.toPx()
+            drawRoundRect(Color.White.copy(alpha = .07f * a), Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out), CornerRadius(CoverRadius.toPx() + out))
+        }
+    }.pointerHoverIcon(PointerIcon.Hand).clickable(source, null, role = Role.Button, onClick = onClick)
+}
 
 /** Una lista, un álbum o un artista: volver (y [top] a la derecha) se queda arriba y [content] se desplaza debajo. */
 @Composable

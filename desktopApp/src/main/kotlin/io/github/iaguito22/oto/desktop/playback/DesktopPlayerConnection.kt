@@ -826,7 +826,7 @@ class DesktopPlayerConnection(
         scope.launch {
             prefs.djMode.collect { mode ->
                 savedDjMode = mode
-                if (dj == null) _djMode.value = mode
+                if (!_djActive.value) _djMode.value = mode
             }
         }
         scope.launch {
@@ -2546,6 +2546,7 @@ class DesktopPlayerConnection(
         _djMode.value = savedDjMode
         djGeneration.incrementAndGet()
         dj = null
+        resumeDj = null
         djReplenishJob?.cancel()
         djReplenishJob = null
         manualQueueEntries.clear()
@@ -2591,7 +2592,20 @@ class DesktopPlayerConnection(
     fun playDjFrom(song: SongItem, mode: DjMode = savedDjMode, onFail: () -> Unit = {}) =
         startDjSession(mode.sessionMode, seed = song, onFail = onFail)
 
-    private fun startDjSession(mode: DjMode, seed: SongItem?, onFail: () -> Unit) {
+    /**
+     * Lo que suena era del DJ del otro aparato: sigue el DJ aquí desde esa canción, sin cargarla otra vez ni moverla.
+     * Lo que venía detrás lo elige la sesión nueva. [genre]: ver [io.github.iaguito22.oto.remote.LinkPlayer.continueDj].
+     */
+    internal fun continueDj(mode: DjMode, genre: String?) {
+        val song = djIndexGate.locked { songQueue.getOrNull(currentIndex) } ?: return
+        startDjSession(mode.sessionMode, song, adopt = true, genre = if (genre == null) savedGenre else genre.ifEmpty { null }) {}
+    }
+
+    /**
+     * [whole]: la primera del DJ rápido suena entera (se pidió antes de retomarlo). [adopt]: [seed] ya está puesta y no se
+     * toca; el modo y el género solo valen para esta sesión.
+     */
+    private fun startDjSession(mode: DjMode, seed: SongItem?, whole: Boolean = false, adopt: Boolean = false, genre: String? = savedGenre, onFail: () -> Unit) {
         val gen = djGeneration.incrementAndGet()
         scope.launch {
             val mood = _djMood.value
@@ -2608,9 +2622,10 @@ class DesktopPlayerConnection(
                     memory = Memory(File(OtoDirs.filesDir, "dj.json")),
                     scope = scope,
                     mood = mood,
-                    mode = mode,
+                    // Al adoptarla, el DJ rápido se pone después ([setDjMode]), que sabe entrar a mitad de canción.
+                    mode = if (adopt) DjMode.Club else mode,
                     log = { Timber.tag("dj").d(it) },
-                    genre = resolveGenre(savedGenre),
+                    genre = resolveGenre(genre),
                     genreOf = { t -> known.genreOf(t, profile) },
                     analysisCache = analysisCache,
                     // Con la letra sabe si la entrante entra sin voz (y entonces se puede estirar hasta el 8 %).
@@ -2626,7 +2641,8 @@ class DesktopPlayerConnection(
             djMutex.withLock {
                 if (djGeneration.get() != gen) return@withLock
                 first = if (seed != null) newDj.startFrom(seed.toTrack(), playSeedFirst = true) else newDj.start()
-                if (first != null) {
+                // Adoptada, los botones salen ya; la cola se rellena después.
+                if (first != null && !adopt) {
                     nextUp = newDj.fillNextUp()
                 }
             }
@@ -2636,33 +2652,48 @@ class DesktopPlayerConnection(
                 return@launch
             }
             if (djGeneration.get() != gen) return@launch
-            prefs.setDjMode(mode)
+            if (!adopt) prefs.setDjMode(mode)
             djIndexGate.locked {
                 if (djGeneration.get() != gen) return@locked
+                if (adopt) {
+                    val now = songQueue.getOrNull(currentIndex) ?: return@locked
+                    // Cambió mientras se montaba: se sigue desde la nueva.
+                    if (now.id != startedTrack.id) { startDjSession(mode, now, adopt = true, genre = genre, onFail = onFail); return@locked }
+                    cancelCrossfade()
+                }
                 stopRadio()
                 stopAutoplay()
                 djReplenishJob?.cancel()
                 djReplenishJob = null
                 manualQueueEntries.clear()
                 resetMixChoice()
-                _djGenre.value = savedGenre
+                _djGenre.value = genre
                 dj = newDj
                 _djActive.value = true
-                _djMode.value = mode
+                _djMode.value = newDj.mode
                 _djFullOnce.value = false
                 fullOnceTrackId = null
                 originalQueue = null
                 currentListId = null
                 applyLoopMode(LoopMode.Off)
-                _source.value = Source("DJ", mode.sessionName)
+                _source.value = Source("DJ", newDj.mode.sessionName)
                 djTandas.clear()
                 newDj.noteTanda(startedTrack.id)
                 noteTandas(nextUp)
                 _djNextUp.value = nextUp
+                if (adopt) {
+                    songQueue = songQueue.take(currentIndex + 1).toMutableList()
+                    syncQueueFlow()
+                    djRefillAttempts = 0
+                    showTandaOf(newDj, startedTrack.id)
+                    if (mode != newDj.mode) setDjMode(mode, temporary = true, stay = true) else maybeReplenishQueue()
+                    return@locked
+                }
                 songQueue = (listOf(startedTrack.toSong()) + nextUp.map { it.track.toSong() }).toMutableList()
                 currentIndex = 0
                 syncQueueFlow()
                 startCurrentTrack()
+                if (whole) playDjFullOnce()
                 djRefillAttempts = 0
                 prefetchDjLyrics(nextUp.map { it.track })
                 if (nextUp.isEmpty()) scope.launch { maybeReplenishQueue() }
@@ -2672,6 +2703,7 @@ class DesktopPlayerConnection(
 
     /** Anula el recorte ADHD solo para la pista actual sin apagar el modo rápido. */
     fun playDjFullOnce() {
+        if (resumeDj != null) { _djFullOnce.value = true; return }
         val activeDj = dj ?: return
         val cur = songQueue.getOrNull(currentIndex) ?: return
         fullOnceTrackId = cur.id
@@ -3140,6 +3172,7 @@ class DesktopPlayerConnection(
 
     /** Salta el ambiente que pincha el DJ: limpia la cola futura y pasa al instante a otra tanda lejos de esta. */
     fun skipDjTanda() {
+        if (resumeDj != null) return next()
         val activeDj = dj ?: return
         val gen = djGeneration.incrementAndGet()
         djReplenishJob?.cancel()
@@ -3196,13 +3229,26 @@ class DesktopPlayerConnection(
         }
     }
 
-    fun setDjMode(requestedMode: DjMode, temporary: Boolean = false) {
+    /** [stay]: la canción que suena no salta a su trozo del DJ rápido; el trozo empieza donde va. */
+    fun setDjMode(requestedMode: DjMode, temporary: Boolean = false, stay: Boolean = false) {
         val mode = requestedMode.sessionMode
         _djMode.value = mode
         if (!temporary) {
             savedDjMode = mode
             scope.launch { prefs.setDjMode(mode) }
         }
+        val pending = djIndexGate.locked {
+            val before = resumeDj ?: return@locked false
+            if (before != mode) {
+                resumeDj = mode
+                _djFullOnce.value = false
+                _source.value = Source("DJ", mode.sessionName)
+                // Ya se estaba montando con el modo de antes.
+                if (_state.value.playing) resumeDjSession()
+            }
+            true
+        }
+        if (pending) return
         val activeDj = dj ?: return
         if (activeDj.mode == mode) return
         cancelCrossfade()
@@ -3227,7 +3273,7 @@ class DesktopPlayerConnection(
                 if (mode == DjMode.Adhd && cur != null && dur > 0L && fullOnceTrackId != cur.id) {
                     val base = activeDj.adhdSegment(cur.toTrack(), dur, fadeMs, sectionsOf(cur.id), analysisCache.get(cur.id))
                     // Ya va por delante de su trozo: se queda donde está y solo se elige su salida (en frase).
-                    if (base != null && pos0 > base.startMs) {
+                    if (base != null && (stay || pos0 > base.startMs)) {
                         activeDj.adhdSegment(
                             cur.toTrack(), dur, fadeMs, sectionsOf(cur.id), analysisCache.get(cur.id),
                             fixedStartMs = pos0, minFadeStartMs = pos0 + AdhdPlanner.LIVE_EXIT_LEAD_MS,
@@ -3617,7 +3663,7 @@ class DesktopPlayerConnection(
 
     override fun next() {
         // Del DJ solo se guarda la canción: la siguiente la elige una sesión nueva.
-        resumeDj?.let { mode -> resumeDj = null; playDj(mode) {}; return }
+        resumeDj?.let { mode -> playDj(mode) { _state.update { it.copy(playing = false, buffering = false) } }; return }
         cancelCrossfade()
         recordPlayProgress(completed = false)
         // Con bucle, detrás de la última vuelve la primera, igual que cuando acaba sola (no se pone una radio).
@@ -3908,16 +3954,18 @@ class DesktopPlayerConnection(
         topUpRadio()
     }
 
-    /** La sesión del DJ que sonaba al cerrar: vuelve a empezar desde su canción cuando le das al play. */
+    /**
+     * La sesión del DJ que sonaba al cerrar: vuelve a empezar desde su canción cuando le das al play. Sigue aquí hasta
+     * que la nueva está montada (tarda unos segundos): cerrar Oto en ese rato guardaba una cola «DJ» sin DJ.
+     */
     @Volatile private var resumeDj: DjMode? = null
 
     private fun resumeDjSession() {
         val mode = resumeDj ?: return
         val song = songQueue.getOrNull(currentIndex) ?: return
-        resumeDj = null
         _state.update { it.copy(playing = true, buffering = true) }
         // Sin conexión no hay sesión, pero la canción puede estar guardada.
-        playDjFrom(song, mode) { djIndexGate.locked { if (dj == null && _state.value.id == song.id) startCurrentTrack(initialPositionMs = resumeAtMs) } }
+        startDjSession(mode.sessionMode, song, whole = _djFullOnce.value) { djIndexGate.locked { if (dj == null && _state.value.id == song.id) startCurrentTrack(initialPositionMs = resumeAtMs) } }
     }
 
     /** Lo que hay puesto, para volver a encontrarlo al abrir Oto. Null si no hay nada. */
@@ -3950,7 +3998,12 @@ class DesktopPlayerConnection(
         currentListId = saved.listId
         _shuffle.value = saved.shuffle
         applyLoopMode(when (saved.repeatMode) { 1 -> LoopMode.One; 2 -> LoopMode.All; else -> LoopMode.Off })
-        _source.value = saved.source
+        // Versiones anteriores podían guardar «DJ» sin su modo. Con una sola canción era el DJ arrancando y se retoma; con más,
+        // la sesión ya se había perdido y es una cola normal.
+        val lostDj = saved.source?.takeIf { saved.djMode == null && it.kind == "DJ" }
+        val djMode = (saved.djMode ?: lostDj?.takeIf { saved.songs.size == 1 }
+            ?.let { s -> DjMode.fromSessionTitle(s.title) ?: savedDjMode })?.sessionMode
+        _source.value = if (djMode != null) Source("DJ", djMode.sessionName) else saved.source.takeIf { lostDj == null }
         radio = saved.radioSeed?.let(::newRadio)
         autoIds += saved.auto
         if (radio == null) {
@@ -3958,8 +4011,9 @@ class DesktopPlayerConnection(
             originalQueue = saved.original.mapNotNull(byId::get).ifEmpty { songQueue.filter { it.id !in autoIds } }
             ages = List(originalQueue!!.size) { null }
         }
-        resumeDj = saved.djMode
-        resumeAtMs = if (saved.djMode != null) 0L else saved.positionMs
+        resumeDj = djMode
+        if (djMode != null) { _djActive.value = true; _djMode.value = djMode }
+        resumeAtMs = if (djMode != null) 0L else saved.positionMs
         currentTrackStartOffsetMs = resumeAtMs
         wantPlay = false
         syncQueueFlow()
@@ -3990,6 +4044,12 @@ class DesktopPlayerConnection(
         resumeAtMs = initialPositionMs
         wantPlay = playWhenReady
         resumeDj = null
+        // Empieza una canción sin sesión del DJ (traída del otro aparato, o no se pudo retomar): deja de anunciarse, o el
+        // panel diría «DJ» sin los botones del DJ ni «Mezclas | Enteras».
+        if (dj == null) {
+            if (_djActive.value) { _djActive.value = false; _djMode.value = savedDjMode }
+            if (_source.value?.kind == "DJ") _source.value = null
+        }
         if (recoveringId != song.id) recoveringId = null
         val durGuess = (song.duration ?: 0).takeIf { it > 0 }?.times(1000L) ?: 0L
         val activeDj = dj

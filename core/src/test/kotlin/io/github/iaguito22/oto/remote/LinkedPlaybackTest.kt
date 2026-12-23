@@ -13,10 +13,13 @@ class LinkedPlaybackTest {
     private class Player : LinkPlayer {
         val sessions = mutableListOf<DjMode>()
         override fun dj(mode: DjMode) { sessions += mode }
+        val continued = mutableListOf<Pair<DjMode, String?>>()
+        override fun continueDj(mode: DjMode, genre: String?) { continued += mode to genre }
+        var source: Source? = null
         var ready=false;var playingState=false;var position=0L;var repeat=false
         var added: SongItem? = null; var nextAdded = false
         override fun snapshot()=JSONObject().put("id","song").put("duration",100000).put("buffering",!ready)
-        override fun replace(songs:List<SongItem>,index:Int,positionMs:Long,shuffled:Boolean,manual:Set<Int>,radioSeed:String?,source:Source?) { ready=true;playingState=false }
+        override fun replace(songs:List<SongItem>,index:Int,positionMs:Long,shuffled:Boolean,manual:Set<Int>,radioSeed:String?,source:Source?) { this.source=source;ready=true;playingState=false }
         override fun setPlaying(on:Boolean){playingState=on}
         override fun seek(ms:Long){position=ms}
         override fun loop(on:Boolean){repeat=on}
@@ -42,6 +45,21 @@ class LinkedPlaybackTest {
             link.execute(JSONObject().put("action", "dj").put("mode", mode))
         }
         assertEquals(listOf(DjMode.Club, DjMode.Adhd, DjMode.Club, DjMode.Club, DjMode.Club), player.sessions)
+    }
+
+    @Test fun elDjSeRecibeComoColaYLuegoSeRetoma() = runBlocking {
+        val player = Player()
+        fun transfer(source: Source) = JSONObject().put("action", "transfer").put("state", JSONObject().put("id", "song")
+            .put("queue", JSONArray().put(JSONObject().put("id", "song").put("title", "Canción").put("artist", "Artista")))
+            .put("sourceKind", source.kind).put("sourceTitle", source.title))
+        LinkedPlayback(player).execute(transfer(Source("Tu lista", "rock")))
+        assertEquals(Source("Tu lista", "rock"), player.source)
+        LinkedPlayback(player).execute(transfer(Source("DJ", DjMode.Club.sessionName)))
+        assertNull("no se anuncia hasta que la sesión está en marcha", player.source)
+        LinkedPlayback(player).execute(transfer(Source("DJ", DjMode.Adhd.sessionName)).also { it.getJSONObject("state").put("djGenre", "Rock") })
+        // Un título que no se conoce (otra versión) no rompe el traspaso.
+        LinkedPlayback(player).execute(transfer(Source("DJ", "Otro")).also { it.getJSONObject("state").put("djGenre", "") })
+        assertEquals(listOf(DjMode.Club to null, DjMode.Adhd to "Rock", DjMode.Club to ""), player.continued)
     }
 
     @Test fun queueActionsDoNotChangeSavedLoop() = runBlocking {

@@ -7,6 +7,8 @@ import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import io.github.iaguito22.oto.desktop.LocalKeyboardNav
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.hoverable
@@ -543,7 +545,8 @@ internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,la
     val pressed by interaction.collectIsPressedAsState()
     val scale = animateFloatAsState(if(hovered && enabled) 1.12f else 1f,Motion.hover(),label="hover")
     val press = animateFloatAsState(if(pressed && enabled) .82f else 1f,if(pressed) Motion.press() else Motion.release(),label="press")
-    val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(90), label = "actionHover")
+    val focused by interaction.collectIsFocusedAsState()
+    val highlight = animateFloatAsState(if (enabled && (hovered || focused && LocalKeyboardNav.current)) .085f else 0f, tween(90), label = "actionHover")
     Box(modifier.size(size).drawBehind { val a = highlight.value; if (a > 0.001f) drawCircle(tint.copy(alpha = a)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
         Icon(icon,label,Modifier.size(18.dp).graphicsLayer { val s = scale.value * press.value; scaleX=s; scaleY=s },tint=tint)
         if(tip) ButtonTip(label,hovered && enabled,pressed)

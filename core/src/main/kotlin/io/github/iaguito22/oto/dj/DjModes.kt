@@ -25,6 +25,9 @@ enum class DjMode(val label: String) {
     val sessionName: String get() = if (this == Normal) "Mezcla para ti" else label
 
     companion object {
+        /** El modo de una sesión por el título con que se enseña ([sessionName]): es lo que viaja entre aparatos y se guarda. */
+        fun fromSessionTitle(title: String?): DjMode? = entries.firstOrNull { it.sessionName == title }?.sessionMode
+
         fun fromSessionName(name: String?): DjMode? = entries.firstOrNull { it.name == name }?.sessionMode
     }
 }

@@ -319,6 +319,7 @@ internal fun QueuePane(
                 }) {
                     QueueRowDesktop(
                         refined = refined,
+                        inCard = asNext,
                         movable = movable,
                         index = origIdx + 1,
                         title = entry.title,
@@ -483,6 +484,8 @@ private fun MixBadgeDesktop(
 @Composable
 private fun QueueRowDesktop(
     refined: Boolean = false,
+    /** Dentro de la tarjeta «Siguiente»: al pasar el ratón se aclara la tarjeta y la fila no pinta fondo ni borde. */
+    inCard: Boolean = false,
     movable: Boolean = false,
     index: Int,
     title: String,
@@ -502,6 +505,7 @@ private fun QueueRowDesktop(
     val isHovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
     val hoverAmount by animateFloatAsState(if(isHovered || focused)1f else 0f,tween(160),label="queueHover")
+    val frameAmount = if (inCard) 0f else hoverAmount
     val dragAmount by animateFloatAsState(if(isDragging)1f else 0f,tween(140),label="queueLift")
 
     LaunchedEffect(artwork, thumbPixels) {
@@ -528,13 +532,13 @@ private fun QueueRowDesktop(
                     listOf(accent.copy(alpha = if(refined).15f else .32f), accent.copy(alpha = if(refined).05f else .14f)),
                 )
                 else Brush.horizontalGradient(
-                    listOf(Color.White.copy(alpha = (if(refined)0f else .03f) + .07f*hoverAmount), Color.White.copy(alpha = (if(refined)0f else .03f) + .03f*hoverAmount)),
+                    listOf(Color.White.copy(alpha = (if(refined)0f else .03f) + .07f*frameAmount), Color.White.copy(alpha = (if(refined)0f else .03f) + .03f*frameAmount)),
                 ),
             )
             .border(
                 1.dp,
                 if (isCurrent) accent.copy(alpha = if(refined).20f else .50f)
-                else Color.White.copy(alpha = .20f*hoverAmount),
+                else Color.White.copy(alpha = .20f*frameAmount),
                 RowShape,
             )
             .pointerHoverIcon(PointerIcon.Hand)
@@ -619,8 +623,7 @@ private fun QueueRowDesktop(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (refined) .10f else 0f))
-                    .trackLink(onRemove, "Quitar"),
+                    .iconAction(onRemove, "Quitar"),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(MobileIcons.close, "Quitar", tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(16.dp))

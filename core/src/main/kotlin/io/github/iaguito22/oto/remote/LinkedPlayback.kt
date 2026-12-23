@@ -46,6 +46,11 @@ interface LinkPlayer {
     fun setPlaying(on: Boolean)
     /** Empieza la mezcla del DJ en este dispositivo. */
     fun dj(mode: DjMode) {}
+    /**
+     * La cola recibida era del DJ: sigue pinchando aquí desde la canción que hay puesta, sin tocarla. [genre]: al que se
+     * ceñía («»: todo lo tuyo); null si el otro no lo dijo (2.4.1 y anteriores).
+     */
+    fun continueDj(mode: DjMode, genre: String?) {}
 }
 
 /** Lo que suena en el otro dispositivo, leído de su estado periódico. */
@@ -102,8 +107,12 @@ class LinkedPlayback(private val player: LinkPlayer) {
                 val queue = state.getJSONArray("queue")
                 require(queue.length() in 1..10000)
                 val songs = List(queue.length()) { queue.getJSONObject(it).toHeard().toSong() }
+                // Viaja la cola, no la sesión del DJ: llega como cola normal y se anuncia «DJ» cuando la de aquí está en marcha.
+                val from = state.transferredSource()
+                val dj = from?.takeIf { it.kind == "DJ" }?.let { DjMode.fromSessionTitle(it.title) ?: DjMode.Club }
+                val source = from.takeIf { dj == null }
                 player.replace(songs, state.optInt("index").coerceIn(songs.indices), state.optLong("position"), state.optBoolean("shuffle"),
-                    queue.manualQueueIndices(), state.textOrNull("radioSeed"), state.transferredSource())
+                    queue.manualQueueIndices(), state.textOrNull("radioSeed"), source)
                 withTimeout(12_000) {
                     while (true) {
                         val now = player.snapshot()
@@ -114,6 +123,7 @@ class LinkedPlayback(private val player: LinkPlayer) {
                 player.seek(state.optLong("position"))
                 player.loop(state.optBoolean("loop"))
                 player.setPlaying(state.optBoolean("playing"))
+                if (dj != null) player.continueDj(dj, if (state.has("djGenre")) state.text("djGenre") else null)
             }
             else -> error("Orden no compatible")
         }

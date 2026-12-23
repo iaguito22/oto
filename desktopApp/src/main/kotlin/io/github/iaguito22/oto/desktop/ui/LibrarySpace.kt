@@ -475,7 +475,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                         })
                     if(state.query.isNotBlank())IconButton(onClick={menu.onQuery("")}){Icon(MobileIcons.close,"Limpiar búsqueda",Modifier.size(17.dp))}
                 }
-                Box(Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha=.045f)),contentAlignment=Alignment.Center) {
+                Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
                     HoverAction(Icons.Rounded.Devices,"Dispositivos",onClick=onDevices,tint=Color.White.copy(alpha=.55f))
                 }
                 }
@@ -920,7 +920,8 @@ private fun KickAction(icon:androidx.compose.ui.graphics.vector.ImageVector,labe
         size=32.dp,modifier=Modifier.graphicsLayer { translationX=kick.value })
 }
 
-private val ArtShape = RoundedCornerShape(13.dp)
+internal val CoverRadius = 13.dp
+private val ArtShape = RoundedCornerShape(CoverRadius)
 private val CardShape = RoundedCornerShape(15.dp)
 
 /** Dentro de «Una ventana» no hay barra lateral y su ancho no decide nada: medirlo aquí rehacía la biblioteca entera en cada paso al arrastrar un borde. */

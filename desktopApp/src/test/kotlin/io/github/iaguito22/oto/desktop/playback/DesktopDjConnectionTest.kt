@@ -14,6 +14,12 @@ import io.github.iaguito22.oto.dj.Plays
 import io.github.iaguito22.oto.dj.Track
 import io.github.iaguito22.oto.dj.toTrack
 import io.github.iaguito22.oto.lyrics.LyricsStore
+import io.github.iaguito22.oto.playback.ResumeState
+import io.github.iaguito22.oto.playback.Source
+import io.github.iaguito22.oto.remote.LinkPlayer
+import io.github.iaguito22.oto.remote.LinkedPlayback
+import io.github.iaguito22.oto.remote.toJson
+import io.github.iaguito22.oto.toHeard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -199,6 +205,163 @@ class DesktopDjConnectionTest {
             "La cola futura tras skipDjTanda debe reflejar los nuevos nextUp",
             after.queue.startsWith(after.picks),
         )
+    }
+
+    /** El panel se titula con el origen y pinta los botones con la sesión: si no van a la par, no sale ninguno (Iago, 23/12). */
+    private fun DesktopPlayerConnection.assertDj(on: Boolean) {
+        assertEquals("sesión del DJ", on, djActive.value)
+        assertEquals("origen DJ", on, source.value?.kind == "DJ")
+    }
+
+    @Test
+    fun `lo que llega del movil sin la sesion no se presenta como DJ`() = withSeededPlayer { player, songs ->
+        player.prepareTransfer(songs.take(3), 0, 0, false, source = Source("DJ", DjMode.Club.sessionName))
+        player.assertDj(false)
+        assertEquals(songs.take(3).map { it.id }, player.queue.value.map { it.id })
+    }
+
+    /** El móvil manda su DJ con «transfer», como hace también la 2.4.1 (sin género). */
+    private fun transferDj(mode: DjMode, playing: Boolean, genre: String? = null, check: suspend (DesktopPlayerConnection, List<SongItem>, () -> Int) -> Unit) =
+        withSeededPlayer { player, songs ->
+            val wav = java.io.ByteArrayOutputStream().also { out ->
+                val format = javax.sound.sampled.AudioFormat(48000f, 16, 1, true, false)
+                javax.sound.sampled.AudioInputStream(java.io.ByteArrayInputStream(ByteArray(96_000 * 90)), format, 48000L * 90)
+                    .use { javax.sound.sampled.AudioSystem.write(it, javax.sound.sampled.AudioFileFormat.Type.WAVE, out) }
+            }.toByteArray()
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/audio") { ex -> ex.sendResponseHeaders(200, wav.size.toLong()); ex.responseBody.use { it.write(wav) } }
+            server.start()
+            val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+            player.resolveStream = { id, _ ->
+                asked += id
+                Result.success(io.github.iaguito22.oto.playback.InnerTubeXPlayer.Stream("http://127.0.0.1:${server.address.port}/audio", emptyMap(), "PRUEBA", 3600, false, 0, false,
+                    -2.0, wav.size.toLong(), io.github.iaguito22.oto.playback.Quality("mp4a", 128_000, 48_000), 140, null))
+            }
+            val link = object : LinkPlayer {
+                override fun snapshot() = JSONObject().put("id", player.state.value.id).put("buffering", player.state.value.buffering).put("duration", player.state.value.durationMs)
+                override fun replace(songs: List<SongItem>, index: Int, positionMs: Long, shuffled: Boolean, manual: Set<Int>, radioSeed: String?, source: Source?) =
+                    player.prepareTransfer(songs, index, positionMs, shuffled, manual, radioSeed, source)
+                override fun continueDj(mode: DjMode, genre: String?) = player.continueDj(mode, genre)
+                override fun seek(ms: Long) = player.seekTo(ms)
+                override fun loop(on: Boolean) = player.setLoop(on)
+                override fun setPlaying(on: Boolean) = player.setPlaying(on)
+                override fun toggle() = Unit
+                override fun next() = Unit
+                override fun previous() = Unit
+                override fun shuffle(on: Boolean) = Unit
+                override fun queueShuffle(on: Boolean) = Unit
+                override fun queueLoop(on: Boolean) = Unit
+                override fun wholeTracks(on: Boolean) = Unit
+                override fun skip(index: Int) = Unit
+                override fun move(from: Int, to: Int) = Unit
+                override fun remove(index: Int) = Unit
+                override fun addToQueue(song: SongItem, next: Boolean) = Unit
+                override fun volume(value: Float) = Unit
+                override suspend fun like() = Unit
+            }
+            try {
+                val state = JSONObject().put("id", songs[1].id).put("index", 1).put("position", 20_000).put("playing", playing)
+                    .put("sourceKind", "DJ").put("sourceTitle", mode.sessionName).put("djGenre", genre)
+                    .put("queue", JSONArray(songs.take(4).map { it.toHeard().toJson() }))
+                LinkedPlayback(link).execute(JSONObject().put("action", "transfer").put("state", state))
+                check(player, songs) { asked.count { it == songs[1].id } }
+            } finally { player.setPlaying(false); server.stop(0) }
+        }
+
+    private suspend fun DesktopPlayerConnection.awaitDjQueue() {
+        withTimeout(10_000L) { djActive.first { it } }
+        withTimeout(10_000L) { djNextUp.first { it.size == 3 } }
+        assertDj(true)
+        assertEquals(djNextUp.value.map { it.track.id }, queue.value.drop(state.value.index + 1).map { it.id })
+    }
+
+    @Test
+    fun `un DJ traido del movil sigue siendo DJ sin reiniciar la cancion`() = transferDj(DjMode.Club, playing = false) { player, songs, loads ->
+        player.awaitDjQueue()
+        assertEquals(DjMode.Club, player.djMode.value)
+        assertEquals(songs[1].id, player.state.value.id)
+        assertEquals("lo ya sonado sigue detrás", songs[0].id, player.queue.value.first().id)
+        assertEquals(20_000L, player.position())
+        assertFalse(player.state.value.playing)
+        assertEquals("no se vuelve a cargar", 1, loads())
+        // Y es un DJ de verdad: «Otro ambiente» cambia la canción.
+        player.skipDjTanda()
+        withTimeout(10_000L) { player.state.first { it.id != songs[1].id } }
+        player.assertDj(true)
+    }
+
+    @Test
+    fun `el DJ rapido traido sonando no salta ni se corta`() = transferDj(DjMode.Adhd, playing = true, genre = "Rock") { player, songs, loads ->
+        player.awaitDjQueue()
+        assertEquals(DjMode.Adhd, player.djMode.value)
+        assertEquals("Rock", player.djGenre.value)
+        withTimeout(10_000L) { player.adhdSegment.first { it != null } }
+        assertEquals(songs[1].id, player.state.value.id)
+        assertTrue(player.state.value.playing)
+        assertEquals(1, loads())
+        assertTrue("sigue por donde iba: ${player.position()}", player.position() in 19_500L..32_000L)
+    }
+
+    @Test
+    fun `el DJ guardado sale con sus botones y se puede guardar mientras arranca`() = withSeededPlayer { player, songs ->
+        val saved = ResumeState(listOf(songs.first().toHeard()), 0, 0, djMode = DjMode.Adhd, source = Source("DJ", DjMode.Adhd.sessionName))
+        assertTrue(player.restore(saved))
+        player.assertDj(true)
+        assertEquals(DjMode.Adhd, player.djMode.value)
+        player.setPlaying(true)
+        // La sesión tarda en montarse: cerrar Oto en ese rato guardaba una cola «DJ» sin DJ.
+        assertEquals(DjMode.Adhd, player.resumeState()?.djMode)
+        withTimeout(10_000L) { player.djNextUp.first { it.size == 3 } }
+        player.assertDj(true)
+        assertEquals(songs.first().id, player.state.value.id)
+    }
+
+    @Test
+    fun `los botones del DJ guardado funcionan antes de darle al play`() = withSeededPlayer { player, songs ->
+        player.restore(ResumeState(listOf(songs.first().toHeard()), 0, 0, djMode = DjMode.Club, source = Source("DJ", DjMode.Club.sessionName)))
+        player.setDjMode(DjMode.Adhd, temporary = true)
+        assertEquals(DjMode.Adhd, player.resumeState()?.djMode)
+        assertEquals(DjMode.Adhd.sessionName, player.source.value?.title)
+        assertFalse(player.state.value.playing)
+        player.playDjFullOnce()
+        assertTrue(player.djFullOnce.value)
+        player.setPlaying(true)
+        withTimeout(10_000L) { player.djNextUp.first { it.size == 3 } }
+        withTimeout(10_000L) { player.djFullOnce.first { it } }
+        assertEquals(DjMode.Adhd, player.djMode.value)
+    }
+
+    @Test
+    fun `otro ambiente en el DJ guardado empieza una sesion`() = withSeededPlayer { player, songs ->
+        player.restore(ResumeState(listOf(songs.first().toHeard()), 0, 0, djMode = DjMode.Club, source = Source("DJ", DjMode.Club.sessionName)))
+        player.skipDjTanda()
+        withTimeout(10_000L) { player.djNextUp.first { it.isNotEmpty() } }
+        player.assertDj(true)
+    }
+
+    @Test
+    fun `una cola guardada como DJ sin sesion se recupera como cola normal`() = withSeededPlayer { player, songs ->
+        player.restore(ResumeState(songs.take(4).map { it.toHeard() }, 1, 5_000, source = Source("DJ", DjMode.Club.sessionName)))
+        player.assertDj(false)
+        assertEquals(4, player.queue.value.size)
+        assertEquals(5_000L, player.position())
+        assertNull(player.resumeState()?.source)
+    }
+
+    @Test
+    fun `una sola cancion guardada como DJ sin modo vuelve al DJ`() = withSeededPlayer { player, songs ->
+        player.restore(ResumeState(listOf(songs.first().toHeard()), 0, 0, source = Source("DJ", DjMode.Adhd.sessionName)))
+        player.assertDj(true)
+        assertEquals(DjMode.Adhd, player.resumeState()?.djMode)
+    }
+
+    @Test
+    fun `saltar a otra cancion de la cola antes de retomar el DJ deja una cola normal`() = withSeededPlayer { player, songs ->
+        player.restore(ResumeState(listOf(songs.first().toHeard()), 0, 0, djMode = DjMode.Club, source = Source("DJ", DjMode.Club.sessionName)))
+        player.enqueue(songs[1])
+        player.skipTo(1)
+        player.assertDj(false)
+        assertNull(player.resumeState()?.djMode)
     }
 
     private fun <T> List<T>.startsWith(prefix: List<T>): Boolean =

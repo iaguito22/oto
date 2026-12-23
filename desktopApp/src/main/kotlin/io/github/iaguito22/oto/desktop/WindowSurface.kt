@@ -19,12 +19,14 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
+import org.jetbrains.skiko.SkiaLayer
 import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.LayoutManager
 import java.awt.Window
+import java.beans.PropertyChangeListener
 import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.RepaintManager
@@ -45,7 +47,7 @@ internal fun reservedSurface(current: Dimension, client: Dimension, screen: Dime
  * superficie se queda quieta y es mayor o igual que la ventana, que la recorta; Oto se coloca en [content] una vez por
  * fotograma. Al soltar se ajusta una sola vez, así que la memoria de más solo existe durante el arrastre.
  */
-internal class WindowSurface(private val window: JFrame) : LayoutManager {
+internal class WindowSurface(private val window: JFrame, private val rescale: (Container) -> Unit = ::repaintLayer) : LayoutManager {
     /** Área cliente en píxeles mientras la superficie no coincide con ella; null cuando coinciden. */
     var content by mutableStateOf<IntSize?>(null)
         private set
@@ -54,16 +56,36 @@ internal class WindowSurface(private val window: JFrame) : LayoutManager {
     private val enabled = System.getProperty("os.name").startsWith("Windows")
     private val settle = Timer(SETTLE_MS) { settle() }.apply { isRepeats = false }
     private var cachedBackdrop: Pair<ImageBitmap, ShaderBrush>? = null
+    /** La última medida que se pidió, en unidades de AWT: al cambiar de escala, [content] se vuelve a calcular con ella. */
+    private var fitted: Dimension? = null
+    private var scale = 0.0
+    // La ventana avisa antes de que su contenido reciba la pantalla nueva: se mira después.
+    private val onScreen = PropertyChangeListener { EventQueue.invokeLater(::syncScale) }
 
     fun install() {
         if (!enabled) return
         window.contentPane.layout = this
+        window.addPropertyChangeListener("graphicsConfiguration", onScreen)
         QuietRepaints.add(window)
     }
 
     fun dispose() {
         settle.stop()
+        window.removePropertyChangeListener("graphicsConfiguration", onScreen)
         cachedBackdrop = null
+    }
+
+    /**
+     * Compose solo se entera de la escala del monitor cuando Swing repinta su capa, y [QuietRepaints] calla esos repintados:
+     * al pasar a un monitor con otra escala, Oto seguía dibujándose con la anterior y el mini no llenaba su ventana.
+     */
+    private fun syncScale() {
+        val panel = window.contentPane.components.firstOrNull() as? Container ?: return
+        val now = synchronized(window.treeLock) { panel.graphicsConfiguration }?.defaultTransform?.scaleX ?: return
+        if (now == scale || !window.isDisplayable) return
+        scale = now
+        if (content != null) content = fitted?.let(::px)
+        rescale(panel)
     }
 
     internal fun backdropBrush(image: ImageBitmap): ShaderBrush {
@@ -91,6 +113,7 @@ internal class WindowSurface(private val window: JFrame) : LayoutManager {
 
     override fun layoutContainer(parent: Container) {
         val panel = parent.components.firstOrNull() ?: return
+        syncScale()
         val client = parent.size
         if (content == null && client == panel.size) return
         if (panel.width == 0 || panel.height == 0 || !window.isShowing) { panel.setBounds(0, 0, client.width, client.height); return }
@@ -115,7 +138,8 @@ internal class WindowSurface(private val window: JFrame) : LayoutManager {
     private fun reserve(client: Dimension) {
         val panel = window.contentPane.components.firstOrNull() ?: return
         if (!window.isShowing || panel.width == 0) return
-        if (content == null) content = px(window.contentPane.size)
+        syncScale()
+        if (content == null) show(window.contentPane.size)
         val reserved = Dimension(maxOf(panel.width, client.width), maxOf(panel.height, client.height))
         if (reserved != panel.size) panel.setBounds(0, 0, reserved.width, reserved.height)
         if (!sizing) settle.restart()
@@ -123,11 +147,17 @@ internal class WindowSurface(private val window: JFrame) : LayoutManager {
 
     private fun fit(panel: Component, client: Dimension) {
         // Antes que la superficie: el dibujo que provoca agrandarla ya debe colocar Oto en su tamaño.
-        content = px(client)
+        syncScale()
+        show(client)
         // Fuera de un arrastre se sabe el tamaño final: no hace falta reservar de más.
         val reserved = reservedSurface(panel.size, client, if (sizing) window.graphicsConfiguration?.bounds?.size ?: client else client)
         if (reserved != panel.size) panel.setBounds(0, 0, reserved.width, reserved.height)
         if (!sizing) settle.restart()
+    }
+
+    private fun show(client: Dimension) {
+        fitted = Dimension(client)
+        content = px(client)
     }
 
     private fun settle() {
@@ -145,6 +175,14 @@ internal class WindowSurface(private val window: JFrame) : LayoutManager {
 
     private companion object {
         const val SETTLE_MS = 180
+    }
+}
+
+/** Repinta la capa de Compose, y nada más de la ventana: es donde vuelve a leer la escala de su monitor. */
+private fun repaintLayer(root: Container) {
+    for (child in root.components) when (child) {
+        is SkiaLayer -> child.graphics?.let { g -> try { child.paint(g) } finally { g.dispose() } }
+        is Container -> repaintLayer(child)
     }
 }
 

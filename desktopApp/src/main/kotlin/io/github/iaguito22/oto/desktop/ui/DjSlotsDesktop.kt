@@ -137,8 +137,7 @@ private fun SwapPick(info: DjPickInfo, onVeto: () -> Unit, iconOnly: Boolean = f
     val label = "Cambiar ${info.track.title} por otra"
     Row(
         Modifier.clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .trackLink(onVeto, label)
+            .iconAction(onVeto, label)
             .padding(horizontal = 10.dp, vertical = if (iconOnly) 10.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

@@ -145,6 +145,9 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
         _mixChoice.value = on
     }
 
+    /** El género de una sesión traída del ordenador: solo para ella. */
+    internal fun useDjGenre(name: String?) { _djGenre.value = name }
+
     internal fun resetQueueOptions(inDj: Boolean) {
         _mixChoice.value = null
         _djGenre.value = savedGenre
@@ -650,6 +653,24 @@ class PlayerConnection(private val context: Context, private val prefs: Prefs, p
             putStringArrayList(EXTRA_DJ_ARTIST_IDS, ArrayList(song.artists.map { it.id.orEmpty() }))
             song.thumbnail.takeIf { it.isNotBlank() }?.let { putString(EXTRA_DJ_ARTWORK, it) }
             song.duration?.let { putInt(EXTRA_DJ_SECONDS, it) }
+        }
+    }
+
+    /** El DJ que sonaba en el ordenador sigue aquí desde la canción recibida, sin tocarla ni cambiar lo elegido en Ajustes. */
+    fun continueDj(mode: DjMode, genre: String?) = here {
+        val now = _localState.value
+        val id = now.id ?: return@here
+        _djMode.value = mode
+        startDj(mode, DJ_START_FROM_COMMAND, onFail = { _djMode.value = savedDjMode }) {
+            putString(EXTRA_DJ_TRACK_ID, id)
+            putString(EXTRA_DJ_TITLE, now.title)
+            putString(EXTRA_DJ_ARTIST, now.artist)
+            putStringArrayList(EXTRA_DJ_ARTISTS, ArrayList(now.artists.map { it.first }))
+            putStringArrayList(EXTRA_DJ_ARTIST_IDS, ArrayList(now.artists.map { it.second.orEmpty() }))
+            now.artwork?.let { putString(EXTRA_DJ_ARTWORK, it) }
+            if (now.durationMs > 0) putInt(EXTRA_DJ_SECONDS, (now.durationMs / 1000).toInt())
+            putBoolean(EXTRA_DJ_STAY, true)
+            genre?.let { putString(EXTRA_DJ_GENRE, it) }
         }
     }
 

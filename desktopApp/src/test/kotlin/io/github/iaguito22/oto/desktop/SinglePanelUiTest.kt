@@ -11,6 +11,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -27,6 +28,7 @@ import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.playback.QueueEntry
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -221,7 +223,28 @@ class SinglePanelUiTest {
         } finally { s.close() }
     }
 
+    @Test fun laTarjetaSiguienteSeAclaraEnteraYConUnSoloMarco() {
+        val p = Panel()
+        val s = scene(p, 370, 860)
+        // De la zona de «Siguiente» a dentro de la fila, en una columna sin texto: sin otro marco, todo el mismo color.
+        fun column(): List<Int> { val b = Bitmap.makeFromImage(s.render(clock)); return (478..496).map { b.getColor(CLEAR_X, it) } }
+        try {
+            s.move(20f, 20f); s.shot("20-siguiente"); val rest = column()
+            s.move(150f, NEXT_Y); s.shot("21-siguiente-hover"); val hover = column()
+            s.move(150f, rowY(p, s, "q3")); s.shot("22-despues-hover")
+            p.mix = NextMix("q1", 0, 0, null, false, MixPrepProgress("q1", MixPrepStage.SeparatingStems, fraction = .42f))
+            s.move(150f, NEXT_Y); s.shot("23-tejiendo-hover"); val weaving = column()
+            p.mix = null; s.shot("24-sin-mezcla-hover"); val plain = column()
+            s.press(150f, NEXT_Y); s.pass(32)
+            for (i in 1..4) { s.sendPointerEvent(PointerEventType.Move, Offset(150f, NEXT_Y + 5f * i), buttons = PointerButtons(isPrimaryPressed = true)); s.pass(16) }
+            s.shot("25-siguiente-arrastrando"); s.release(150f, NEXT_Y + 20f); s.shot("26-siguiente-soltada")
+            for ((name, c) in listOf("reposo" to rest, "hover" to hover, "tejiendo" to weaving, "sin mezcla" to plain))
+                assertEquals("un solo marco: $name", 1, c.toSet().size)
+            assertTrue("con el ratón se aclara", Color(hover[0]).luminance() > Color(rest[0]).luminance())
+        } finally { s.close() }
+    }
+
     private fun rowY(p: Panel, s: ImageComposeScene, id: String) = ROWS_Y + 60f * (p.queue.indexOfFirst { it.id == id } - 1)
 
-    private companion object { const val NEXT_Y = 520f; const val ROWS_Y = 680f }
+    private companion object { const val NEXT_Y = 520f; const val ROWS_Y = 680f; const val CLEAR_X = 270 }
 }

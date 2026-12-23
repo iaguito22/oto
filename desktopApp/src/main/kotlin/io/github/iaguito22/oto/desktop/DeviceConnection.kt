@@ -37,8 +37,10 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
                 .put("volume",player.volume.value).put("shuffle", player.shuffle.value).put("loop", player.loop.value)
                 .put("wholeTracks", player.wholeTracks.value.takeIf { player.listMixAvailable.value })
                 .put("radioSeed", player.radioSeed())
+                .put("djGenre", if (player.djActive.value) player.djGenre.value.orEmpty() else null)
         }
         override fun dj(mode: DjMode) = player.playDj(mode) {}
+        override fun continueDj(mode: DjMode, genre: String?) = player.continueDj(mode, genre)
         override suspend fun like() { player.state.value.toHeard()?.let { prefs.toggleLike(it) } }
         override fun toggle() = player.toggle()
         override fun next() = player.next()

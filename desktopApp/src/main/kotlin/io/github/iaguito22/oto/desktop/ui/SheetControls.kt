@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -35,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.desktop.LocalHoverEpoch
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun SheetCircleIconButton(
     icon: ImageVector,
@@ -44,38 +42,17 @@ internal fun SheetCircleIconButton(
     accent: Color,
     onClick: () -> Unit,
 ) {
-    var hovered by remember { mutableStateOf(false) }
+    val selected = if (active) Modifier.background(accent.copy(alpha = .20f))
+        .border(1.dp, accent.copy(alpha = .50f), CircleShape) else Modifier
     Box(
-        modifier = Modifier
-            .height(42.dp)
-            .widthIn(min = 42.dp)
-            .clip(CircleShape)
-            .background(
-                when {
-                    active -> accent.copy(alpha = 0.20f)
-                    hovered -> Color.White.copy(alpha = 0.11f)
-                    else -> Color.White.copy(alpha = 0.06f)
-                },
-            )
-            .border(
-                1.dp,
-                when {
-                    active -> accent.copy(alpha = 0.50f)
-                    hovered -> Color.White.copy(alpha = 0.16f)
-                    else -> Color.White.copy(alpha = 0.09f)
-                },
-                CircleShape,
-            )
-            .pointerHoverIcon(PointerIcon.Hand)
-            .onPointerEvent(PointerEventType.Enter) { hovered = true }
-            .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .clickable(onClick = onClick),
+        modifier = Modifier.height(42.dp).widthIn(min = 42.dp).clip(CircleShape)
+            .then(selected).iconAction(onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = tooltip,
-            tint = if (active) accent else if (hovered) Color.White else Color.White.copy(alpha = 0.72f),
+            tint = if (active) accent else Color.White.copy(alpha = .82f),
             modifier = Modifier.size(18.dp),
         )
     }

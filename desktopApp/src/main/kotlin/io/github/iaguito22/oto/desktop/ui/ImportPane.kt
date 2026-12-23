@@ -53,6 +53,7 @@ import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.importer.ImportSource
 import io.github.iaguito22.oto.importer.ImportState
 import io.github.iaguito22.oto.importer.Importer
+import io.github.iaguito22.oto.ui.ImportPicker
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -65,12 +66,12 @@ internal fun ImportPane(
     onLists: () -> Unit,
     /** De YouTube Music (tu cuenta o un enlace) en vez de Spotify. */
     youtube: Boolean = false,
+    picker: ImportPicker = rememberImportPicker(youtube),
+    importState: ImportState = importer.state.collectAsState().value,
 ) {
-    val importState by importer.state.collectAsState()
     val playlists by prefs.playlists.collectAsState(initial = emptyList())
     val importedFromIds = remember(playlists) { playlists.mapNotNull { it.from }.toSet() }
 
-    val picker = rememberImportPicker(youtube)
     var linkText by remember { mutableStateOf("") }
     val requestImport = rememberImportRequest(importer, importedFromIds, picker::back)
 

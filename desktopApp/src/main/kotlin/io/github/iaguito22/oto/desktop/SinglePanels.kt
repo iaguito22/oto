@@ -29,6 +29,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -230,7 +233,7 @@ internal fun NowPlayingPanel(width: () -> Dp, target: Dp, accent: Color, now: io
                         PanelIconButton(if (saved) Icons.Rounded.Check else Icons.Rounded.Add,
                             if (saved) "Guardada · cambiar dónde (Ctrl+B)" else "Guardar (Ctrl+B)", fill = accent.takeIf { saved }, onClick = onSave)
                     }
-                    // Solo informa, así que va sin fondo: dónde suena, la mezcla en curso y la calidad del audio.
+                    // Datos de reproducción: dónde suena, la mezcla en curso y la calidad del audio.
                     val showQuality = showDetails && quality != null
                     if (remoteWhere != null || mixState is MixPrepUiState.Mixing || showQuality) Row(Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -253,12 +256,23 @@ internal fun NowPlayingPanel(width: () -> Dp, target: Dp, accent: Color, now: io
         Reveal(scrolled, Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = FloatingScrollEnd + 8.dp),
             enter = fadeIn(tween(100)) + slideInVertically(spring(.76f, 800f)) { it / 2 },
             exit = fadeOut(tween(80)) + slideOutVertically(tween(110)) { it / 2 }) {
-            Box(Modifier.clip(CircleShape).background(Color(0xF2262629)).border(1.dp, Border, CircleShape)) {
-                TopButton(Icons.Rounded.ArrowUpward, "Volver arriba") {
-                    scope.launch { listState.animateScrollToItem(0) }
-                }
-            }
+            ScrollTopButton { scope.launch { listState.animateScrollToItem(0) } }
         }
+    }
+}
+
+/** La sombra sigue el trazo para que se distinga también sobre carátulas claras. */
+@Composable
+internal fun ScrollTopButton(onClick: () -> Unit) {
+    Box(contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(20.dp).blur(1.4.dp).drawWithContent {
+            val spread = 1.dp.toPx()
+            translate(left = -spread) { this@drawWithContent.drawContent() }
+            translate(left = spread) { this@drawWithContent.drawContent() }
+            translate(top = -spread) { this@drawWithContent.drawContent() }
+            translate(top = spread) { this@drawWithContent.drawContent() }
+        }, tint = Color.Black)
+        TopButton(Icons.Rounded.ArrowUpward, "Volver arriba", tint = Color.White, onClick = onClick)
     }
 }
 

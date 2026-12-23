@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Icon
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -31,6 +34,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.*
 import androidx.compose.ui.unit.*
 import io.github.iaguito22.oto.lyrics.*
@@ -191,10 +195,16 @@ private fun LyricsBody(view: LyricsView, live: Boolean, playing: Boolean, positi
                         if (query != null) OtherLyrics(query, lyrics, store) { userAt = System.currentTimeMillis(); following = false }
                     }
                 }
-                if (!following) {
-                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom=maxOf(46.dp, bottomInset + 12.dp)).clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(Color(0xEE343936)).clickable { following=true; syncRequest++ }.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Sync,null,Modifier.size(16.dp),tint=Color.White)
-                        Text("Sincronizar",style=OtoType.rowSub,color=Color.White)
+                val syncMargin = maxOf(46.dp, bottomInset + 12.dp)
+                AnimatedVisibility(
+                    visible = !following,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = syncMargin),
+                    enter = fadeIn(tween(100)) + slideInVertically(spring(.73f, 950f)) { it / 3 },
+                    exit = fadeOut(tween(90)) + slideOutVertically(tween(110)) { it / 3 },
+                ) {
+                    LyricsSyncButton(Modifier.avoidActiveLine(list, active, syncMargin)) {
+                        following = true
+                        syncRequest++
                     }
                 }
             }
@@ -206,6 +216,35 @@ private fun LyricsBody(view: LyricsView, live: Boolean, playing: Boolean, positi
             Text(if (id == null) "Pon algo a sonar y aquí verás la letra" else if (discarded) "No hay otra letra para esta canción" else "Instrumental o sin letra disponible", style = OtoType.rowSub, color = Color.White.copy(alpha = .36f))
             if (query != null) OtherLyrics(query, Lyrics.Missing, store)
         }
+    }
+}
+
+/** Solo al leer hacia atrás puede cruzarse la línea activa con el botón. Reservamos el
+ * espacio justo encima de ella, sin recomponer la letra al desplazar. */
+private fun Modifier.avoidActiveLine(list: LazyListState, active: Int, margin: Dp) = layout { measurable, constraints ->
+    val button = measurable.measure(constraints)
+    val info = list.layoutInfo
+    val row = info.visibleItemsInfo.firstOrNull { it.index == active }
+    val bottom = info.viewportEndOffset - margin.roundToPx()
+    val lift = if (row != null && row.offset < bottom && row.offset + row.size > bottom - button.height)
+        bottom - row.offset
+    else 0
+    layout(button.width, (button.height + lift).coerceAtMost(constraints.maxHeight)) { button.place(0, 0) }
+}
+
+@Composable
+internal fun LyricsSyncButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(CircleShape)
+            .background(Color(0xF51A1A1A))
+            .border(1.dp, Color.White.copy(alpha = .14f), CircleShape)
+            .iconAction(onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Text("Sincronizar", style = OtoType.rowSub.copy(fontWeight = FontWeight.Medium), color = Color.White)
     }
 }
 

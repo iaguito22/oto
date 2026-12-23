@@ -176,7 +176,7 @@ internal fun CustomMixStudio(
                 selected = showSaved,
                 accent = accent,
             ) { showSaved = !showSaved }
-            StudioIconBtn(Icons.Rounded.FolderOpen, "Abrir la carpeta de mezclas", Color.White.copy(alpha = 0.08f), Color.White) {
+            StudioIconBtn(Icons.Rounded.FolderOpen, "Abrir la carpeta de mezclas", Color.White) {
                 controller.openMixesFolder()
             }
         }
@@ -981,7 +981,7 @@ private fun SongPickerCard(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(slotLabel, style = OtoType.rowTitle, color = Color.White, modifier = Modifier.weight(1f))
-            StudioIconBtn(Icons.Rounded.Close, "Cerrar selector", Color.White.copy(alpha = 0.08f), Color.White, onClose)
+            StudioIconBtn(Icons.Rounded.Close, "Cerrar selector", Color.White, onClose)
         }
         OutlinedTextField(
             value = query,
@@ -1060,7 +1060,7 @@ private fun SavedMixesPanel(
                         )
                     }
                     if (m.wavFile != null) Text("WAV", style = OtoType.rowSub, color = accent)
-                    StudioIconBtn(Icons.Rounded.Delete, "Borrar", Color.Transparent, Danger) { onDelete(m) }
+                    StudioIconBtn(Icons.Rounded.Delete, "Borrar", Danger) { onDelete(m) }
                 }
             }
         }
@@ -1126,9 +1126,9 @@ private fun StudioNudgeChip(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StudioIconBtn(icon: ImageVector, desc: String, bg: Color, tint: Color, onClick: () -> Unit) {
+private fun StudioIconBtn(icon: ImageVector, desc: String, tint: Color, onClick: () -> Unit) {
     Box(
-        Modifier.size(34.dp).clip(CircleShape).background(bg).clickable(onClick = onClick),
+        Modifier.size(34.dp).clip(CircleShape).iconAction(onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, desc, Modifier.size(18.dp), tint = tint)
