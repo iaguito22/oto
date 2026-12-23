@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.dj.LongAudio
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,8 +75,17 @@ class LongAudioStartTest {
     /** Ni se baja entera ni gasta de golpe: lo que se va a oír en un rato. */
     @Test fun downloadsOnlyWhatIsAboutToSound() { serve(hour!!, 200_000_000); play(hour!!); assertSounds("conexión muy rápida", 0)
         Thread.sleep(3_000)
-        val part = server!!.sent.get().toDouble() / hour!!.length()
-        assertTrue("ha bajado ${(part * 100).toInt()} % de una hora", part < 0.25)
+        val size = hour!!.length()
+        val ahead = LongAudio.bytesFor(LongAudio.AHEAD_MS, size, HOUR)
+        val limit = ahead + DOWNLOAD_CHUNK_BYTES + SOCKET_BYTES
+        assertTrue("el límite no distinguiría una descarga entera: $limit de $size", limit < size / 2)
+        val sent = server!!.sent.get()
+        Thread.sleep(1_000)
+        val more = server!!.sent.get() - sent
+        println("LARGA\tpor delante\tbajado $sent de $size (${sent * 100 / size} %), límite $limit, en otro segundo $more")
+        assertTrue("ha bajado $sent de $size, más de $limit", sent <= limit)
+        // A esta velocidad la hora entera baja en 0,2 s: si sigue bajando es que no se ha parado.
+        assertTrue("sigue bajando: $more en un segundo", more <= 2 * DOWNLOAD_CHUNK_BYTES)
     }
 
     /** La siguiente de la cola: lista para mezclar sin bajarla entera. */
@@ -98,6 +108,11 @@ class LongAudioStartTest {
 
     companion object {
         private const val HOUR = 3_600_000L
+        /**
+         * Lo que se baja por delante se cuenta desde lo entregado a FFmpeg, y parte aún espera en los buffers del socket local:
+         * en Linux crecen hasta 4 MB al enviar y 6 al recibir (`tcp_wmem`, `tcp_rmem`).
+         */
+        private const val SOCKET_BYTES = 10L * 1024 * 1024
         private var dir: File? = null
         private var hour: File? = null
         private var m4a: File? = null

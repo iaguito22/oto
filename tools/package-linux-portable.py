@@ -24,6 +24,8 @@ p.add_argument('--linux-skiko', type=Path, required=True)
 p.add_argument('--version', required=True)
 p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
+if not any((a.app_dir / 'app').glob('desktopApp-*.jar')):
+    p.error(f'no hay JAR de Oto en {a.app_dir / "app"}: --app-dir es la carpeta Oto, no Oto/app')
 a.output.mkdir(parents=True, exist_ok=True)
 stamp = int(os.environ.get('SOURCE_DATE_EPOCH', time.time()))
 repo = Path(__file__).resolve().parent.parent
