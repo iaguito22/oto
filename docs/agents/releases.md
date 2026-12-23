@@ -15,7 +15,7 @@
 
 - **`gh`** está en el PATH y con sesión (`gh auth status`). Si caduca, `gh auth login`: no sacar el token de otro sitio.
 - **WiX:** `package-windows.ps1` necesita `WIX_TOOLSET_DIR`. Vale `build/wix311`, que baja Gradle.
-- **Linux desde Windows:** `tools/package-linux-portable.py` con el JRE Temurin y el Skiko de Linux oficiales, y Python con `zstandard`. Están en `…\Documents\Codex\2026-11-03\quier\work\linux-runtime` y `python-packages`. Comprobar el hash del JRE y que los JAR existan antes de empaquetar.
+- **Linux desde Windows:** `tools/package-linux-portable.py` con el JRE Temurin y el Skiko de Linux oficiales, y Python con `zstandard`. Están en `…\Documents\Codex\2026-11-03\quier\work\linux-runtime` y `python-packages`. `--app-dir` es `…/binaries/main/app/Oto`, sin el `app` final. Comprobar el hash del JRE; el script se para si no encuentra los JAR.
 - **CI:** Ubuntu 22.04 instala el DEB y abre la app con Xvfb; Arch se instala con pacman en un contenedor. No afirmar que se probó en una máquina Linux física.
 - **Android:** la firma pública está en `../tools/signing/oto-firma` (configurada en `local.properties`). No compartirla ni subirla.
 
@@ -45,10 +45,10 @@ El DEB (`postrm`) y Arch (`post_remove`) borran el modelo y la caché de stems d
 - Windows: baja el MSI, cierra con «Salir de Oto», instala con `msiexec /passive /norestart` y vuelve a abrir Oto si se lanzó desde `Oto.exe`. En Linux abre la página de la release; en Android, el instalador del sistema.
 - Probar el aviso con un perfil aislado: `OTO_UPDATE_PREVIEW_JSON=<json local con el formato de releases/latest>`. El botón simula el progreso y no guarda nada.
 
-## Release 2.4.1 (22/12/2026)
+## Release 2.5.0 (23/12/2026)
 
-- Publicada como última versión estable. Etiqueta `v2.4.1` en `718a98f46abcd04befa54b9ad187dedca58a67e5`: todo lo de los hilos del 21-22/12. Setup, MSI (con CDS), DEB, Arch, APK pública (Android 13+, versionCode 20, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.4.1)
-- SHA-256: Setup `0d02da46…cc6c`, MSI `e068d9fa…6477`, DEB `c30885d1…10d1`, Arch `83fdbe8f…270d`, APK `81b5fef3…0b1e`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-12-22\release-2.4.1`.
-- Pruebas: core 746 (11 omitidas), escritorio 446 (28), Android 187 (1), 0 fallos. Actions correctas: [Tests](https://github.com/iaguito22/oto/actions/runs/51020881767) (primera vez con el FFmpeg de versión fija), [Linux](https://github.com/iaguito22/oto/actions/runs/51022095687) y [Arch](https://github.com/iaguito22/oto/actions/runs/51022102195).
-- Versión comprobada en los metadatos (MSI, `jpackage.app-version`, APK), no mirando Ajustes. Sin instalar en el PC ni en el móvil y sin oír.
-- La Favorita, con el mismo audio en el motor de antes y el de ahora: −122 dB y el mismo plan (cómo se hace, en [dj-escuchas](dj-escuchas.md)).
+- Publicada. Etiqueta `v2.5.0` en `c01e6056`. Setup, MSI (con CDS), DEB, Arch, APK pública (Android 13+, versionCode 21, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.5.0)
+- SHA-256: Setup `f81a1f4d…385b`, MSI `65ea7ce4…f47d`, DEB `ac2cd238…7182`, Arch `573e12cc…36b4`, APK `eec8d5c6…eccb`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-12-23\release-2.5.0`.
+- Pruebas: core 838 (11 omitidas), escritorio 625 (30), Android 190 (1), 0 fallos. Actions correctas: Tests 51451348310, Linux 51453381400, Arch 51453381403.
+- Versión comprobada en los metadatos (MSI y APK), no mirando Ajustes. Sin instalar.
+- La Favorita, Moves → Ophelia y One More Night → Sorry, idénticas a la 2.4.1. Iago oyó tres mezclas nuevas del Club: dos bien y Bad → New Rules peor.

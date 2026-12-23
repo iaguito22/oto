@@ -1,6 +1,14 @@
 # Releases anteriores
 
-Movido desde `docs/agents/releases.md` el 22/12/2026: commits, hashes, CI y sustituciones de cada versión publicada hasta la 2.4.0. La última está en la guía. Cuando salga otra, mover aquí la que deje de ser la última.
+Movido desde `docs/agents/releases.md` el 22/12/2026: commits, hashes, CI y sustituciones de cada versión publicada hasta la 2.4.1. La última está en la guía. Cuando salga otra, mover aquí la que deje de ser la última.
+
+## Release 2.4.1 (22/12/2026)
+
+- Publicada como última versión estable. Etiqueta `v2.4.1` en `718a98f46abcd04befa54b9ad187dedca58a67e5`: todo lo de los hilos del 21-22/12. Setup, MSI (con CDS), DEB, Arch, APK pública (Android 13+, versionCode 20, firma 4043c8…) y `SHA256SUMS.txt`. [GitHub Releases](https://github.com/iaguito22/oto/releases/tag/v2.4.1)
+- SHA-256: Setup `0d02da46…cc6c`, MSI `e068d9fa…6477`, DEB `c30885d1…10d1`, Arch `83fdbe8f…270d`, APK `81b5fef3…0b1e`; los `digest` de GitHub coinciden. Copias y notas: `C:\Users\iago\Documents\Codex\2026-12-22\release-2.4.1`.
+- Pruebas: core 746 (11 omitidas), escritorio 446 (28), Android 187 (1), 0 fallos. Actions correctas: [Tests](https://github.com/iaguito22/oto/actions/runs/51020881767) (primera vez con el FFmpeg de versión fija), [Linux](https://github.com/iaguito22/oto/actions/runs/51022095687) y [Arch](https://github.com/iaguito22/oto/actions/runs/51022102195).
+- Versión comprobada en los metadatos (MSI, `jpackage.app-version`, APK), no mirando Ajustes. Sin instalar en el PC ni en el móvil y sin oír.
+- La Favorita, con el mismo audio en el motor de antes y el de ahora: −122 dB y el mismo plan (cómo se hace, en [dj-escuchas](../agents/dj-escuchas.md)).
 
 ## Release 2.4.0 (20/12/2026)
 
