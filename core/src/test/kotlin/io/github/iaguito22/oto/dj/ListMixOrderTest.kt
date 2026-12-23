@@ -42,7 +42,7 @@ class ListMixOrderTest {
     }
 
     @Test fun noMiraMasAllaDeLaVentana() {
-        val far = (1..ListMixOrder.WINDOW).map { "x$it" }
+        val far = (1..RadioTempoOrder.WINDOW).map { "x$it" }
         val c = cache("b" to 126.0, "z" to 126.0, *far.map { it to 90.0 }.toTypedArray())
         val order = ListMixOrder.order(c, (listOf("b") + far + "z").map { entry(it) })
         assertFalse("la «z» queda fuera", order.orEmpty().contains("z"))

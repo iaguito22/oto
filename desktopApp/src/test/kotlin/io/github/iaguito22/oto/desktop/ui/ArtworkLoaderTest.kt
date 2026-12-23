@@ -42,6 +42,30 @@ class ArtworkLoaderTest {
         return Image.makeFromEncoded(png).use { ArtworkLoader.extractPalette(it.toComposeImageBitmap()) }
     }
 
+    /** Al plegar y desplegar «Ahora suena», la vista que pidió la carátula se va a medias: la que esperaba lo mismo no se queda sin ella. */
+    @Test fun aViewKeepsItsCoverWhenTheOneThatAskedFirstLeaves():Unit=runBlocking {
+        val requests=AtomicInteger();val asked=CompletableDeferred<Unit>();val go=java.util.concurrent.CountDownLatch(1)
+        val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
+        val png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==")
+        server.createContext("/slow") { exchange ->
+            requests.incrementAndGet();asked.complete(Unit);go.await()
+            exchange.sendResponseHeaders(200,png.size.toLong())
+            exchange.responseBody.use { it.write(png) }
+        }
+        server.start()
+        try {
+            val url="http://127.0.0.1:${server.address.port}/slow=w544-h544"
+            val first=launch(Dispatchers.Default) { ArtworkLoader.load(url) }
+            asked.await()
+            val second=async(Dispatchers.Default) { ArtworkLoader.load(url).first }
+            delay(100)
+            first.cancel();go.countDown()
+            assertNotNull(withTimeout(5_000) { runCatching { second.await() }.getOrNull() })
+            assertTrue(first.isCancelled)
+            assertEquals("no se descarga dos veces",1,requests.get())
+        } finally { go.countDown();server.stop(0) }
+    }
+
     @Test fun concurrentViewsShareOneDownloadAndFailedLoadsCanRetry():Unit=runBlocking {
         val requests=AtomicInteger()
         val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)

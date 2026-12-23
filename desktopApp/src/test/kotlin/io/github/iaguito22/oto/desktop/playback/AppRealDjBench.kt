@@ -215,7 +215,7 @@ object AppRealDjBench {
             for (id in known.keys()) if (id in songs) knownMetrics(id)?.let { dev.put(it) }
             val profile = Profile(listOf(LocalPlaylist("biblioteca", "Biblioteca", profileSongs)), emptyList(), emptyList(), emptyList(), 1797159600000L, ZoneId.of("Europe/Madrid"))
             val genres = GenreStore(File(data, "dj-genres.json"), songLookup = { _, _ -> null }, artistLookup = { null })
-            genres.missing(profile)
+            genres.fill(profile, max = 0) // solo cargarlos
             val djLog = ArrayList<String>()
             val dj = Dj(profile, catalog, Memory(null), CoroutineScope(coroutineContext), Random(1_000 + s), mode = DjMode.Club,
                 log = { djLog += it }, genreOf = { genres.genreOf(it, profile) }, analysisCache = dev, lyricsPeek = lookup)
@@ -357,12 +357,12 @@ object AppRealDjBench {
                         ) { stems ->
                             val key = "${System.identityHashCode(ma)}|${System.identityHashCode(mb)}|$stems|${recent.joinToString()}"
                             planMemo.getOrPut(key) {
-                                dj.transitionPlan(
+                                dj.prepareTransitionPlan(
                                     outgoing = cur, incoming = b, outgoingDurationMs = durA, configuredFadeMs = FADE_MS,
                                     outgoingVocals = sections(cur.id), incomingVocals = sections(b.id), autoLength = true,
                                     incomingDurationMs = durB, outgoingLyrics = lyricsOf(cur.id), incomingLyrics = lyricsOf(b.id),
                                     recentStyles = recent.toList(), stemsAvailable = stems,
-                                ).also { p ->
+                                )().also { p ->
                                     ev(t, "plan: ${p.bridgeSpec?.let { "${it.style.id} «${it.label}», A sale a ${it.cueOutStartMs / 1000.0} s, cruce ${it.transitionDurationMs / 1000.0} s" } ?: "sin puente (${p.style})"}" +
                                         " · stems ${if (stems) "sí" else if (stemsOk) "no (no llegarían a su pre-roll)" else "no (no darían tiempo)"} · ${p.bridgeSpec?.reason.orEmpty()}")
                                 }
@@ -479,12 +479,12 @@ object AppRealDjBench {
                                 dev.put(full(b2.id))
                             }
                             val predicted = (recent + prepared!!.job.spec.style).takeLast(4)
-                            val p2 = dj.transitionPlan(
+                            val p2 = dj.prepareTransitionPlan(
                                 outgoing = b, incoming = b2, outgoingDurationMs = durB, configuredFadeMs = FADE_MS,
                                 outgoingVocals = sections(b.id), incomingVocals = sections(b2.id), autoLength = true,
                                 incomingDurationMs = durOf(b2.id), outgoingLyrics = lyricsOf(b.id), incomingLyrics = lyricsOf(b2.id),
                                 recentStyles = predicted, stemsAvailable = true,
-                            )
+                            )()
                             val sp = p2.bridgeSpec
                             if (sp != null && DjBridgeRenderer.wantsStems(sp)) {
                                 val (wA2, wB2) = DjBridgeRenderer.transitionStemWindows(sp)

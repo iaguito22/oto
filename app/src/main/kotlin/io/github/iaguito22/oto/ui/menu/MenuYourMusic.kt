@@ -1,5 +1,11 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.FollowedArtist
+import io.github.iaguito22.oto.topShelf
+import io.github.iaguito22.oto.reorderedIds
+import io.github.iaguito22.oto.spotsOf
+import io.github.iaguito22.oto.djCardSubtitle
+import io.github.iaguito22.oto.songCount
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.foundation.lazy.LazyListState
@@ -70,7 +76,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LIKED_ID
@@ -97,6 +102,8 @@ internal fun YourMusic(
     history: List<Heard>?,
     liked: LocalPlaylist?,
     playlists: List<LocalPlaylist>?,
+    followed: List<FollowedArtist>,
+    onArtist: (FollowedArtist) -> Unit,
     pinned: Set<String>,
     folders: Set<String>,
     played: Map<String, Long>,
@@ -142,18 +149,9 @@ internal fun YourMusic(
         // Arriba, en grande, el DJ, Me gusta y lo fijado; debajo, en baldosas, lo demás que has oído hace menos.
         val shelf = shelfOf(playlists, folders)
         val (pinnedShelf, rest) = shelf.partition { it.key in pinned }
-        // El DJ y Me gusta están siempre arriba, aunque no tengas nada (así se sabe que existen), donde los dejaras.
-        val top = pinnedShelf.toMutableList().apply {
-            listOf(Shelved(null, emptyList(), special = "dj"), Shelved(null, listOf(liked), special = LIKED_ID))
-                .sortedBy { spots[it.special] ?: 0 }
-                .forEach { add((spots[it.special] ?: 0).coerceIn(0, size), it) }
-        }
-        // Una fila recolocada vuelve a sus mismos huecos entre todas, y cada carpeta lleva sus listas consigo.
+        val top = topShelf(pinnedShelf, liked, spots)
         val reorder = { row: List<Shelved> ->
-            val moved = row.filter { it.special == null && it.lists.isNotEmpty() }.iterator()
-            val keys = row.mapTo(HashSet()) { it.key }
-            val ids = shelf.filter { it.lists.isNotEmpty() }.map { if (it.key in keys) moved.next() else it }.flatMap { e -> e.lists.map { it.id } }
-            onReorder(ids, row.withIndex().filter { it.value.special != null }.associate { (i, e) -> e.special!! to i })
+            onReorder(reorderedIds(shelf, row), spotsOf(row))
         }
         val open = { e: Shelved ->
             when {
@@ -170,12 +168,7 @@ internal fun YourMusic(
                 else -> onFolderMenu(e.folder)
             }
         }
-        val djSub = when {
-            dj && djMode == DjMode.Adhd -> "DJ rápido"
-            dj && djMode == DjMode.Club -> "Temas enteros"
-            dj -> "Pinchando"
-            else -> "Mezcla para ti"
-        }
+        val djSub = djCardSubtitle(djMode.takeIf { dj }, idle = "Mezcla para ti")
         item(key = "pinned") {
             ShelfRow(top, arranging, onMove = reorder, onOpen = open, onMenu = menu, dj = dj, djSubtitle = djSub) {
                 if (playlists.isEmpty()) item(key = "new") { NewListCard(onNew) }
@@ -187,6 +180,18 @@ internal fun YourMusic(
             Tiles(byPlayed(rest, played).take(TILES), Modifier.padding(top = Space.sm), enabled = !arranging, onOpen = open, onMenu = menu)
         }
         if (rest.size > TILES) item(key = "all") { AllRow(playlists.size, enabled = !arranging, onClick = onAll) }
+        if (followed.isNotEmpty()) {
+            item(key = "artistsTitle") { SectionTitle("Artistas") }
+            item(key = "artists") {
+                val dim by animateFloatAsState(if (arranging) 0.4f else 1f, tween(Motion.EFFECTS), label = "artistsDim")
+                LazyRow(Modifier.graphicsLayer { alpha = dim }, contentPadding = PaddingValues(horizontal = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    items(followed, key = { it.id }) { a ->
+                        val item = remember(a) { a.toItem() }
+                        Card(item, current = false, onClick = { if (!arranging) onArtist(a) }, onLongClick = null)
+                    }
+                }
+            }
+        }
         item(key = "historyTitle") { SectionTitle("Oído hace poco") }
         if (history.isEmpty()) item(key = "historyEmpty") {
             Text("Lo que vayas oyendo aparecerá aquí.", style = OtoType.rowSub, color = Oto.colors.textMuted, modifier = Modifier.padding(horizontal = Space.lg))
@@ -235,20 +240,8 @@ private fun ShelfRow(
             ReorderableItem(reorder, e.key) { dragging ->
                 val movable = arranging && e.movable
                 // Recolocando, lo que se puede mover tiembla un poco, como en la pantalla de inicio.
-                val wobble = if (movable && !dragging) {
-                    val t = rememberInfiniteTransition(label = "wobble")
-                    t.animateFloat(-1.2f, 1.2f, infiniteRepeatable(tween(150 + (e.key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "wobble").value
-                } else 0f
                 val lift = Modifier
-                    .graphicsLayer {
-                        rotationZ = wobble
-                        if (dragging) {
-                            scaleX = 1.05f; scaleY = 1.05f
-                            shadowElevation = 12.dp.toPx()
-                            shape = RoundedCornerShape(Radius.lg)
-                            clip = true
-                        }
-                    }
+                    .arranging(e.key, movable, dragging, degrees = 1.2f, corner = Radius.lg)
                     .background(if (dragging) Oto.colors.field else Color.Transparent, RoundedCornerShape(Radius.lg))
                     .draggableHandle(
                         enabled = movable,
@@ -268,21 +261,27 @@ private fun ShelfRow(
     }
 }
 
+/** Recolocando: lo que se puede mover tiembla, y lo que se arrastra se levanta. */
+@Composable
+private fun Modifier.arranging(key: String, movable: Boolean, dragging: Boolean, degrees: Float, corner: Dp): Modifier {
+    val wobble = if (movable && !dragging) {
+        val t = rememberInfiniteTransition(label = "wobble")
+        t.animateFloat(-degrees, degrees, infiniteRepeatable(tween(150 + (key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "wobble").value
+    } else 0f
+    return graphicsLayer {
+        rotationZ = wobble
+        if (dragging) {
+            scaleX = 1.05f; scaleY = 1.05f
+            shadowElevation = 12.dp.toPx()
+            shape = RoundedCornerShape(corner)
+            clip = true
+        }
+    }
+}
+
 @Composable
 internal fun PlaylistCard(p: LocalPlaylist, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
-    val c = Oto.colors
-    Column(
-        modifier
-            .width(140.dp + Space.md)
-            .clip(RoundedCornerShape(Radius.lg))
-            .combinedClickable(remember { MutableInteractionSource() }, ripple(color = c.text), onLongClick = onLongClick, onClick = onClick)
-            .padding(Space.xs + 2.dp),
-    ) {
-        if (p.id == LIKED_ID) LikedArt(140.dp, songs = p.songs) else Mosaic(p.songs, 140.dp)
-        Spacer(Modifier.height(Space.sm))
-        Text(p.name, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(count(p.songs.size), style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
-    }
+    ShelfCard(p.name, songCount(p.songs.size), onClick, onLongClick, modifier) { if (p.id == LIKED_ID) LikedArt(140.dp, songs = p.songs) else Mosaic(p.songs, 140.dp) }
 }
 
 /** Lo oído hace menos, primero; lo nunca oído, detrás y en su orden. Una carpeta cuenta cuando suena ella o una suya. */
@@ -326,7 +325,7 @@ private fun Tile(e: Shelved, modifier: Modifier = Modifier, enabled: Boolean = t
         Column(Modifier.weight(1f).padding(end = Space.sm)) {
             Text(e.name, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (e.folder != null) folderCount(e.lists.size) else count(e.lists.first().songs.size),
+                if (e.folder != null) folderCount(e.lists.size) else songCount(e.lists.first().songs.size),
                 style = OtoType.rowSub.copy(fontSize = 12.sp, lineHeight = 16.sp), color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -489,22 +488,10 @@ private fun ListsGrid(entries: List<Shelved>, arranging: Boolean, onOpen: (Shelv
             }
             ReorderableItem(reorder, e.key) { dragging ->
                 val movable = e.movable
-                val wobble = if (movable && !dragging) {
-                    val t = rememberInfiniteTransition(label = "tileWobble")
-                    t.animateFloat(-0.8f, 0.8f, infiniteRepeatable(tween(150 + (e.key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "tileWobble").value
-                } else 0f
                 Tile(
                     e,
                     Modifier
-                        .graphicsLayer {
-                            rotationZ = wobble
-                            if (dragging) {
-                                scaleX = 1.05f; scaleY = 1.05f
-                                shadowElevation = 12.dp.toPx()
-                                shape = RoundedCornerShape(Radius.md)
-                                clip = true
-                            }
-                        }
+                        .arranging(e.key, movable, dragging, degrees = 0.8f, corner = Radius.md)
                         .draggableHandle(
                             enabled = movable,
                             onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
@@ -533,19 +520,12 @@ internal fun Recents(list: List<Recent>?, onPick: (Recent) -> Unit, onForget: (R
             items(list, key = { it.key }) { r ->
                 SongRow(
                     r.title,
-                    when (r.kind) {
-                        Recent.Kind.Query -> ""
-                        Recent.Kind.Artist -> "Artista"
-                        Recent.Kind.Album -> listOfNotNull("Álbum", r.sub).joinToString(" · ")
-                        Recent.Kind.Playlist -> listOfNotNull("Lista", r.sub).joinToString(" · ")
-                    },
+                    r.label.orEmpty(),
                     r.art, false, onClick = { onPick(r) },
                     modifier = Modifier.animateItem(),
                     round = r.kind == Recent.Kind.Artist,
                     lead = if (r.kind != Recent.Kind.Query) null else ({
-                        Box(Modifier.size(44.dp).clip(CircleShape).background(c.field), contentAlignment = Alignment.Center) {
-                            Icon(painterResource(R.drawable.ic_history), null, Modifier.size(22.dp), tint = c.textMuted)
-                        }
+                        RecentQueryIcon()
                     }),
                     trailing = {
                         Box(
@@ -559,22 +539,16 @@ internal fun Recents(list: List<Recent>?, onPick: (Recent) -> Unit, onForget: (R
     }
 }
 
+/** El reloj de una búsqueda anterior, en el sitio de la carátula. */
+@Composable
+internal fun RecentQueryIcon() = Box(Modifier.size(44.dp).clip(CircleShape).background(Oto.colors.field), contentAlignment = Alignment.Center) {
+    Icon(painterResource(R.drawable.ic_history), null, Modifier.size(22.dp), tint = Oto.colors.textMuted)
+}
+
 /** Una carpeta: las portadas de sus primeras listas, con la marca de carpeta. */
 @Composable
 private fun FolderCard(name: String, lists: List<LocalPlaylist>, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier) {
-    val c = Oto.colors
-    Column(
-        modifier
-            .width(140.dp + Space.md)
-            .clip(RoundedCornerShape(Radius.lg))
-            .combinedClickable(remember { MutableInteractionSource() }, ripple(color = c.text), onLongClick = onLongClick, onClick = onClick)
-            .padding(Space.xs + 2.dp),
-    ) {
-        FolderArt(lists, 140.dp)
-        Spacer(Modifier.height(Space.sm))
-        Text(name, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(folderCount(lists.size), style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
-    }
+    ShelfCard(name, folderCount(lists.size), onClick, onLongClick, modifier) { FolderArt(lists, 140.dp) }
 }
 
 /** Cuatro listas en cuadrícula (cada una, su primera carátula) y la carpeta en una esquina. */
@@ -644,7 +618,7 @@ internal fun FolderView(
                 Spacer(Modifier.width(Space.md))
                 Column(Modifier.weight(1f)) {
                     Text(l.name, style = OtoType.rowTitle, color = Oto.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(count(l.songs.size), style = OtoType.rowSub, color = Oto.colors.textMuted, maxLines = 1)
+                    Text(songCount(l.songs.size), style = OtoType.rowSub, color = Oto.colors.textMuted, maxLines = 1)
                 }
             }
         }

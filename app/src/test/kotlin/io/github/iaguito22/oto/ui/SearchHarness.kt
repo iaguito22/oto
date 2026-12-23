@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.ui
 
+import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -30,7 +31,8 @@ class SearchHarness {
         val out = StringBuilder()
         for (q in File(input!!).readLines().filter { it.isNotBlank() }) {
             val t0 = System.currentTimeMillis()
-            val r = Search.run(q, taste)
+            val songs = YouTube.search(q, YouTube.SearchFilter.FILTER_SONG).getOrNull()?.items.orEmpty().filterIsInstance<SongItem>()
+            val r = YouTube.searchSummary(q).map { Search.rank(q, it, songs, taste) }
             out.appendLine("## $q (${System.currentTimeMillis() - t0} ms)")
             out.appendLine("  " + (r.getOrNull()?.take(8)?.joinToString(" · ") { show(it) } ?: r.exceptionOrNull().toString()))
         }

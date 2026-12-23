@@ -70,10 +70,6 @@ class PoTokenGenerator(context: Context) {
         }
     }
 
-    suspend fun close() {
-        clearGenerator()
-    }
-
     private suspend fun clearGenerator() {
         idleCloseJob?.cancel()
         idleCloseJob = null

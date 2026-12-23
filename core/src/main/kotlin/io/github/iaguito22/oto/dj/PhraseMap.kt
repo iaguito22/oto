@@ -19,7 +19,6 @@ data class PhraseMap(
     /** Si la rejilla de compases es de fiar (se añadieron múltiplos de 4 compases). */
     val gridTrusted: Boolean,
 ) {
-    val isEmpty: Boolean get() = points.isEmpty()
     val times: List<Long> get() = points.map { it.ms }
 
     /** Primer punto en `[fromMs, toMs]`. */
@@ -28,12 +27,7 @@ data class PhraseMap(
     /** Último punto en `[fromMs, toMs]`. */
     fun lastIn(fromMs: Long, toMs: Long): PhrasePoint? = points.lastOrNull { it.ms in fromMs..toMs }
 
-    /** Tolerancia para decir que un instante «cae en» un punto. */
-    val toleranceMs: Long get() = if (beatMs > 0.0) (beatMs * 0.6).roundToLong().coerceIn(220L, 450L) else 450L
-
     companion object {
-        val EMPTY = PhraseMap(emptyList(), 0.0, false)
-
         /** Bares reales más cortos/largos que esto no son compases (ventanas sin pulso, restos). */
         private const val MIN_BAR_MS = 1_100L
         private const val MAX_BAR_MS = 4_800L

@@ -32,7 +32,6 @@ object MobileIcons {
     val download: ImageVector get() = icon("ic_download")
     val downloadDone: ImageVector get() = icon("ic_download_done")
     val downloadOffline: ImageVector get() = icon("ic_download_for_offline")
-    val edit: ImageVector get() = icon("ic_edit")
     val favorite: ImageVector get() = icon("ic_favorite")
     val favoriteOutline: ImageVector get() = icon("ic_favorite_outline")
     val folder: ImageVector get() = icon("ic_folder")
@@ -40,7 +39,6 @@ object MobileIcons {
     val hardDrive: ImageVector get() = icon("ic_hard_drive")
     val highQuality: ImageVector get() = icon("ic_high_quality")
     val history: ImageVector get() = icon("ic_history")
-    val keep: ImageVector get() = icon("ic_keep")
     val libraryMusic: ImageVector get() = icon("ic_library_music")
     val lyrics: ImageVector get() = icon("ic_lyrics")
     val moreHoriz: ImageVector get() = icon("ic_more_horiz")
@@ -52,7 +50,6 @@ object MobileIcons {
     val refresh: ImageVector get() = icon("ic_refresh")
     val repeat: ImageVector get() = icon("ic_repeat")
     val repeatOne: ImageVector get() = icon("ic_repeat_one")
-    val ring: ImageVector get() = icon("ic_ring")
     val search: ImageVector get() = icon("ic_search")
     val settings: ImageVector get() = icon("ic_settings")
     val share: ImageVector get() = icon("ic_share")
@@ -63,6 +60,12 @@ object MobileIcons {
     val timer: ImageVector get() = icon("ic_timer")
     val transitionFade: ImageVector get() = icon("ic_transition_fade")
     val translate: ImageVector get() = icon("ic_translate")
+
+    /** Todos, al arrancar y fuera del hilo de la interfaz: leer el XML la primera vez que salía uno costaba varios fotogramas. */
+    fun warm() {
+        MobileIcons::class.java.methods.filter { it.returnType == ImageVector::class.java && it.parameterCount == 0 }
+            .forEach { runCatching { it.invoke(this) } }
+    }
 
     @Synchronized
     fun icon(name: String): ImageVector = cache.getOrPut(name) {

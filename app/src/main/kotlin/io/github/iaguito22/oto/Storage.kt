@@ -15,23 +15,7 @@ object Storage {
     const val AUDIO_BYTES = 1L shl 30 // 1 GB: unas 200 canciones en alta
     const val IMAGES_BYTES = 200L shl 20
     const val HTTP_BYTES = 50L shl 20 // la caché de OkHttp de InnerTube (ver InnerTube.kt)
-    const val DJ_BYTES = 20L shl 20
-    const val TOTAL_BYTES = AUDIO_BYTES + IMAGES_BYTES + HTTP_BYTES + DJ_BYTES
-
-    // Lo más largo que el DJ guarda algo (ver YouTubeCatalog): pasado eso ya no se lee, solo ocupa.
-    private const val DJ_MAX_AGE_MS = 8L * 7 * 24 * 3600 * 1000
-
-    /** Lo del DJ: fuera lo caducado y, si aun así pasa del tope, lo más viejo. */
-    fun trimDj(dir: File) {
-        val now = System.currentTimeMillis()
-        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
-        for (f in files) {
-            if (now - f.lastModified() < DJ_MAX_AGE_MS && total <= DJ_BYTES) break
-            total -= f.length()
-            f.delete()
-        }
-    }
+    const val TOTAL_BYTES = AUDIO_BYTES + IMAGES_BYTES + HTTP_BYTES + OtoDirs.DJ_BYTES
 
     /** Cuánto ocupa ahora todo lo que se puede borrar (la caché de la app entera, también lo de WebView). */
     fun used(app: OtoApp): Long = app.cacheDir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }

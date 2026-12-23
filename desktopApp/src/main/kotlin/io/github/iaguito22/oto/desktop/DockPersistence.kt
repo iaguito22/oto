@@ -14,8 +14,9 @@ internal fun DockLayout.encode(): String {
             .put("maximized",g.maximized).put("area",g.area?.let(::rect))
             .put("restored",JSONObject().apply { g.restored.forEach { (id,r) -> put(id.name,rect(r)) } })
             .put("beforeAttach",JSONObject().apply { g.beforeAttach.forEach { (id,widths) -> put(id.name,JSONObject().apply { widths.forEach { (member,width) -> put(member.name,width) } }) } }) }))
+        .put("playerHome",playerHome?.let { h -> JSONObject().put("rect",rect(h.rect)).put("siblings",JSONArray(h.siblings.map { it.name })).put("index",h.index) })
         .put("homes",JSONObject().apply { homes.forEach { (id,h) -> put(id.name,JSONObject()
-            .put("rect",rect(h.rect)).put("siblings",JSONArray(h.siblings.map { it.name })).put("index",h.index)) } })
+            .put("rect",rect(h.rect)).put("siblings",JSONArray(h.siblings.map { it.name })).put("index",h.index).apply { if (h.free) put("free",true) }) } })
         .toString()
 }
 
@@ -51,6 +52,11 @@ internal fun decodeDockLayout(raw: String?): DockLayout? = runCatching {
             groups += DockGroup(members.toMutableList(),leader,g.getBoolean("maximized"),g.optJSONArray("area")?.let(::rect),restored,beforeAttach)
         }
         require(groups.flatMap { it.members }.let { it.size == bounds.size && it.toSet() == bounds.keys })
+        json.optJSONObject("playerHome")?.let { h ->
+            val siblings = ids(h.getJSONArray("siblings"))
+            val index = h.getInt("index")
+            if (siblings.getOrNull(index) == DockId.Player) playerHome = DockHome(rect(h.getJSONArray("rect")),siblings,index)
+        }
         val savedHomes = json.optJSONObject("homes") ?: JSONObject()
         savedHomes.keys().forEach { name ->
             val h = savedHomes.getJSONObject(name)
@@ -58,7 +64,7 @@ internal fun decodeDockLayout(raw: String?): DockLayout? = runCatching {
             val index = h.getInt("index")
             val id = DockId.valueOf(name)
             require(index in siblings.indices && siblings[index] == id)
-            homes[id] = DockHome(rect(h.getJSONArray("rect")),siblings,index)
+            homes[id] = DockHome(rect(h.getJSONArray("rect")),siblings,index,h.optBoolean("free"))
         }
     }
 }.getOrNull()
@@ -73,7 +79,7 @@ internal fun initialDockLayout(area: DockRect = desktopArea()): DockLayout {
     val order = listOf(DockId.Lyrics, DockId.Library, DockId.Player)
     layout.homes[DockId.Library] = DockHome(DockRect(area.x+20+DockId.Lyrics.defaultWidth,y,libraryWidth,height),order,1)
     layout.homes[DockId.Lyrics] = DockHome(DockRect(area.x+20,y,DockId.Lyrics.defaultWidth,height),order,0)
-    // Una cola sin hermanos abre independiente, en vez de unirse al último módulo enfocado.
-    layout.homes[DockId.Queue] = DockHome(DockRect(area.x+32,area.y+48,DockId.Queue.defaultWidth,minOf(580,area.height)),listOf(DockId.Queue),0)
+    // Una cola sin hermanos abre independiente, en vez de unirse al último módulo enfocado, y la primera vez busca un hueco.
+    layout.homes[DockId.Queue] = DockHome(DockRect(area.x+32,area.y+48,DockId.Queue.defaultWidth,minOf(580,area.height)),listOf(DockId.Queue),0,free=true)
     return layout
 }

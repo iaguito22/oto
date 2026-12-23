@@ -8,18 +8,14 @@ import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.pages.HomePage
+import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.LocalPlaylist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,7 +31,7 @@ sealed interface Page {
         val songs: List<SongItem>? = null,
         val shelves: List<Shelf> = emptyList(),
         val sub: String? = null,
-        val error: String? = null,
+        val error: LoadProblem? = null,
         val allArtistSongs: PlaylistItem? = null,
     ) : Page
 
@@ -65,10 +61,12 @@ data class MenuState(
     val query: String = "",
     val searching: Boolean = false,
     val results: List<YTItem> = emptyList(),
+    /** De qué búsqueda son [results]: mientras llegan los nuevos se ven los de antes. */
+    val resultsFor: String = "",
     val filter: Filter = Filter.All,
-    val searchError: String? = null,
+    val searchError: LoadProblem? = null,
     val shelves: List<Shelf>? = null,
-    val homeError: String? = null,
+    val homeError: LoadProblem? = null,
     /** Los ánimos de la portada de YouTube Music (Relax, Entrenar…) y el elegido, por su título. */
     val chips: List<HomePage.Chip> = emptyList(),
     val chip: String? = null,
@@ -76,9 +74,8 @@ data class MenuState(
 )
 
 /**
- * Estado y acciones del Menú compartidos entre Android (`MenuViewModel`) y Desktop (`SettingsAndAccountPane`, `SettingsSpace`).
+ * Estado y acciones del Menú compartidos entre Android (`MenuViewModel`) y Desktop (`AccountPane`, `SettingsSpace`).
  */
-@OptIn(FlowPreview::class)
 open class MenuController(protected val scope: CoroutineScope) {
     private val _state = MutableStateFlow(MenuState())
     val state: StateFlow<MenuState> = _state.asStateFlow()
@@ -86,27 +83,21 @@ open class MenuController(protected val scope: CoroutineScope) {
     /** Lo tuyo, para ordenar lo que sale al buscar. Lo pone el Menú desde Prefs. */
     @Volatile var taste = Taste()
 
+    private val search = SearchSession(scope, _state, taste = { taste })
+
     init {
         loadHome()
-        scope.launch {
-            // Cambiar de filtro busca al momento; escribir, al parar un poco.
-            _state.map { it.query.trim() to it.filter }
-                .distinctUntilChanged()
-                .debounce { (q, f) -> if (q == lastQuery && f != lastFilter) 0L else SEARCH_DEBOUNCE_MS }
-                .filter { it.first.length >= 2 }
-                .collect { (q, f) -> search(q, f) }
-        }
     }
 
-    fun onQuery(q: String) = _state.update {
-        if (q.isBlank()) it.copy(query = q, results = emptyList(), searchError = null, searching = false, filter = Filter.All) else it.copy(query = q, searchError = null)
-    }
+    fun onQuery(q: String) = search.onQuery(q)
+    fun onFilter(f: Filter) = search.onFilter(f)
 
-    // El que ya está elegido no hace nada: vaciaba los resultados y, como no cambia, no se volvía a buscar («Sin resultados»).
-    fun onFilter(f: Filter) = _state.update { if (it.filter == f) it else it.copy(filter = f, results = emptyList(), searchError = null) }
+    /** Intro en el buscador: sin esperar a que se deje de escribir. */
+    fun searchNow() = search.searchNow()
+    fun retrySearch() = search.retry()
 
-    private var lastQuery = ""
-    private var lastFilter = Filter.All
+    /** El buscador tiene el foco: la conexión con YouTube, abierta antes de la primera letra. */
+    fun warmUpSearch() = search.warmUp()
 
     private var home: Job? = null
 
@@ -129,7 +120,7 @@ open class MenuController(protected val scope: CoroutineScope) {
                     val chips = page.chips.orEmpty().filter { !it.title.equals("Podcasts", ignoreCase = true) && !it.title.equals("Pódcasts", ignoreCase = true) }
                     _state.update { s -> s.copy(shelves = shelves, chips = if (chip == null) chips else s.chips) }
                 }
-                .onFailure { e -> _state.update { it.copy(homeError = e.message ?: e::class.simpleName) } }
+                .onFailure { e -> _state.update { it.copy(homeError = LoadProblem.noted("Explorar", e)) } }
         }
     }
 
@@ -144,6 +135,18 @@ open class MenuController(protected val scope: CoroutineScope) {
 
     fun open(item: YTItem) {
         _state.update { it.copy(pages = it.pages + Page.Remote(item)) }
+        fill(item)
+    }
+
+    /** «Reintentar» en una página que no cargó. */
+    fun retryPage() {
+        val failed = _state.value.pages.lastOrNull() as? Page.Remote ?: return
+        if (failed.error == null) return
+        _state.update { s -> s.copy(pages = s.pages.map { if (it === failed) Page.Remote(failed.item) else it }) }
+        fill(failed.item)
+    }
+
+    private fun fill(item: YTItem) {
         val job = scope.launch {
             val loaded = withContext(Dispatchers.IO) { load(item) }
             _state.update { s ->
@@ -258,7 +261,9 @@ open class MenuController(protected val scope: CoroutineScope) {
             }
             else -> Result.success(Page.Remote(item, emptyList()))
         }
-        return r.getOrElse { e -> Page.Remote(item, error = e.message ?: e::class.simpleName) }
+        return r.getOrElse { e -> Page.Remote(item, error = LoadProblem.noted(
+            when (item) { is ArtistItem -> "Artista"; is AlbumItem -> "Álbum"; else -> "Lista" }, e,
+        )) }
     }
 
     private suspend fun loadArtistSongs(item: PlaylistItem): Result<Page.Remote> = runCatching {
@@ -273,20 +278,5 @@ open class MenuController(protected val scope: CoroutineScope) {
             continuation = next.continuation
         }
         Page.Remote(item, songs.distinctBy { it.id })
-    }
-
-    private suspend fun search(q: String, f: Filter) {
-        lastQuery = q
-        lastFilter = f
-        _state.update { it.copy(searching = true, searchError = null) }
-        val result = withContext(Dispatchers.IO) { Search.run(q, taste, f) }
-        if (_state.value.query.trim() != q || _state.value.filter != f) return
-        result
-            .onSuccess { r -> _state.update { it.copy(searching = false, results = r) } }
-            .onFailure { e -> _state.update { it.copy(searching = false, searchError = e.message ?: e::class.simpleName) } }
-    }
-
-    private companion object {
-        const val SEARCH_DEBOUNCE_MS = 350L
     }
 }

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.songCount
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.foundation.lazy.LazyListState
@@ -94,7 +95,6 @@ internal fun QueuePane(
     onRemove: (index: Int) -> Unit,
     onClearQueue: () -> Unit = {},
     onSkipTo: (Int) -> Unit,
-    onClose: (() -> Unit)? = null,
     currentIndex: Int? = null,
     loopMode: io.github.iaguito22.oto.LoopMode = if (loop) io.github.iaguito22.oto.LoopMode.All else io.github.iaguito22.oto.LoopMode.Off,
     wholeTracks: Boolean = false,
@@ -107,7 +107,6 @@ internal fun QueuePane(
     onPlayDjFullOnce: (() -> Unit)? = null,
     onVetoDjNextUp: ((String) -> Unit)? = null,
     nextMix: io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix? = null,
-    onToggleAdhd: (() -> Unit)? = null,
     onSelectDjMode: ((DjMode) -> Unit)? = null,
     refined: Boolean = false,
     bottomInset: Dp = 0.dp,
@@ -175,9 +174,8 @@ internal fun QueuePane(
         var options by remember { mutableStateOf(false) }
         Box(contentAlignment = Alignment.Center) {
             PanelIconButton(MobileIcons.moreHoriz, "Opciones de la cola", 32.dp) { options = true }
-            DropdownMenu(options, { options = false }, shape = RoundedCornerShape(16.dp)) {
-                DropdownMenuItem(text = { Text("Vaciar cola") },
-                    onClick = { options = false; onClearQueue() })
+            LibraryDropdownMenu(options, { options = false }) {
+                MenuEntries(listOf(androidx.compose.foundation.ContextMenuItem("Vaciar cola", onClearQueue)), ::songMenuColor) { options = false }
             }
         }
     }
@@ -228,7 +226,7 @@ internal fun QueuePane(
                             nextCard && visibleQueue.isNotEmpty() -> songCount(laterCount)
                             refined -> songCount(visibleQueue.size)
                             queue.isEmpty() -> "Nada en cola"
-                            else -> "${queue.size} canciones en total"
+                            else -> "${songCount(queue.size)} en total"
                         },
                         style = OtoType.rowSub.copy(fontSize = if (refined) 11.sp else OtoType.rowSub.fontSize),
                         color = if (djActive) palette.primary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.62f),
@@ -245,21 +243,15 @@ internal fun QueuePane(
                 if (djActive && onSkipDjTanda != null) {
                     MenuTabPill("Otro ambiente", false, palette.primary, onClick = onSkipDjTanda)
                 }
-                if (djActive && (onToggleAdhd != null || onSelectDjMode != null)) {
+                if (djActive && onSelectDjMode != null) {
                     MenuTabPill(
                         label = "DJ rápido",
                         selected = djMode == DjMode.Adhd,
                         accent = palette.primary,
-                        onClick = {
-                            if (onSelectDjMode != null) {
-                                onSelectDjMode(if (djMode == DjMode.Adhd) DjMode.Club else DjMode.Adhd)
-                            } else {
-                                onToggleAdhd?.invoke()
-                            }
-                        },
+                        onClick = { onSelectDjMode(if (djMode == DjMode.Adhd) DjMode.Club else DjMode.Adhd) },
                     )
                 }
-                if (canPlayFull && onPlayDjFullOnce != null) {
+                if (canPlayFull) {
                     MenuTabPill(
                         label = if (djFullOnce) "Esta suena entera" else "Oír esta entera",
                         selected = djFullOnce,
@@ -293,19 +285,11 @@ internal fun QueuePane(
                     accent = palette.primary,
                     onClick = onToggleLoop,
                 )
-                if (onClose != null) {
-                    SheetCircleIconButton(
-                        icon = MobileIcons.close,
-                        tooltip = "Cerrar (Esc)",
-                        active = false,
-                        accent = palette.primary,
-                        onClick = onClose,
-                    )
-                }
             }
         }
     }
-    // El relleno propio de la fila (8 dp) sale hacia fuera: la portada queda alineada con el título.
+    // Un solo margen (18 dp) para carátula, títulos, botones y portadas de la cola. El resaltado de una fila, y la tarjeta
+    // «Siguiente», sobresalen los 8 dp de relleno de la fila, igual por los dos lados.
     val queueRowPadding = if (panelHeader != null) Modifier.padding(horizontal = 10.dp) else Modifier
     // Todas las filas salen de la misma lista (null: la cabecera «Después»): si la siguiente fuera aparte, al arrastrar
     // una canción hasta ella o desde ella se volvería a crear y el arrastre se cortaría.
@@ -351,7 +335,7 @@ internal fun QueuePane(
             }
             // Se mueve pulsando la fila y arrastrando (ratón o trackpad), sin esperar ni botones.
             val handle = if (movable) Modifier.draggableHandle() else Modifier
-            Column((if (asNext) Modifier.padding(horizontal = 14.dp) else queueRowPadding).then(handle)) {
+            Column(queueRowPadding.then(handle)) {
                 NextUpCard(palette.primary, active = asNext, expanded = !reorderState.isAnyItemDragging, mix = mix, song = song)
                 if (!asNext && mix != null && mix.ready) {
                     MixBadgeDesktop(mix, palette.primary, Modifier.padding(start = 52.dp, top = 2.dp, bottom = 4.dp))
@@ -370,10 +354,10 @@ internal fun QueuePane(
             if (panelHeader != null) {
                 item(key = "now_playing") { panelHeader() }
                 if (!nextCard || visibleQueue.isEmpty()) item(key = "queue_header") {
-                    Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, bottom = 8.dp)) { header() }
+                    Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp)) { header() }
                 }
             }
-            val rowPadding = if (panelHeader != null) Modifier.padding(start = 18.dp, end = 14.dp) else Modifier
+            val rowPadding = if (panelHeader != null) Modifier.padding(horizontal = 18.dp) else Modifier
             if (visibleQueue.isEmpty() && (!djActive || djNextUp.isEmpty())) item(key = "empty_queue") {
                 val emptySpace = if (panelHeader == null) Modifier.fillParentMaxHeight() else Modifier.height(180.dp)
                 Box(emptySpace.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -401,7 +385,7 @@ internal fun QueuePane(
                 }
             }
             items(queueRows, key = { it?.key ?: "queue_header" }) { row ->
-                if (row == null) Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) { header() }
+                if (row == null) Box(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 4.dp)) { header() }
                 else QueueSong(row, asNext = nextCard && row.key == visibleQueue.firstOrNull()?.key)
             }
             if (djActive && djNextUp.isNotEmpty()) {
@@ -537,7 +521,7 @@ private fun QueueRowDesktop(
                 scaleX = 1f + .015f * dragAmount
                 scaleY = 1f + .015f * dragAmount
             }
-            .clip(RoundedCornerShape(if(refined)16.dp else 12.dp))
+            .clip(RowShape)
             .background(if (isDragging) Color(0xFF29292D) else Color.Transparent)
             .background(
                 if (isCurrent) Brush.horizontalGradient(
@@ -551,7 +535,7 @@ private fun QueueRowDesktop(
                 1.dp,
                 if (isCurrent) accent.copy(alpha = if(refined).20f else .50f)
                 else Color.White.copy(alpha = .20f*hoverAmount),
-                RoundedCornerShape(if(refined)16.dp else 12.dp),
+                RowShape,
             )
             .pointerHoverIcon(PointerIcon.Hand)
             .onFocusChanged { focused = it.hasFocus }
@@ -579,7 +563,7 @@ private fun QueueRowDesktop(
         Box(
             modifier = Modifier
                 .size(thumbSize)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(rowArtShape(8.dp))
                 .background(Color.White.copy(alpha = 0.07f)),
             contentAlignment = Alignment.Center,
         ) {

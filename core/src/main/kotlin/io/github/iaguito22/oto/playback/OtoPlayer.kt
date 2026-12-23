@@ -26,7 +26,10 @@ data class NowPlaying(
  * De dónde sale lo que suena: un álbum, una lista o la radio de una canción. [item] (de YouTube) o [local] (el id de
  * una lista tuya) es lo que se abre al pedirlo.
  */
-data class Source(val kind: String, val title: String, val item: YTItem? = null, val local: String? = null)
+data class Source(val kind: String, val title: String, val item: YTItem? = null, val local: String? = null) {
+    /** El tipo que se pinta encima del nombre; nulo si el nombre ya lo dice («DJ», «DJ rápido»). [kind] no cambia: viaja por el enlace. */
+    val shownKind: String? get() = kind.takeUnless { it == "DJ" && title.substringBefore(' ') == it }
+}
 
 /** Una canción de la cola; [index] es su posición en la lista del reproductor. */
 /** [artistId]: del primer artista. Viaja por el enlace con el otro aparato para que su nombre siga siendo un enlace. */
@@ -41,19 +44,16 @@ interface OtoPlayer {
     val previousEntry: StateFlow<QueueEntry?>
     val source: StateFlow<Source?>
     val shuffle: StateFlow<Boolean>
-    val loop: StateFlow<Boolean>
 
     fun play(song: SongItem)
     fun playAll(songs: List<SongItem>, start: Int?, from: YTItem? = null)
     fun playLocal(list: LocalPlaylist, start: Int?, newestFirst: Boolean)
-    fun playDj(onFail: () -> Unit)
     fun playNext(song: SongItem)
     fun enqueue(song: SongItem)
     fun move(from: Int, to: Int)
     fun place(from: Int, after: Int? = null, before: Int? = null)
     fun remove(index: Int)
     fun setShuffle(on: Boolean)
-    fun setLoop(on: Boolean)
     fun toggle()
     fun next()
     fun previous()

@@ -128,7 +128,8 @@ class Account(
         withContext(Dispatchers.IO) { YouTube.visitorData() }.onSuccess { YouTube.visitorData = it }
     }
 
-    private fun apply(s: Session?) {
+    // Con el cerrojo de VisitorIdentity: una identidad de visitante que llega a la vez no pisa la de la sesión.
+    private fun apply(s: Session?) = synchronized(YouTube) {
         YouTube.cookie = s?.cookie
         YouTube.dataSyncId = s?.dataSyncId
         YouTube.authUser = s?.authUser ?: "0"

@@ -1,59 +1,70 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.platform.Font
-import androidx.compose.ui.text.font.FontVariation
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.rememberTextMeasurer
+import io.github.iaguito22.oto.ui.theme.Rubik
+import kotlin.math.roundToInt
 
-/** Rubik variable, la misma del móvil y del shell de Caelestia. */
-private fun rubik(weight: FontWeight) = Font(
-    resource = "fonts/rubik.ttf",
-    weight = weight,
-    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
-)
+/** El resaltado de cualquier fila (canción, lista, menú). Las tarjetas van a [Radius.lg], 16. */
+val RowRadius = 14.dp
+val RowShape = RoundedCornerShape(RowRadius)
 
-val OtoFontFamily = FontFamily(
-    rubik(FontWeight.Normal), rubik(FontWeight.Medium), rubik(FontWeight.SemiBold),
-    rubik(FontWeight.Bold), rubik(FontWeight.ExtraBold),
-)
+/** La carátula dentro de una fila, concéntrica con su resaltado: a [margin] del borde, su radio es lo que queda. */
+fun rowArtShape(margin: Dp) = RoundedCornerShape(RowRadius - margin)
 
-/** La escala exacta de `OtoType` del móvil (v1.2.2). */
-object OtoType {
-    val body = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 20.sp)
-    val label = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, letterSpacing = 0.07.em)
-    val rowTitle = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 19.sp)
-    val rowSub = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 17.sp)
-    val section = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 23.sp, letterSpacing = (-0.3).sp)
-    val title = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 27.sp, letterSpacing = (-0.4).sp)
-    val display = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 38.sp, letterSpacing = (-1).sp)
-    val lyric = TextStyle(fontFamily = OtoFontFamily, fontWeight = FontWeight.Bold, fontSize = 27.sp, lineHeight = 33.sp, letterSpacing = (-0.4).sp)
+/**
+ * Para textos de **una línea** con nombres que escribe la gente: un emoji (o japonés) trae una fuente de reserva
+ * más alta, la línea crece 2 px, la base baja otros 2 y esa tarjeta queda torcida respecto a las de al lado.
+ * Con esto el alto y la línea base son los de un texto corriente del mismo estilo (`EmojiLineUiTest`).
+ */
+@Composable fun Modifier.steadyLine(style: TextStyle): Modifier {
+    val measurer = rememberTextMeasurer(0)
+    val density = LocalDensity.current
+    // Se mide [style] tal cual, como lo usa `Text`: mezclado con el del tema no recorta la línea y sale 1 px más alto.
+    // Sin caché común entre ventanas: son dos letras.
+    val (height, baseline) = remember(style, density, measurer) {
+        measurer.measure("Ag", style, maxLines = 1).let { it.size.height to it.firstBaseline.roundToInt() }
+    }
+    return layout { measurable, constraints ->
+        val text = measurable.measure(constraints)
+        val own = text[FirstBaseline]
+        layout(text.width, height) { text.place(0, if (own == AlignmentLine.Unspecified) 0 else baseline - own) }
+    }
 }
 
 val OtoTypography = Typography().let { base ->
     Typography(
-        displayLarge = base.displayLarge.copy(fontFamily = OtoFontFamily),
-        displayMedium = base.displayMedium.copy(fontFamily = OtoFontFamily),
-        displaySmall = base.displaySmall.copy(fontFamily = OtoFontFamily),
-        headlineLarge = base.headlineLarge.copy(fontFamily = OtoFontFamily),
-        headlineMedium = base.headlineMedium.copy(fontFamily = OtoFontFamily),
-        headlineSmall = base.headlineSmall.copy(fontFamily = OtoFontFamily),
-        titleLarge = base.titleLarge.copy(fontFamily = OtoFontFamily),
-        titleMedium = base.titleMedium.copy(fontFamily = OtoFontFamily),
-        titleSmall = base.titleSmall.copy(fontFamily = OtoFontFamily),
-        bodyLarge = base.bodyLarge.copy(fontFamily = OtoFontFamily),
-        bodyMedium = base.bodyMedium.copy(fontFamily = OtoFontFamily),
-        bodySmall = base.bodySmall.copy(fontFamily = OtoFontFamily),
-        labelLarge = base.labelLarge.copy(fontFamily = OtoFontFamily),
-        labelMedium = base.labelMedium.copy(fontFamily = OtoFontFamily),
-        labelSmall = base.labelSmall.copy(fontFamily = OtoFontFamily),
+        displayLarge = base.displayLarge.copy(fontFamily = Rubik),
+        displayMedium = base.displayMedium.copy(fontFamily = Rubik),
+        displaySmall = base.displaySmall.copy(fontFamily = Rubik),
+        headlineLarge = base.headlineLarge.copy(fontFamily = Rubik),
+        headlineMedium = base.headlineMedium.copy(fontFamily = Rubik),
+        headlineSmall = base.headlineSmall.copy(fontFamily = Rubik),
+        titleLarge = base.titleLarge.copy(fontFamily = Rubik),
+        titleMedium = base.titleMedium.copy(fontFamily = Rubik),
+        titleSmall = base.titleSmall.copy(fontFamily = Rubik),
+        bodyLarge = base.bodyLarge.copy(fontFamily = Rubik),
+        bodyMedium = base.bodyMedium.copy(fontFamily = Rubik),
+        bodySmall = base.bodySmall.copy(fontFamily = Rubik),
+        labelLarge = base.labelLarge.copy(fontFamily = Rubik),
+        labelMedium = base.labelMedium.copy(fontFamily = Rubik),
+        labelSmall = base.labelSmall.copy(fontFamily = Rubik),
     )
 }
 
-// Radios, espacios y animaciones: los mismos que en el móvil (`core/composeUi`).
+// Textos, radios, espacios y animaciones: los mismos que en el móvil (`core/composeUi`).
+typealias OtoType = io.github.iaguito22.oto.ui.theme.OtoType
 typealias Radius = io.github.iaguito22.oto.ui.theme.Radius
 typealias Space = io.github.iaguito22.oto.ui.theme.Space
 typealias Motion = io.github.iaguito22.oto.ui.theme.Motion

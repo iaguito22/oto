@@ -38,8 +38,8 @@ private enum class CollectionGlyph { Play, Pause, Bars }
 internal fun CollectionPlayIcon(playing: Boolean, size: Dp, tint: Color = Color.White, hovered: Boolean = true) {
     val glyph = if (!playing) CollectionGlyph.Play else if (hovered) CollectionGlyph.Pause else CollectionGlyph.Bars
     AnimatedContent(glyph, transitionSpec = {
-        (fadeIn(tween(140)) + scaleIn(Motion.hover(), initialScale = .6f)) togetherWith
-            (fadeOut(tween(100)) + scaleOut(tween(120), targetScale = .6f))
+        (fadeIn(tween(90)) + scaleIn(Motion.hover(), initialScale = .6f)) togetherWith
+            (fadeOut(tween(60)) + scaleOut(tween(80), targetScale = .6f))
     }, label = "iconoColección") {
         when (it) {
             CollectionGlyph.Bars -> SoundBars(size, tint)

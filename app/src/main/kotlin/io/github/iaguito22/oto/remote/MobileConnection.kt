@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.remote
 
+import com.metrolist.innertube.models.SongItem
+import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.dj.DjMode
 import android.content.Context
 import android.media.AudioManager
@@ -14,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import org.json.JSONArray
 import org.json.JSONObject
 
 class MobileConnection(private val app: OtoApp) {
@@ -24,27 +25,20 @@ class MobileConnection(private val app: OtoApp) {
     var enabled = false
         private set
     private val player get() = app.player
-    // La misma cola, el mismo JSONArray: el enlace solo la reenvía cuando cambia (ver StateOutbox).
-    private var queueCache: Pair<Any, JSONArray>? = null
-    private fun queueJson(queue: List<io.github.iaguito22.oto.playback.QueueEntry>): JSONArray =
-        queueCache?.takeIf { it.first === queue }?.second
-            ?: JSONArray(queue.map { JSONObject().put("id",it.id).put("title",it.title).put("artist",it.artist).put("artwork",it.artwork).put("artistId",it.artistId).put("manual",it.manual) }).also { queueCache = queue to it }
+    private val queueJson = QueueJson()
     // Siempre lo de este teléfono, aunque la interfaz esté mostrando el ordenador (ver PlayerConnection.Mirror).
     val adapter = object : LinkPlayer {
         override fun snapshot(): JSONObject {
             val s = player.localState.value
             val audio = audioManager
-            val position = player.here { player.position() }
             val queue = player.sessionQueue.value
-            return JSONObject().put("name", "Oto móvil").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
-                .put("playing", s.playing).put("buffering", s.buffering).put("duration", s.durationMs).put("position", position)
+            return linkState("Oto móvil", s, queueJson.of(queue), player.localSource.value)
+                .put("position", player.here { player.position() })
                 .put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()/audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)).put("index", queue.indexOfFirst { it.index == s.index }).put("shuffle", player.localShuffleEnabled()).put("loop", player.localLoopMode.value != LoopMode.Off)
                 .put("wholeTracks", player.localWholeTracks.value)
-                .put("queue", queueJson(queue))
                 .put("radioSeed", player.localRadioSeed())
-                .put("sourceKind", player.localSource.value?.kind).put("sourceTitle", player.localSource.value?.title).put("sourceLocal", player.localSource.value?.local)
         }
-        override suspend fun like() { val s = player.localState.value; s.id?.let { app.prefs.toggleLike(Heard(it,s.title,s.artist,s.artwork,s.artists.firstOrNull()?.second)) } }
+        override suspend fun like() { player.localState.value.toHeard()?.let { app.prefs.toggleLike(it) } }
         override fun toggle() = player.here { player.toggle() }
         override fun next() = player.here { player.next() }
         override fun previous() = player.here { player.previous() }
@@ -64,20 +58,14 @@ class MobileConnection(private val app: OtoApp) {
             player.here { player.remove(entry.index) }
         }
         override fun dj(mode: DjMode) = player.here { player.playDj(mode) {} }
-        override fun addToQueue(song: JSONObject, next: Boolean) {
-            val track=Heard(song.getString("id"),song.getString("title"),song.optString("artist"),song.optString("artwork").takeUnless { it.isBlank() || it=="null" },song.optString("artistId").takeUnless { it.isBlank() || it=="null" }).toSong()
-            player.here { if(next) player.playNext(track) else player.enqueue(track) }
-        }
+        override fun addToQueue(song: SongItem, next: Boolean) = player.here { if (next) player.playNext(song) else player.enqueue(song) }
         override fun setPlaying(on: Boolean) = player.setLocalPlaying(on)
         override fun volume(value: Float) {
             val audio = audioManager
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, (audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)*value).toInt(), 0)
         }
-        override fun replace(state: JSONObject) {
-            val a = state.getJSONArray("queue")
-            val songs = (0 until a.length()).map { i -> a.getJSONObject(i).let { Heard(it.getString("id"),it.getString("title"),it.getString("artist"),it.optString("artwork").takeUnless { s -> s.isBlank() || s=="null" },it.optString("artistId").takeUnless { s -> s.isBlank() || s=="null" }).toSong() } }
-            player.prepareTransfer(songs, state.optInt("index").coerceIn(songs.indices), state.optLong("position"), state.optBoolean("shuffle"), a.manualQueueIndices(), state.transferredRadioSeed(), state.transferredSource())
-        }
+        override fun replace(songs: List<SongItem>, index: Int, positionMs: Long, shuffled: Boolean, manual: Set<Int>, radioSeed: String?, source: Source?) =
+            player.prepareTransfer(songs, index, positionMs, shuffled, manual, radioSeed, source)
     }
     private val followingMutable = kotlinx.coroutines.flow.MutableStateFlow<RemoteNow?>(null)
     /** Lo del ordenador cuando el teléfono lo está mostrando y controlando como si sonara aquí. */
@@ -253,12 +241,9 @@ class MobileConnection(private val app: OtoApp) {
         enabled=false; unregisterWifiWatcher(); discoveryJob?.cancel(); prefs.edit().remove("pair").apply(); link.close()
         app.stopService(android.content.Intent(app, ConnectionService::class.java))
     }
-    suspend fun send(action: String) = link.command(JSONObject().put("action",action))
     suspend fun addToRemoteQueue(song: Heard) {
         check(link.remote.value != null) { "El ordenador no está conectado" }
-        link.command(JSONObject().put("action", "addToQueue").put("next", false)
-            .put("song", JSONObject().put("id", song.id).put("title", song.title)
-                .put("artist", song.artist).put("artwork", song.artwork).put("artistId", song.artistId)))
+        link.command(JSONObject().put("action", "addToQueue").put("next", false).put("song", song.toJson()))
     }
     suspend fun sendAccount() {
         val session = app.account.session.value ?: error("Inicia sesión en Oto móvil primero")
@@ -267,20 +252,13 @@ class MobileConnection(private val app: OtoApp) {
         link.command(JSONObject().put("action", "sendAccount").put("session", data))
     }
     suspend fun transferThere() = withContext(Dispatchers.Main) {
-        val state=adapter.snapshot(); require(!state.optString("id").isNullOrBlank()) { "Elige una canción" }
-        adapter.setPlaying(false)
-        link.command(JSONObject().put("action","transfer").put("state",state))
+        bridge.sendTo(link)
         // Ya está en el ordenador, aunque en pausa: el teléfono pasa a mostrarlo y controlarlo.
         adopt = true; followRemote(link.remote.value)
     }
     suspend fun transferHere() = withContext(Dispatchers.Main) {
-        val state=link.remote.value ?: error("No hay un dispositivo conectado")
-        link.command(JSONObject().put("action","pause"))
-        bridge.execute(JSONObject().put("action","transfer").put("state",state))
         // Traída aquí, aunque llegue en pausa, la gota vuelve a ser de este teléfono.
-        adopt = false; followingMutable.value = null; player.hideRemote()
-        // Que el ordenador pase a mostrar lo de aquí aunque esté en pausa (uno antiguo no lo entiende).
-        runCatching { link.command(JSONObject().put("action","follow")) }
+        bridge.bringFrom(link) { adopt = false; followingMutable.value = null; player.hideRemote() }
     }
 
     private companion object {

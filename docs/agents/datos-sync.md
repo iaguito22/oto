@@ -4,7 +4,7 @@
 
 ## Perfiles y datos privados
 
-- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`.
+- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`; sus carátulas, en `downloads\art` (`SavedArtwork`: 544 px, se borran con la descarga y las que falten se piden cuando haya red).
 - Probar siempre con un perfil aislado (`APPDATA` y `LOCALAPPDATA` propios) y confirmar cuál está usando Oto.
 - Nunca subir cookies, secretos QR, DataStore, claves de firma, perfiles ni logs privados a Git. Nunca restaurar un respaldo antiguo sobre cambios nuevos del móvil.
 - No ejecutar `connectedAndroidTest` contra el móvil real (ver `android-movil.md`).
@@ -17,10 +17,20 @@
 - `Cloud` protege `youtube:LM` aunque metadatos antiguos digan `liked`; `Account` ya no envía corazones a YouTube. No se han limpiado ni reinterpretado los likes antiguos del perfil real.
 - Tests: `LikeSynchronizationTest` (6: unión inicial, separación YouTube, reinicios, desmarcado de ausente, orden de reconexión, copias antiguas, edición durante recepción), `CloudLikesTest`, y `MobileLikeIntegrationTest` (Nothing real con APK `.linktest` y perfil Windows temporal; ver `android-movil.md`).
 
+## Artistas que sigues
+
+- Seguir se guarda solo en Oto (`Prefs.followed`), con o sin cuenta: nunca suscribe ni quita suscripciones en YouTube, igual que el corazón. Los que ya sigue la cuenta se traen eligiendo «Artistas que sigues» al importar (`accountArtists`, solo lectura).
+- Importar o recuperar una copia solo añade (`Prefs.addFollowed`): un fallo al leer no quita a nadie y los que dejaste de seguir no vuelven solos. Pulsar «Seguir» sí los devuelve.
+- El id de la página y el del canal pueden ser distintos: se guardan los dos y basta con que coincida uno (`FollowedArtist.isSame`).
+- Van en las copias de `LibraryVault`. No pasan por el enlace PC↔móvil: ver `pendientes.md`.
+- Tests: `FollowedArtistsTest`, `FollowArtistUiTest`.
+
 ## Listas a salvo (22/12)
 
-- **Copias:** `LibraryVault` guarda cada día listas, Me gusta, carpetas y fijadas en `<datos>/copias` (7 días, 4 semanas y 3 «antes de recuperar»). Se ven, exportan y recuperan en Ajustes: «Tus listas» en el PC y «Almacenamiento» en Android. Recuperar se puede deshacer.
+- **Carpetas:** una carpeta es su nombre, compartido por sus listas; dos iguales serían la misma y no se podrían separar. Crear o renombrar con un nombre ocupado lo rechaza `:core` (`Prefs.createFolder` y `renameFolder` devuelven false) y el diálogo avisa. Mayúsculas y espacios de más no distinguen; las tildes, sí (`folderWithName`, `FolderNamesTest`). Las que lleguen repetidas del otro dispositivo se dejan como están.
+- **Copias:** `LibraryVault` guarda cada día listas, Me gusta, artistas que sigues, carpetas y fijadas en `<datos>/copias` (7 días, 4 semanas y 3 «antes de recuperar»). Se ven, exportan y recuperan en Ajustes: «Tus listas» en el PC y «Almacenamiento» en Android. Recuperar se puede deshacer.
 - **Datos ilegibles:** nunca se guarda encima. `LibraryJson` rescata lo que se lee y lo dañado se aparta en `copias`; un DataStore roto sigue con la última copia. La sesión de YouTube no se copia ahí.
+- **Archivo ocupado:** en Windows, un antivirus o el indexador impiden sustituir un archivo un instante, y el ajuste se perdía y podía cerrar la ventana. Lo del usuario se guarda siempre con reintentos: `writeAtomically`/`replaceFile` para archivos propios y `PatientStore` (en `OtoDirs`) para los DataStore. `BusyStoreTest`.
 - **Borrar es solo lo que se borra a propósito** (`deleted_lists` y la decisión de cada corazón). Si algo falta sin eso, `LibraryReplica` lo recupera en vez de quitárselo al otro aparato. Todo borrado nuevo de listas debe pasar por `editLists(deleting = id)`.
 - La copia en YouTube se reintenta sola (30 s, 2, 10 y 30 min).
 
@@ -35,6 +45,13 @@
 - La antigua se cifra sola al arrancar, después de comprobar que se abre. Si el llavero está bloqueado, la sesión no se borra: Ajustes lo dice y entra cuando se desbloquee.
 - **Vuelta atrás:** un Oto anterior no sabe leer la sesión cifrada y pedirá entrar otra vez. Copiar el perfil a otro equipo o cuenta de Windows, también.
 - El secreto del enlace (`local_link.json`) sigue sin cifrar.
+
+## Sin cuenta: identidad de visitante
+
+- `VisitorIdentity` la guarda (`oto_visitor`) y la reutiliza en cada arranque, en el PC y en Android. Algunas nuevas salen malas y lo son siempre: el reproductor responde 400 `failedPrecondition` y no suena nada, tampoco al reiniciar.
+- Solo ese motivo, y sin cuenta, la cambia: `InnerTubeXPlayer.resolve` pide otra y repite la petición, como mucho dos veces por arranque. Un vídeo no disponible responde 200; ni eso ni la falta de red gastan una. Con cuenta no se toca.
+- Entrar en el PC pegando la cookie (`cookieSession`) pide una identidad nueva y, si no llega, entra con la que haya. Las demás formas de entrar, también en Android, traen la de la página de YouTube.
+- El registro lleva el motivo del 400, nunca la identidad. `VisitorIdentityTest` (YouTube simulado).
 
 ## Importar de Spotify
 

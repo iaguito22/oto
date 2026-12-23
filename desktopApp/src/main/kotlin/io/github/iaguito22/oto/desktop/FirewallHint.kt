@@ -60,7 +60,7 @@ internal fun FirewallHint(advice: FirewallAdvice, modifier: Modifier = Modifier)
     val faint = MaterialTheme.colorScheme.onSurface.copy(alpha = .6f)
     var copied by remember { mutableStateOf<String?>(null) }
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f)).padding(16.dp),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(advice.title, style = MaterialTheme.typography.titleSmall)

@@ -9,6 +9,8 @@ Instalar solo si Iago lo pide. Contexto completo en `docs/agents/android-movil.m
 
 ## Compilar `phone`
 
+Con turno (`AGENTS.md`): meter estas líneas en un `.ps1` de `scratchpad/` y `python tools/turno.py compilar --quien <tema> --suelto -- powershell -File <ese.ps1>`.
+
 ```powershell
 . ..\env.ps1
 $env:ANDROID_HOME = (Resolve-Path ..\tools\android-sdk).Path

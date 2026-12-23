@@ -77,7 +77,6 @@ internal object WallpaperAudio {
     const val LEAD_MS = 30f
     val spectrum = Spectrum()
     private var last = 0L
-    var hasAudio = false; private set
 
     fun update(now: Long, dt: Float, p: WallpaperSettings, playing: Boolean) {
         if (now - last < 4_000_000L) return   // otra pantalla ya lo ha hecho en este cuadro
@@ -87,7 +86,7 @@ internal object WallpaperAudio {
         // instante que la corta (ver Spectrum).
         // Se lee un poco por delante de lo que suena (la línea guarda ~128 ms ya escritos): la ventana de 2048 muestras
         // ve un golpe ~15-25 ms después de que empiece y la pantalla tarda uno o dos cuadros más en enseñarlo.
-        hasAudio = if (d != null) readDemo(d, now) else playing && AudioTap.read(spectrum.samples, ((LEAD_MS + p.desfase) * 48).toLong() + Spectrum.AHEAD)
+        val hasAudio = if (d != null) readDemo(d, now) else playing && AudioTap.read(spectrum.samples, ((LEAD_MS + p.desfase) * 48).toLong() + Spectrum.AHEAD)
         spectrum.update(hasAudio, dt, p.suavizado)
     }
 
@@ -353,10 +352,7 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         }
     }
     // ── la hora y los controles ──
-    val icons = WidgetIcons(rememberVectorPainter(Icons.Rounded.SkipPrevious), rememberVectorPainter(Icons.Rounded.PlayArrow), rememberVectorPainter(Icons.Rounded.Pause),
-        rememberVectorPainter(Icons.Rounded.SkipNext), rememberVectorPainter(Icons.Rounded.FavoriteBorder), rememberVectorPainter(Icons.Rounded.Favorite),
-        rememberVectorPainter(Icons.Rounded.Shuffle), rememberVectorPainter(Icons.Rounded.Repeat), rememberVectorPainter(Icons.Rounded.RepeatOne),
-        rememberVectorPainter(Icons.AutoMirrored.Rounded.VolumeUp))
+    val icons = rememberWidgetIcons()
     val shuffle by player.shuffle.collectAsState()
     val loopMode by player.loopMode.collectAsState()
     val volume by player.volume.collectAsState()
@@ -607,7 +603,6 @@ private fun loadWallpaper(f: File, w: Int, h: Int, fit: String): ImageBitmap? = 
 @Composable
 private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPlayerConnection, actions: WidgetActions, transparent: Boolean = false) {
     val settings by WallpaperStore.settings.collectAsState()
-    val p by rememberUpdatedState(settings)
     val d = remember { runCatching { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration.defaultTransform.scaleX.toFloat() }.getOrDefault(1f) }
     val g = remember(settings, monitor) { widgetOnlyGeometry(monitor.w.toFloat(), monitor.h.toFloat(), d, settings) }
     val c = (if (clock) g.clock else g.ctl) ?: return
@@ -647,16 +642,25 @@ private fun WidgetOnlyWindow(monitor: Monitor, clock: Boolean, player: DesktopPl
             if (clock) {
                 LaunchedEffect(settings.hora24, settings.segundos, settings.relojIdioma) { while (isActive) { st.tick(settings); delay(1000 - System.currentTimeMillis() % 1000 + 5) } }
                 Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black)) {
-                    wallpaper?.let { bmp ->
-                        if (bmp.width == box.width && bmp.height == box.height) drawImage(bmp, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-                        else drawImage(bmp, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-                    }
+                    wallpaper?.let { drawBehindWidget(it, box) }
                     scene.p = settings
                     drawClock(scene, local, tm, st)
                 }
             } else WidgetControls(monitor, d, g, local, box, wallpaper, st, scene, tm, player, actions, transparent)
         }
     }
+}
+
+@Composable
+private fun rememberWidgetIcons() = WidgetIcons(rememberVectorPainter(Icons.Rounded.SkipPrevious), rememberVectorPainter(Icons.Rounded.PlayArrow), rememberVectorPainter(Icons.Rounded.Pause),
+        rememberVectorPainter(Icons.Rounded.SkipNext), rememberVectorPainter(Icons.Rounded.FavoriteBorder), rememberVectorPainter(Icons.Rounded.Favorite),
+        rememberVectorPainter(Icons.Rounded.Shuffle), rememberVectorPainter(Icons.Rounded.Repeat), rememberVectorPainter(Icons.Rounded.RepeatOne),
+        rememberVectorPainter(Icons.AutoMirrored.Rounded.VolumeUp))
+
+/** El trozo [box] del fondo de pantalla que tapa la ventanita. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBehindWidget(bmp: ImageBitmap, box: androidx.compose.ui.unit.IntRect) {
+    if (bmp.width == box.width && bmp.height == box.height) drawImage(bmp, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+    else drawImage(bmp, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
 }
 
 /** Los controles de la ventanita: lo mismo que en el fondo vivo (WallpaperContent), sin el visualizador. */
@@ -669,10 +673,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     val settings by WallpaperStore.settings.collectAsState()
     val p by rememberUpdatedState(settings)
     val frame = remember { mutableLongStateOf(0L) }
-    val icons = WidgetIcons(rememberVectorPainter(Icons.Rounded.SkipPrevious), rememberVectorPainter(Icons.Rounded.PlayArrow), rememberVectorPainter(Icons.Rounded.Pause),
-        rememberVectorPainter(Icons.Rounded.SkipNext), rememberVectorPainter(Icons.Rounded.FavoriteBorder), rememberVectorPainter(Icons.Rounded.Favorite),
-        rememberVectorPainter(Icons.Rounded.Shuffle), rememberVectorPainter(Icons.Rounded.Repeat), rememberVectorPainter(Icons.Rounded.RepeatOne),
-        rememberVectorPainter(Icons.AutoMirrored.Rounded.VolumeUp))
+    val icons = rememberWidgetIcons()
     val np by player.state.collectAsState()
     val shuffle by player.shuffle.collectAsState()
     val loopMode by player.loopMode.collectAsState()
@@ -735,10 +736,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     }
     Canvas(Modifier.fillMaxSize().background(if (transparent) Color.Transparent else Color.Black).onSizeChanged { px = it }) {
         frame.longValue
-        wallpaper?.let { bmp ->
-            if (bmp.width == box.width && bmp.height == box.height) drawImage(bmp, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-            else drawImage(bmp, srcOffset = androidx.compose.ui.unit.IntOffset(box.left, box.top), srcSize = IntSize(box.width, box.height), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-        }
+        wallpaper?.let { drawBehindWidget(it, box) }
         scene.p = settings; scene.playing = st.playing
         drawControls(scene, local, tm, st, icons)
     }

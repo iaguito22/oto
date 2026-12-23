@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto
 
+import io.github.iaguito22.oto.playback.NowPlaying
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
@@ -35,6 +38,8 @@ private val PLAYLISTS = stringPreferencesKey("playlists")
 private val REMAINING = booleanPreferencesKey("show_remaining")
 private val LIKED = stringPreferencesKey("liked")
 private val LIKE_CHANGES = stringPreferencesKey("oto_like_changes")
+private val FOLLOWED = stringPreferencesKey("followed_artists")
+private val UNFOLLOWED = stringSetPreferencesKey("unfollowed_artists")
 private val LIKES_SENT = stringSetPreferencesKey("likes_sent")
 private val SHUFFLE = booleanPreferencesKey("shuffle")
 private val SORT_FLIPPED = stringSetPreferencesKey("sort_flipped")
@@ -94,7 +99,7 @@ val DEFAULT_STEM_MIX = StemMixMode.Always
 
 /** Uso de IA local (MDX-Net ONNX) para separar voz e instrumental en transiciones y mashups. */
 enum class StemMixMode(val label: String) {
-    Off("No"), DjOnly("Solo DJ"), Always("Siempre");
+    Off("No"), DjOnly("Solo en el DJ"), Always("Siempre");
 
     fun allows(isDj: Boolean) = this == Always || (this == DjOnly && isDj)
 }
@@ -113,6 +118,8 @@ fun Heard.toSong() = SongItem(id = id, title = title, artists = listOf(Artist(ar
 
 fun SongItem.toHeard() = Heard(id, title, artists.joinToString { it.name }, thumbnail, artists.firstOrNull()?.id)
 
+fun NowPlaying.toHeard(): Heard? = id?.let { Heard(it, title, artist, artwork, artists.firstOrNull()?.second) }
+
 /** Una lista tuya, guardada en el móvil. [from]: la lista de Spotify de la que se importó, si viene de una. */
 data class LocalPlaylist(val id: String, val name: String, val songs: List<Heard>, val from: String? = null, val folder: String? = null)
 
@@ -130,7 +137,12 @@ enum class QualityMode { Auto, Max }
 enum class DropStyle { Ring, Liquid, Buttons }
 
 /** Bucle: apagado, la lista entera o solo la canción que suena. */
-enum class LoopMode { Off, All, One }
+enum class LoopMode {
+    Off, All, One;
+
+    /** Apagado → lista entera → una canción → apagado. */
+    val next: LoopMode get() = when (this) { Off -> All; All -> One; One -> Off }
+}
 
 /** Cómo quedó el aleatorio y el bucle la última vez que se usó una lista. */
 data class PlaylistMode(val shuffle: Boolean, val loop: LoopMode)
@@ -494,6 +506,42 @@ class Prefs(
         store.edit { it.remove(LIKES_SENT) }
     }
 
+    // ---- Artistas que sigues ----
+
+    /** Solo en Oto, como los Me gusta: seguir no toca las suscripciones de la cuenta. El último que seguiste, el primero. */
+    val followed: Flow<List<FollowedArtist>> = store.data.map { it[FOLLOWED] }.distinctUntilChanged().map { decodeFollowed(it) }
+        .flowOn(Dispatchers.Default).shareIn(shared, SharingStarted.Eagerly, 1)
+
+    suspend fun setFollowed(artist: FollowedArtist, on: Boolean) {
+        store.edit { p ->
+            val (same, rest) = decodeFollowed(p[FOLLOWED]).partition { it.isSame(artist) }
+            val ids = same.flatMapTo(HashSet(artist.ids)) { it.ids }
+            p[FOLLOWED] = FollowedJson.write(if (on) listOf(artist) + rest else rest).toString()
+            p[UNFOLLOWED] = p[UNFOLLOWED].orEmpty().let { if (on) it - ids else it + ids }
+        }
+    }
+
+    /** Los que falten, detrás: de la cuenta o de una copia. Nunca quita ninguno ni devuelve los que dejaste de seguir. */
+    suspend fun addFollowed(artists: List<FollowedArtist>) {
+        store.edit { p ->
+            val now = decodeFollowed(p[FOLLOWED])
+            val added = newFollowed(artists, now, p[UNFOLLOWED].orEmpty())
+            if (added.isNotEmpty()) p[FOLLOWED] = FollowedJson.write(now + added).toString()
+        }
+    }
+
+    private fun newFollowed(artists: List<FollowedArtist>, now: List<FollowedArtist>, unfollowed: Set<String>): List<FollowedArtist> {
+        val have = now.flatMapTo(HashSet(unfollowed)) { it.ids }
+        return artists.filter { a -> a.ids.none { it in have }.also { have += a.ids } }
+    }
+
+    /** Como [decodeLiked]: si no se lee nada, vale la última copia. */
+    private fun decodeFollowed(s: String?): List<FollowedArtist> {
+        val read = FollowedJson.read(s)
+        if (read.damaged) vault?.setAside("artistas", s!!.toByteArray())
+        return if (read.unreadable) vault?.newest()?.followed.orEmpty() else read.value
+    }
+
     // ---- Listas ----
 
     // Decodificar varios megas de JSON no puede ir en el hilo de la interfaz.
@@ -581,8 +629,18 @@ class Prefs(
         store.edit { it[SPOTS] = spots.entries.joinToString(",") { (k, v) -> "$k:$v" } }
     }
 
-    suspend fun createFolder(name: String) {
-        store.edit { p -> p[FOLDERS] = p[FOLDERS].orEmpty() + name.trim() }
+    /** Comprobar el nombre y escribir van juntos: dos a la vez no pueden quedarse el mismo. */
+    private val folderGate = Mutex()
+
+    private suspend fun folderNames(): Set<String> =
+        store.data.first()[FOLDERS].orEmpty() + storedPlaylists().mapNotNull { it.folder }
+
+    /** false, y nada cambia, si no hay nombre o ya hay una carpeta que se llama así ([folderWithName]). */
+    suspend fun createFolder(name: String): Boolean = folderGate.withLock {
+        val clean = name.trim()
+        if (clean.isEmpty() || folderWithName(clean, folderNames()) != null) return@withLock false
+        store.edit { p -> p[FOLDERS] = p[FOLDERS].orEmpty() + clean }
+        true
     }
 
     private suspend fun forgetFolder(old: String, new: String?) {
@@ -598,19 +656,51 @@ class Prefs(
         rest.toMutableList().apply { if (at >= 0) add(at, moved) else add(0, moved) }
     }
 
-    suspend fun renameFolder(old: String, name: String) {
-        editLists { l -> l.map { if (it.folder == old) it.copy(folder = name.trim()) else it } }
-        renamePin("d:$old", "d:${name.trim()}")
-        renamePlaylistMode("folder:$old", "folder:${name.trim()}")
-        forgetFolder(old, name.trim())
+    /**
+     * false, y nada cambia, si no hay nombre o ya lo tiene otra carpeta: como una carpeta es su nombre, se juntarían y no
+     * habría forma de separarlas.
+     */
+    suspend fun renameFolder(old: String, name: String): Boolean = folderGate.withLock {
+        val clean = name.trim()
+        if (clean == old) return@withLock true
+        if (clean.isEmpty() || folderWithName(clean, folderNames(), renaming = old) != null) return@withLock false
+        editLists { l -> l.map { if (it.folder == old) it.copy(folder = clean) else it } }
+        renamePin("d:$old", "d:$clean")
+        renamePlaylistMode("folder:$old", "folder:$clean")
+        forgetFolder(old, clean)
+        true
     }
 
-    /** Deshace la carpeta: sus listas vuelven a Tus listas, no se borra ninguna. */
-    suspend fun ungroup(folder: String) {
-        editLists { l -> l.map { if (it.folder == folder) it.copy(folder = null) else it } }
+    /** Una carpeta recién deshecha, con lo necesario para que [regroup] la deje como estaba. */
+    class UngroupedFolder internal constructor(
+        val name: String, internal val lists: Set<String>, internal val created: Boolean, internal val pinned: Boolean, internal val mode: PlaylistMode?,
+    )
+
+    /** Deshace la carpeta: sus listas vuelven a Tus listas, no se borra ninguna. Lo devuelto sirve para arrepentirse. */
+    suspend fun ungroup(folder: String): UngroupedFolder = folderGate.withLock {
+        val inside = HashSet<String>()
+        val p = store.data.first()
+        val gone = UngroupedFolder(folder, inside, folder in p[FOLDERS].orEmpty(), "d:$folder" in p[PINNED].orEmpty(),
+            decodeModes(p[PLAYLIST_MODES])["folder:$folder"])
+        editLists { l -> l.map { if (it.folder == folder) { inside += it.id; it.copy(folder = null) } else it } }
         renamePin("d:$folder", null)
         renamePlaylistMode("folder:$folder", null)
         forgetFolder(folder, null)
+        gone
+    }
+
+    /** Vuelve a armar una carpeta deshecha. Las listas borradas o metidas en otra carpeta mientras tanto se quedan como están. */
+    suspend fun regroup(gone: UngroupedFolder) = folderGate.withLock {
+        val target = folderWithName(gone.name, folderNames()) ?: gone.name
+        editLists { l -> l.map { if (it.id in gone.lists && it.folder == null) it.copy(folder = target) else it } }
+        store.edit { p ->
+            if (gone.created && target == gone.name) p[FOLDERS] = p[FOLDERS].orEmpty() + target
+            if (gone.pinned) p[PINNED] = p[PINNED].orEmpty() + "d:$target"
+            if (gone.mode != null) {
+                val modes = decodeModes(p[PLAYLIST_MODES])
+                if ("folder:$target" !in modes) p[PLAYLIST_MODES] = encodeModes(modes + ("folder:$target" to gone.mode))
+            }
+        }
     }
 
     /** Las que falten, al final y en orden. */
@@ -672,11 +762,16 @@ class Prefs(
 
     suspend fun libraryCopy(): LibraryCopy {
         val now = linkedLibrarySnapshot()
-        return LibraryCopy(System.currentTimeMillis(), now.lists, now.likes, now.folders, now.pinned, now.flipped, history.first())
+        return LibraryCopy(System.currentTimeMillis(), now.lists, now.likes, now.folders, now.pinned, now.flipped, history.first(),
+            decodeFollowed(store.data.first()[FOLLOWED]))
     }
 
     /** Lo que volvería con [copy]: listas que ya no están, canciones que faltan en las que sí y Me gusta que no quitaste tú. */
-    suspend fun missingFrom(copy: LibraryCopy): LibraryRestore = missing(copy, linkedLibrarySnapshot())
+    suspend fun missingFrom(copy: LibraryCopy): LibraryRestore {
+        val p = store.data.first()
+        return missing(copy, linkedLibrarySnapshot())
+            .copy(followed = newFollowed(copy.followed, decodeFollowed(p[FOLLOWED]), p[UNFOLLOWED].orEmpty()))
+    }
 
     private fun missing(copy: LibraryCopy, now: io.github.iaguito22.oto.remote.LinkedLibraryState): LibraryRestore {
         val byId = now.lists.associateBy { it.id }
@@ -706,6 +801,7 @@ class Prefs(
             }
         }
         if (back.likes.isNotEmpty()) restoreLiked(back.likes)
+        if (back.followed.isNotEmpty()) addFollowed(back.followed)
         return back
     }
 
@@ -715,6 +811,10 @@ class Prefs(
             l.map { p -> back.songs[p.id]?.let { gone -> val ids = gone.mapTo(HashSet()) { it.id }; p.copy(songs = p.songs.filter { it.id !in ids }) } ?: p }
         }
         if (back.likes.isNotEmpty()) setLikedAll(back.likes, false)
+        // Deshacer no es «dejar de seguir»: la misma copia los puede volver a traer.
+        if (back.followed.isNotEmpty()) store.edit { p ->
+            p[FOLLOWED] = FollowedJson.write(decodeFollowed(p[FOLLOWED]).filter { a -> back.followed.none(a::isSame) }).toString()
+        }
     }
 
     @Volatile private var listsRawCache: Pair<String?, List<LocalPlaylist>>? = null
@@ -862,6 +962,7 @@ internal fun recoveredPreferences(name: String, copy: LibraryCopy?): Preferences
         "oto" -> {
             p[LIKED] = LibraryJson.songs(copy.liked).toString()
             p[HISTORY] = LibraryJson.songs(copy.history).toString()
+            p[FOLLOWED] = FollowedJson.write(copy.followed).toString()
             p[FOLDERS] = copy.folders; p[PINNED] = copy.pinned; p[SORT_FLIPPED] = copy.flipped
             p[TUTORIAL_DONE] = true
         }

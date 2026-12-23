@@ -20,6 +20,7 @@ import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -63,15 +64,15 @@ class DjStageUiTest {
         names.take(genres).mapIndexed { i, n -> DjGenre(n, (0..i * 9 + 4).map { "$n$it" }.toSet(), emptySet(), 1.0) },
         names.withIndex().associate { it.value to art(it.index + 1) })
 
-    private inner class Stage(first: DjStageState, w: Int, h: Int) {
+    private inner class Stage(first: DjStageState, w: Int, h: Int, density: Float = 1f) {
         var state by mutableStateOf(first)
         val calls = mutableListOf<String>()
-        val scene = ImageComposeScene(w, h, Density(1f)) {
+        val scene = ImageComposeScene((w * density).toInt(), (h * density).toInt(), Density(density)) {
             MaterialTheme(darkColorScheme(), typography = OtoTypography) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) {
                     Box(Modifier.fillMaxSize().background(Color(0xFF141517)).padding(24.dp, 12.dp)) {
                         DjStage(state, Color(0xFF8FD3DB), { calls += "back" }, { calls += "play" }, { calls += "restart" }, { calls += "mood" },
-                            { calls += "studio" }, { calls += "mode"; state = state.copy(mode = it) }, { calls += "genre"; state = state.copy(genre = it) })
+                            { calls += "studio" }, { calls += "mode"; state = state.copy(mode = it) }, { calls += "genre"; state = state.copy(genre = it) }, { calls += "import" })
                     }
                 }
             }
@@ -90,9 +91,23 @@ class DjStageUiTest {
             s.scene.click(80f, 238f); assertEquals("play", s.calls.last())
             s.state = s.state.copy(active = true, playing = true, mood = "Pop")
             s.scene.shot("3-sonando")
-            s.scene.click(210f, 238f); assertEquals("mood", s.calls.last())
+            for ((label, call) in listOf("Otro ambiente" to "mood", "Empezar otra sesión" to "restart", "Pausar" to "play")) {
+                val at = s.scene.button(label).boundsInWindow.center
+                s.scene.click(at.x, at.y); assertEquals(call, s.calls.last())
+            }
             s.scene.click(41f, 29f); assertEquals("back", s.calls.last())
         } finally { s.scene.close() }
+    }
+
+    /** Sin nada tuyo, la cabina dice qué falta y lleva a importar, en vez de empezar y fallar. */
+    @Test fun sinMusicaLlevaAImportar() {
+        val s = Stage(state(0).copy(empty = true), 498, 760)
+        try {
+            s.scene.shot("7-sin-musica")
+            s.scene.click(110f, 238f); assertEquals("import", s.calls.last())
+        } finally { s.scene.close() }
+        val narrow = Stage(state(0).copy(empty = true), 360, 760)
+        try { narrow.scene.shot("8-sin-musica-estrecho") } finally { narrow.scene.close() }
     }
 
     @Test fun cabeEnCualquierAncho() {
@@ -100,6 +115,29 @@ class DjStageUiTest {
             Triple("5-ancho", 1000, state(5).copy(active = true, playing = true, genre = "Rock")), Triple("6-buscando", 498, state(0)))) {
             val s = Stage(st, w, 760)
             try { s.scene.shot(name) } finally { s.scene.close() }
+        }
+    }
+
+    @Test fun losBotonesNoTapanElDisco() {
+        val long = state().copy(active = true, playing = true, mood = "Alternativa", title = "Una canción con un título larguísimo que no cabe en dos líneas de la cabina", artist = "Una artista con un nombre también muy largo y otra más")
+        for (density in listOf(1f, 1.25f)) for (w in listOf(320, 360, 430, 447, 448, 498, 560, 647, 648, 760, 1000, 1500)) {
+            val s = Stage(long, w, 760, density)
+            try {
+                s.scene.shot("en-marcha-$w-${(density * 100).toInt()}")
+                val width = (w - 48).dp
+                val size = djBoothSize(width, true)
+                // La cabina empieza bajo la fila del título; el disco, centrado en sus 208 dp de arriba.
+                val left = 24f; val top = 12f + 12f + s.scene.button("Mezcla custom").boundsInWindow.let { b -> maxOf(b.height / density, 34f) }
+                val radius = size.disc.value / 2; val cx = left + width.value - size.discEnd.value - radius; val cy = top + 104f
+                assertTrue("$w: el disco se sale de la cabina", radius + size.discEnd.value <= width.value && radius <= 104f)
+                val buttons = listOf("Pausar", "Otro ambiente", "Empezar otra sesión").map { it to s.scene.button(it).boundsInWindow }
+                for ((name, b) in buttons) {
+                    val dx = (cx - cx.coerceIn(b.left / density, b.right / density)); val dy = (cy - cy.coerceIn(b.top / density, b.bottom / density))
+                    assertTrue("$w al $density: «$name» pisa el disco", dx * dx + dy * dy >= radius * radius)
+                    assertTrue("$w al $density: «$name» se sale", b.right / density <= left + width.value - 12 && b.bottom / density <= top + size.height.value - 8 && b.width > 20)
+                }
+                for ((a, b) in buttons.zipWithNext()) assertTrue("$w: ${a.first} y ${b.first} se pisan", a.second.right <= b.second.left)
+            } finally { s.scene.close() }
         }
     }
 

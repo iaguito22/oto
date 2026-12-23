@@ -2,6 +2,9 @@ package io.github.iaguito22.oto.desktop.playback
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import kotlin.math.*
 
 class DesktopBeatTest {
@@ -62,5 +65,27 @@ class DesktopBeatTest {
         val detector = DesktopBeat.Detector(plain::add)
         repeat(4_096) { detector.sample((sin(2 * PI * 100 * it / 48_000) * .5f).toFloat()) }
         assertEquals(1f, plain.first { it > 0f }, 0f)
+    }
+
+    @Test fun readerIsClosedWhenFfmpegFailsToStart() {
+        val dir = Files.createTempDirectory("oto-beat-leak").toFile()
+        val src = File(dir, "src").apply { writeBytes(ByteArray(128)) }
+        AudioServer(src, 1_000_000).use { server ->
+            val stream = StreamedAudio.open(File(dir, "audio.webm"), AudioAddress(server.url(), emptyMap()), 128L, 1_000L)
+            try {
+                val reader = stream.reader()
+                assertEquals(1, stream.readerCount)
+                try {
+                    DesktopBeat.analyzeWithReader(reader, cancelled = { false }) { throw IOException("sin ffmpeg") }
+                    fail("Debía propagar el fallo de arranque de FFmpeg")
+                } catch (_: IOException) {
+                    // Esperado
+                }
+                assertEquals("El reader debe cerrarse incluso si FFmpeg falla al arrancar", 0, stream.readerCount)
+            } finally {
+                stream.closeNow()
+                dir.deleteRecursively()
+            }
+        }
     }
 }

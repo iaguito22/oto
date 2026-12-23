@@ -1,0 +1,21 @@
+# Opciones de Java con las que arranca Oto en Windows y Linux. Una por línea; las leen build.gradle.kts (MSI, DEB) y
+# tools/package-linux-portable.py (Arch). Con «Ahorro de RAM», JavaMode.kt pone las suyas detrás.
+-Xms32m
+-Xmx512m
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=6
+-XX:G1PeriodicGCInterval=15000
+-XX:G1HeapRegionSize=1m
+-XX:ParallelGCThreads=4
+-XX:ConcGCThreads=1
+# Skiko llama a System.gc() cada 30 s: sin esto para Oto entero.
+-XX:+ExplicitGCInvokesConcurrent
+-XX:MinHeapFreeRatio=10
+-XX:MaxHeapFreeRatio=25
+-XX:SoftRefLRUPolicyMSPerMB=25
+-XX:ReservedCodeCacheSize=96m
+-Xss384k
+-Dsun.java2d.d3d=false
+-Dsun.java2d.noddraw=true
+-Dskiko.frameBuffering=DOUBLE
+-Dkotlinx.coroutines.scheduler.core.pool.size=6

@@ -68,16 +68,38 @@ class SingleIdeasUiTest {
 
     private class Player { var volume by mutableStateOf(.5f); var remaining by mutableStateOf(false); val position = MutableStateFlow(83_000L); var sought = -1L; var muted = 0 }
 
-    private fun dock(p: Player, width: Int) = ImageComposeScene(width, 200, Density(1f)) {
+    private fun dock(p: Player, width: Int, percent: Boolean = false) = ImageComposeScene(width, 200, Density(1f)) {
         Themed {
-            dockFor(p, Modifier.align(Alignment.BottomCenter).width(width.dp).height(76.dp), mini = false)
+            dockFor(p, Modifier.align(Alignment.BottomCenter).width(width.dp).height(76.dp), mini = false, percent)
         }
     }
 
-    @Composable private fun dockFor(p: Player, modifier: Modifier, mini: Boolean) =
+    @Composable private fun dockFor(p: Player, modifier: Modifier, mini: Boolean, percent: Boolean = false) =
         Dock(modifier, mini, true, rememberGraphicsLayer(), null, 1f, now, p.position, true, accent, false,
             false, LoopMode.Off, false, null, {}, {}, {}, {}, { p.sought = it }, {}, {}, {}, {}, p.volume, { p.volume = it }, { p.muted++ }, {}, {}, {}, {}, null, { _, _ -> },
-            false, {}, showRemaining = p.remaining, onRemaining = { p.remaining = !p.remaining })
+            false, {}, showRemaining = p.remaining, onRemaining = { p.remaining = !p.remaining }, volumePercent = percent)
+
+    /** Con los dos paneles abiertos el dock mide 640 dp (630 en la ventana más estrecha): el ajuste encendido tiene que verse. */
+    @Test fun elPorcentajeSeVeEnElDockConLosDosPanelesAbiertos() {
+        for (width in listOf(630, 640, 700, 900)) {
+            fun shotOf(percent: Boolean): org.jetbrains.skia.Bitmap {
+                val s = dock(Player().apply { volume = 1f }, width, percent)
+                try { s.shot("50-dock-$width-${if (percent) "con" else "sin"}")
+                    return org.jetbrains.skia.Bitmap().apply { allocN32Pixels(width, 200) }.also { s.render(clock).readPixels(it, 0, 0) }
+                } finally { s.close() }
+            }
+            val off = shotOf(false); val on = shotOf(true)
+            // Franja de los botones, sin la barra de tiempo de abajo.
+            fun column(b: org.jetbrains.skia.Bitmap, x: Int) = (140 until 180).map { b.getColor(x, it) }
+            fun bright(x: Int) = column(on, x).any { (it shr 8 and 0xFF) > 110 }
+            // A la derecha del todo va el botón del mini (36 dp y 8 de margen), que no se mueve ni queda tapado.
+            assertTrue("a $width dp el botón del mini sigue en su sitio", (width - 44 until width).all { column(off, it) == column(on, it) })
+            // El hueco del número (38 dp), justo antes: acaba en el «%» y no en la barra, que es de un solo color.
+            val number = (width - 44 - 2 - 38 until width - 44 - 2)
+            val gaps = number.count { !bright(it) }
+            assertTrue("a $width dp se ve el número", number.count(::bright) >= 18 && gaps >= 4)
+        }
+    }
 
     @Test fun laRuedaCambiaElVolumenYElTiempoAlternaAlPulsarlo() {
         val p = Player(); val s = dock(p, 900)
@@ -122,18 +144,45 @@ class SingleIdeasUiTest {
         try { val low = speaker(); level = .8f; assertEquals(low, speaker()) } finally { s.close() }
     }
 
+    /** Antes la punta de la pista asomaba detrás del pomo y, al máximo, parecía que faltaba un trozo. */
+    @Test fun conElRatonEncimaElPomoTapaLaPuntaDeLaBarra() {
+        var level by mutableStateOf(1f)
+        val s = ImageComposeScene(560, 120, Density(4f)) { Themed {
+            io.github.iaguito22.oto.desktop.ui.FineSlider(level, {}, Modifier.align(Alignment.Center).width(100.dp), activeColor = accent)
+        } }
+        fun row(): List<Int> { val b = org.jetbrains.skia.Bitmap().apply { allocN32Pixels(560, 120) }; s.render(clock).readPixels(b, 0, 0)
+            return (0 until 560).map { b.getColor(it, 60) } }
+        fun white(color: Int) = listOf(16, 8, 0).all { (color shr it and 0xFF) > 240 }
+        try {
+            s.move(280f, 60f); s.shot("22-volumen-maximo")
+            val full = row(); val end = full.indexOfLast { it != full.last() }
+            assertTrue("al máximo acaba en el pomo", (end - 12..end - 2).all { white(full[it]) })
+            level = 0f; s.shot("23-volumen-cero")
+            val empty = row(); val start = empty.indexOfFirst { it != empty.first() }
+            assertTrue("a cero empieza en el pomo", (start + 2..start + 12).all { white(empty[it]) })
+        } finally { s.close() }
+    }
+
     @Test fun alEncogerElMiniLaBarraDeVolumenEsDeLoUltimoEnIrse() {
         for (percent in listOf(false, true)) for (w in 416..900) {
             val fit = miniVolumeFit(w.dp, percent)
-            assertTrue("a $w dp hay barra", fit.slider >= 60.dp)
+            assertTrue("a $w dp hay barra", fit.slider >= if (fit.percent) 48.dp else 60.dp)
+            assertEquals("a $w dp, porcentaje", percent && w >= 558, fit.percent)
             val used = 36.dp + fit.slider + (if (fit.save) 36.dp else 0.dp) + (if (fit.percent) 44.dp else 0.dp)
-            assertTrue("a $w dp no pisa los botones", used <= w.dp / 2 - (if (w >= 510) 109.dp else 69.dp) - miniStrip(w.dp))
+            assertTrue("a $w dp no pisa los botones", used <= w.dp / 2 - (if (w >= 510) 109.dp else 69.dp) - MiniStrip)
         }
         assertEquals(0.dp, miniVolumeFit(400.dp, false).slider)
         val p = Player()
         for (w in listOf(654, 600, 540, 460, 360, 290)) {
             val s = ImageComposeScene(w * 5 / 4, 105, Density(1.25f)) { Themed { Box(Modifier.fillMaxWidth().height(84.dp)) { dockFor(p, Modifier.fillMaxSize(), mini = true) } } }
-            try { s.shot("40-mini-$w") } finally { s.close() }
+            val number = ImageComposeScene(w * 5 / 4, 105, Density(1.25f)) { Themed { Box(Modifier.fillMaxWidth().height(84.dp)) { dockFor(p, Modifier.fillMaxSize(), mini = true, percent = true) } } }
+            try { number.shot("44-mini-porcentaje-$w") } finally { number.close() }
+            try { s.shot("40-mini-$w"); s.move(w * .6f, 8f); s.shot("41-mini-raton-$w") } finally { s.close() }
+        }
+        // Hasta el cuadrado: 84 px de ventana son 76 dp del dock.
+        for (w in listOf(130, 100, 76)) {
+            val s = ImageComposeScene(w * 5 / 4, 95, Density(1.25f)) { Themed { dockFor(p, Modifier.fillMaxSize(), mini = true) } }
+            try { s.shot("42-mini-$w"); s.move(45f, 45f); s.shot("43-mini-raton-$w") } finally { s.close() }
         }
     }
 
@@ -159,7 +208,7 @@ class SingleIdeasUiTest {
         var pinned by mutableStateOf(setOf("Fiesta")); var asked: String? = null
         fun rail(width: Int) = ImageComposeScene(maxOf(width, 420), 620, Density(1f)) {
             Themed {
-                SingleLibraryRail(width.dp, accent, 0, null, LocalPlaylist(LIKED_ID, "Me gusta", emptyList()), lists, emptySet(), listOf("Verano"), false,
+                SingleLibraryRail({ width.dp }, width.dp, accent, 0, null, LocalPlaylist(LIKED_ID, "Me gusta", emptyList()), lists, emptySet(), listOf("Verano"), false,
                     {}, {}, {}, { _, _ -> }, { CollectionPlayback.Start }, {}, pinned = pinned,
                     menu = { e -> asked = e.key; listOf(ContextMenuItem("Quitar de arriba") { pinned = pinned - e.key }, ContextMenuItem("Eliminar lista…") {}) })
             }

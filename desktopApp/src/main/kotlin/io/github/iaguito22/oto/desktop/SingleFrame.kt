@@ -1,5 +1,9 @@
 package io.github.iaguito22.oto.desktop
 
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -126,8 +131,8 @@ internal fun AccountButton(signedIn: Boolean, name: String, photo: String?, acce
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val lit = hovered || focused && LocalKeyboardNav.current
-    val scale by animateFloatAsState(if (pressed) .92f else if (lit) 1.07f else 1f, spring(.55f, 700f), label = "cuenta")
-    val ring by animateFloatAsState(if (lit) .7f else .16f, tween(145), label = "cuentaBorde")
+    val scale by animateFloatAsState(if (pressed) .92f else if (lit) 1.07f else 1f, spring(.55f, 1100f), label = "cuenta")
+    val ring by animateFloatAsState(if (lit) .7f else .16f, tween(90), label = "cuentaBorde")
     Box(Modifier.size(36.dp).clip(CircleShape).pointerHoverIcon(PointerIcon.Hand)
         .clickable(source, null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Cuenta", onClick = onClick),
         contentAlignment = Alignment.Center) {
@@ -146,34 +151,47 @@ internal fun AccountButton(signedIn: Boolean, name: String, photo: String?, acce
     }
 }
 
+/**
+ * Fondo de encima de los paneles: arrastrarlo mueve la ventana y el doble clic la maximiza o restaura. Va *debajo* del
+ * contenido, así que solo recibe lo que no coge nadie; los controles llevan [captionHole].
+ */
 @Composable
 internal fun FrameWindowScope.SingleDragArea(modifier: Modifier, custom: Boolean, native: Boolean,
-    caption: SingleCaptionZones, index: Int, maximize: () -> Unit) {
-    if (!custom) {
-        Spacer(modifier)
-        return
+    caption: SingleCaptionZones, maximize: () -> Unit) {
+    if (!custom) return
+    if (native) CaptionSurface(modifier, caption, { beginSystemMove(window) }, maximize)
+    else {
+        val currentMaximize by rememberUpdatedState(maximize)
+        WindowDraggableArea(modifier.pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMaximize() }) }) { }
     }
+}
+
+@Composable
+internal fun CaptionSurface(modifier: Modifier, caption: SingleCaptionZones, move: () -> Unit, maximize: () -> Unit) {
+    val currentMove by rememberUpdatedState(move)
     val currentMaximize by rememberUpdatedState(maximize)
-    val taps = Modifier.pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMaximize() }) }
-    if (native) {
-        val frame = window
-        DisposableEffect(caption, index) { onDispose { caption.set(index, null) } }
-        Spacer(modifier.onGloballyPositioned {
-            val r = it.boundsInWindow()
-            caption.set(index, DockRect(r.left.roundToInt(), r.top.roundToInt(), r.width.roundToInt(), r.height.roundToInt()))
-        }.then(taps).pointerInput(frame) {
-            detectDragGestures(onDragStart = { beginSystemMove(frame) }) { change, _ -> change.consume() }
-        })
-    } else WindowDraggableArea(modifier.then(taps)) { }
+    DisposableEffect(caption) { onDispose { caption.set(0, null) } }
+    Spacer(modifier.onGloballyPositioned { caption.set(0, it.dockBounds()) }
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { currentMaximize() }) }
+        .pointerInput(Unit) { detectDragGestures(onDragStart = { currentMove() }) { change, _ -> change.consume() } })
+}
+
+private fun androidx.compose.ui.layout.LayoutCoordinates.dockBounds(): DockRect = boundsInWindow().let {
+    DockRect(it.left.roundToInt(), it.top.roundToInt(), it.width.roundToInt(), it.height.roundToInt())
+}
+
+/** Control de la cabecera: ningún punto de su rectángulo mueve la ventana, tampoco entre sus botones. */
+internal fun Modifier.captionHole(caption: SingleCaptionZones, control: CaptionHole): Modifier = composed {
+    DisposableEffect(caption, control) { onDispose { caption.hole(control, null) } }
+    onGloballyPositioned { caption.hole(control, it.dockBounds()) }.pointerInput(Unit) { }
 }
 
 /** Minimizar, maximizar y cerrar: tenues y sin fondo; se encienden con el puntero cerca. */
 @Composable
-internal fun SingleWindowControls(accent: Color, maximized: Boolean, extra: (@Composable () -> Unit)?, minimize: () -> Unit, maximize: () -> Unit, close: () -> Unit) {
+internal fun SingleWindowControls(accent: Color, maximized: Boolean, minimize: () -> Unit, maximize: () -> Unit, close: () -> Unit) {
     val interaction = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(Modifier.hoverable(interaction), verticalAlignment = Alignment.CenterVertically) {
-        extra?.invoke()
         WindowGlyph(Icons.Rounded.Remove, "Minimizar", hovered, accent, minimize)
         WindowGlyph(if (maximized) Icons.Rounded.FilterNone else Icons.Rounded.CropSquare,
             if (maximized) "Restaurar" else "Maximizar", hovered, accent, maximize)
@@ -201,9 +219,24 @@ internal fun WindowGlyph(icon: ImageVector, label: String, revealed: Boolean, gl
 
 @Composable
 private fun BoxScope.SingleScrim(label: String, dismiss: () -> Unit) {
-    Box(Modifier.matchParentSize().zIndex(10f).background(Color.Black.copy(.52f))
+    // La hoja vive dentro del margen de la ventana ([Gap]): el velo se pinta hasta el borde o queda un marco sin cubrir.
+    Box(Modifier.matchParentSize().zIndex(10f).drawBehind {
+            val out = Gap.toPx()
+            drawRect(Color.Black.copy(.52f), Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out))
+        }
         .focusProperties { canFocus = false }
         .clickable(remember(LocalHoverEpoch.current) { MutableInteractionSource() }, null, onClickLabel = label, onClick = dismiss))
+}
+
+/** El margen de una hoja: su título y lo que lleve dentro empiezan aquí. */
+internal val SheetColumn = 20.dp
+
+/** El 88 % del alto; en una ventana muy baja, casi todo: si no, el QR de «Dispositivos» sale cortado. */
+private fun Modifier.sheetHeight() = layout { measurable, constraints ->
+    val fraction = if (constraints.maxHeight < 480.dp.roundToPx()) .96f else .88f
+    val height = (constraints.maxHeight * fraction).roundToInt()
+    val sheet = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+    layout(sheet.width, sheet.height) { sheet.place(0, 0) }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -211,13 +244,14 @@ private fun BoxScope.SingleScrim(label: String, dismiss: () -> Unit) {
 internal fun BoxScope.SingleSheet(title: String, dismiss: () -> Unit, fitContent: Boolean = false, body: @Composable () -> Unit) {
     SingleScrim("Cerrar " + title, dismiss)
     val focus = remember { FocusRequester() }
-    Surface(Modifier.align(Alignment.Center).zIndex(11f).widthIn(max = 450.dp).fillMaxWidth(.92f).fillMaxHeight(.88f)
+    Surface(Modifier.align(Alignment.Center).zIndex(11f).widthIn(max = 450.dp).fillMaxWidth(.92f).sheetHeight()
         .then(if (fitContent) Modifier.wrapContentHeight() else Modifier)
         .focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
         .pointerInput(Unit) { detectTapGestures { } },
         shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, Border)) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 7.dp),
+            // El título en la columna de lo de debajo (20 dp), y la equis a la misma distancia del borde derecho y de arriba.
+            Row(Modifier.fillMaxWidth().padding(start = SheetColumn, end = SheetColumn - 12.dp, top = SheetColumn - 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = OtoType.rowTitle, modifier = Modifier.weight(1f))
                 IconButton(onClick = dismiss, modifier = Modifier.focusRequester(focus)) { Icon(Icons.Rounded.Close, "Cerrar " + title) }

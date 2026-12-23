@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.playback.StudioFailedTrack
+import io.github.iaguito22.oto.LoadProblem
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,10 +23,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -35,8 +41,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -58,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,11 +88,11 @@ import kotlin.math.roundToLong
 
 private enum class StudioTab(val label: String) {
     Timeline("Modo y tiempo"),
-    Tempo("Tempo y fase"),
-    Stems("Stems IA y niveles"),
-    Eq("EQ 3 bandas"),
-    Fx("Filtros, eco y FX"),
-    Save("Justificar y guardar"),
+    Tempo("Tempo"),
+    Stems("Voces y niveles"),
+    Eq("Graves, medios y agudos"),
+    Fx("Filtros y efectos"),
+    Save("Notas y guardar"),
 }
 
 private val STUDIO_TAGS = listOf(
@@ -144,32 +149,34 @@ internal fun CustomMixStudio(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BackButton("Volver al DJ", onClick = {
-            controller.stopPreview()
-            onBack()
-        })
-        // Cabecera + Barra de escucha EN VIVO SIEMPRE FIJA ARRIBA (nunca se pierde al hacer scroll)
+        // El título tiene la fila para él: entero en cualquier ancho, y volver no se mueve aunque ocupe dos líneas.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            BackButton("Volver al DJ", onClick = {
+                controller.stopPreview()
+                onBack()
+            })
+            Text("Estudio de mezclas custom", Modifier.weight(1f).heightIn(min = BackRowHeight).wrapContentHeight(), style = OtoType.title, color = Color.White)
+        }
+        // Lo que pasa y la barra de escucha, siempre arriba: no se pierden al desplazar.
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.05f)).padding(10.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("Estudio de mezclas custom", style = OtoType.section, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    ui.errorMessage ?: ui.statusMessage,
-                    style = OtoType.rowSub,
-                    color = if (ui.errorMessage != null) Danger else Color.White.copy(alpha = 0.65f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                ui.errorMessage ?: ui.statusMessage,
+                Modifier.weight(1f),
+                style = OtoType.rowSub,
+                color = if (ui.errorMessage != null) Danger else Color.White.copy(alpha = 0.65f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             StudioSmallPill(
                 label = "Guardadas (${ui.savedMixes.size})",
                 selected = showSaved,
                 accent = accent,
             ) { showSaved = !showSaved }
-            StudioIconBtn(Icons.Rounded.FolderOpen, "Abrir carpeta custom-mixes", Color.White.copy(alpha = 0.08f), Color.White) {
+            StudioIconBtn(Icons.Rounded.FolderOpen, "Abrir la carpeta de mezclas", Color.White.copy(alpha = 0.08f), Color.White) {
                 controller.openMixesFolder()
             }
         }
@@ -217,6 +224,8 @@ internal fun CustomMixStudio(
                         slotLabel = if (isA) "Elegir Pista A (saliente)" else "Elegir Pista B (entrante)",
                         query = pickerQuery,
                         searching = ui.searching,
+                        problem = ui.searchProblem,
+                        onRetry = controller::retrySearch,
                         quickOptions = ui.quickOptions,
                         searchResults = ui.searchResults,
                         accent = accent,
@@ -241,75 +250,36 @@ internal fun CustomMixStudio(
             item {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val wide = maxWidth >= 780.dp
+                    val deck: @Composable (Boolean, Modifier) -> Unit = { isA, modifier ->
+                        val cueMs = if (isA) ui.recipe.cueOutStartMs else ui.recipe.entryInMs
+                        DeckCard(
+                            label = if (isA) "Pista A (saliente)" else "Pista B (entrante)",
+                            track = if (isA) ui.trackA else ui.trackB,
+                            loading = if (isA) ui.loadingA else ui.loadingB,
+                            failed = if (isA) ui.failedA else ui.failedB,
+                            onRetry = { controller.retryTrack(isA) },
+                            cueMs = cueMs,
+                            spanMs = ui.recipe.transitionDurationMs,
+                            isTrackA = isA,
+                            accent = accent,
+                            modifier = modifier,
+                            onPick = {
+                                controller.refreshQuickOptions()
+                                pickingSlot = isA
+                            },
+                            onCueChange = { ms -> controller.updateRecipe { if (isA) it.copy(cueOutStartMs = ms) else it.copy(entryInMs = ms) } },
+                            onAudition = { controller.auditionTrackAt(isA, cueMs) },
+                        )
+                    }
                     if (wide) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            DeckCard(
-                                label = "Pista A (saliente)",
-                                track = ui.trackA,
-                                loading = ui.loadingA,
-                                cueMs = ui.recipe.cueOutStartMs,
-                                spanMs = ui.recipe.transitionDurationMs,
-                                isTrackA = true,
-                                accent = accent,
-                                modifier = Modifier.weight(1f),
-                                onPick = {
-                                    controller.refreshQuickOptions()
-                                    pickingSlot = true
-                                },
-                                onCueChange = { ms -> controller.updateRecipe { it.copy(cueOutStartMs = ms) } },
-                                onAudition = { controller.auditionTrackAt(true, ui.recipe.cueOutStartMs) },
-                            )
-                            DeckCard(
-                                label = "Pista B (entrante)",
-                                track = ui.trackB,
-                                loading = ui.loadingB,
-                                cueMs = ui.recipe.entryInMs,
-                                spanMs = ui.recipe.transitionDurationMs,
-                                isTrackA = false,
-                                accent = accent,
-                                modifier = Modifier.weight(1f),
-                                onPick = {
-                                    controller.refreshQuickOptions()
-                                    pickingSlot = false
-                                },
-                                onCueChange = { ms -> controller.updateRecipe { it.copy(entryInMs = ms) } },
-                                onAudition = { controller.auditionTrackAt(false, ui.recipe.entryInMs) },
-                            )
+                            deck(true, Modifier.weight(1f))
+                            deck(false, Modifier.weight(1f))
                         }
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DeckCard(
-                                label = "Pista A (saliente)",
-                                track = ui.trackA,
-                                loading = ui.loadingA,
-                                cueMs = ui.recipe.cueOutStartMs,
-                                spanMs = ui.recipe.transitionDurationMs,
-                                isTrackA = true,
-                                accent = accent,
-                                modifier = Modifier.fillMaxWidth(),
-                                onPick = {
-                                    controller.refreshQuickOptions()
-                                    pickingSlot = true
-                                },
-                                onCueChange = { ms -> controller.updateRecipe { it.copy(cueOutStartMs = ms) } },
-                                onAudition = { controller.auditionTrackAt(true, ui.recipe.cueOutStartMs) },
-                            )
-                            DeckCard(
-                                label = "Pista B (entrante)",
-                                track = ui.trackB,
-                                loading = ui.loadingB,
-                                cueMs = ui.recipe.entryInMs,
-                                spanMs = ui.recipe.transitionDurationMs,
-                                isTrackA = false,
-                                accent = accent,
-                                modifier = Modifier.fillMaxWidth(),
-                                onPick = {
-                                    controller.refreshQuickOptions()
-                                    pickingSlot = false
-                                },
-                                onCueChange = { ms -> controller.updateRecipe { it.copy(entryInMs = ms) } },
-                                onAudition = { controller.auditionTrackAt(false, ui.recipe.entryInMs) },
-                            )
+                            deck(true, Modifier.fillMaxWidth())
+                            deck(false, Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -333,8 +303,8 @@ internal fun CustomMixStudio(
                 val upd: ((CustomMixRecipe) -> CustomMixRecipe) -> Unit = { controller.updateRecipe(affectsAudio = true, transform = it) }
                 val updMeta: ((CustomMixRecipe) -> CustomMixRecipe) -> Unit = { controller.updateRecipe(affectsAudio = false, transform = it) }
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.045f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.045f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -356,7 +326,7 @@ internal fun CustomMixStudio(
                                 }
                             },
                             onCopyJson = {
-                                if (controller.copyRecipeJsonToClipboard()) onToast("Receta JSON copiada")
+                                if (controller.copyRecipeJsonToClipboard()) onToast("Receta copiada")
                             },
                             onOpenFolder = { controller.openMixesFolder() },
                         )
@@ -369,10 +339,12 @@ internal fun CustomMixStudio(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeckCard(
+internal fun DeckCard(
     label: String,
     track: StudioLoadedTrack?,
     loading: Boolean,
+    failed: StudioFailedTrack?,
+    onRetry: () -> Unit,
     cueMs: Long,
     spanMs: Long,
     isTrackA: Boolean,
@@ -388,9 +360,9 @@ private fun DeckCard(
     val barMs = beatMs * 4L
 
     Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.05f))
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -407,8 +379,9 @@ private fun DeckCard(
             if (loading) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
             }
-            StudioSmallPill("Elegir", false, accent, onPick)
+            StudioSmallPill("Elegir", false, accent, onClick = onPick)
         }
+        failed?.let { LoadNotice(LoadProblem("No se ha cargado «${it.title}»", it.problem.text, it.problem.retry), onRetry = onRetry) }
 
         if (track != null) {
             val info = buildString {
@@ -431,33 +404,33 @@ private fun DeckCard(
             // Controles finos de tiempo (compás, beat, 50 ms) y botón de escucha puntual
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "${if (isTrackA) "Cue salida" else "Entrada"}: ${formatStudioTimeMs(cueMs)}",
+                    "${if (isTrackA) "Punto de salida" else "Punto de entrada"}: ${formatStudioTimeMs(cueMs)}",
                     style = OtoType.rowTitle.copy(fontSize = 13.sp),
                     color = Color.White,
                 )
-                StudioSmallPill("Oír 4 s aquí", false, accent, onAudition)
+                StudioSmallPill("Oír 4 s aquí", false, accent, onClick = onAudition)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Pills {
                 fun nudge(delta: Long) = onCueChange((cueMs + delta).coerceIn(0L, max(0L, durMs - 1_000L)))
-                StudioNudgeChip("-4c") { nudge(-barMs * 4L) }
-                StudioNudgeChip("-1c") { nudge(-barMs) }
-                StudioNudgeChip("-1b") { nudge(-beatMs) }
-                StudioNudgeChip("-50ms") { nudge(-50L) }
-                StudioNudgeChip("+50ms") { nudge(50L) }
-                StudioNudgeChip("+1b") { nudge(beatMs) }
-                StudioNudgeChip("+1c") { nudge(barMs) }
-                StudioNudgeChip("+4c") { nudge(barMs * 4L) }
+                StudioNudgeChip("−4 compases") { nudge(-barMs * 4L) }
+                StudioNudgeChip("−1 compás") { nudge(-barMs) }
+                StudioNudgeChip("−1 pulso") { nudge(-beatMs) }
+                StudioNudgeChip("−50 ms") { nudge(-50L) }
+                StudioNudgeChip("+50 ms") { nudge(50L) }
+                StudioNudgeChip("+1 pulso") { nudge(beatMs) }
+                StudioNudgeChip("+1 compás") { nudge(barMs) }
+                StudioNudgeChip("+4 compases") { nudge(barMs * 4L) }
             }
 
             // Atajos de secciones / estribillos / líneas de letra cercanas al cursor
             if (track.sections.isNotEmpty()) {
                 Text("Secciones detectadas (pulsa para saltar):", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.52f))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pills {
                     track.sections.take(8).forEachIndexed { idx, s ->
-                        val tag = if (s.isChorus) "Estrib. ${formatStudioTimeMs(s.startMs)}" else "Parte ${idx + 1} ${formatStudioTimeMs(s.startMs)}"
+                        val tag = if (s.isChorus) "Estribillo ${formatStudioTimeMs(s.startMs)}" else "Parte ${idx + 1} ${formatStudioTimeMs(s.startMs)}"
                         val target = if (isTrackA) (s.endMs + 400L).coerceAtMost(durMs - 1_000L) else (s.startMs - 180L).coerceAtLeast(0L)
                         StudioSmallPill(
-                            label = if (isTrackA && s.isChorus) "Fin estrib. ${formatStudioTimeMs(s.endMs)}" else tag,
+                            label = if (isTrackA && s.isChorus) "Fin del estribillo ${formatStudioTimeMs(s.endMs)}" else tag,
                             selected = s.isChorus,
                             accent = accent,
                         ) { onCueChange(target) }
@@ -469,7 +442,7 @@ private fun DeckCard(
             }
             if (nearbyLines.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Letra cerca del punto (pulsa para clavar):", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.50f))
+                    Text("Letra cerca del punto (pulsa para usarla):", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.50f))
                     nearbyLines.forEach { line ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.04f))
@@ -563,12 +536,13 @@ private fun PreviewTransportBar(
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xE6141414))
             .border(1.dp, accent.copy(alpha = if (ui.previewPlaying) 0.55f else 0.28f), RoundedCornerShape(16.dp))
-            .padding(12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             // Botón principal: Escuchar mezcla / Pausar
             Row(
@@ -598,16 +572,16 @@ private fun PreviewTransportBar(
                     color = onAccent,
                 )
             }
-            StudioSmallPill(if (ui.loopEnabled) "Bucle ON" else "Bucle OFF", ui.loopEnabled, accent, onToggleLoop)
-            StudioSmallPill(if (ui.liveAutoUpdate) "En vivo ON" else "En vivo OFF", ui.liveAutoUpdate, accent, onToggleLive)
+            StudioSmallPill("Repetir en bucle", ui.loopEnabled, accent, toggle = true, onClick = onToggleLoop)
+            StudioSmallPill("Oír los cambios al momento", ui.liveAutoUpdate, accent, toggle = true, onClick = onToggleLive)
             StudioMonitorMode.entries.forEach { m ->
                 StudioSmallPill(m.label, ui.monitorMode == m, accent) { onMonitorMode(m) }
             }
             if (!ui.liveAutoUpdate) {
-                StudioSmallPill("Re-renderizar", false, accent, onForceRender)
+                StudioSmallPill("Rehacer la mezcla", false, accent, onClick = onForceRender)
             }
-            StudioSmallPill("Plan Oto", false, accent, onLoadAutoNormal)
-            StudioSmallPill("Plan rápido", false, accent, onLoadAutoAdhd)
+            StudioSmallPill("Propuesta de Oto", false, accent, onClick = onLoadAutoNormal)
+            StudioSmallPill("Propuesta de DJ rápido", false, accent, onClick = onLoadAutoAdhd)
         }
 
         val bridge = ui.rendered
@@ -635,7 +609,7 @@ private fun PreviewTransportBar(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            "${formatStudioTimeMs(ui.previewPositionMs)} / ${formatStudioTimeMs(total)} · ${if (ui.rendering) "actualizando en vivo…" else "pulsa la barra para saltar"}",
+                            "${formatStudioTimeMs(ui.previewPositionMs)} / ${formatStudioTimeMs(total)} · ${if (ui.rendering) "actualizando…" else "pulsa la barra para saltar"}",
                             style = OtoType.rowSub,
                             color = Color.White.copy(alpha = 0.65f),
                         )
@@ -650,18 +624,23 @@ private fun PreviewTransportBar(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(Modifier.width(120.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Vol", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.6f))
-                Slider(
-                    value = ui.previewVolume,
-                    onValueChange = onVolume,
-                    valueRange = 0f..1.2f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Color.White.copy(alpha = 0.18f)),
-                )
+            Row(Modifier.width(120.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.55f))
+                FineSlider(ui.previewVolume / 1.2f, { onVolume(it * 1.2f) }, Modifier.weight(1f), label = "Volumen de la escucha")
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Pills(content: @Composable FlowRowScope.() -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterModePills(mode: CustomFilterMode, accent: Color, onMode: (CustomFilterMode) -> Unit) = Pills {
+    CustomFilterMode.entries.forEach { m -> StudioSmallPill(m.label, mode == m, accent) { onMode(m) } }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -674,24 +653,24 @@ private fun TimelineAndModeSection(r: CustomMixRecipe, accent: Color, upd: ((Cus
     }
     if (!r.manualConsole) {
         Text("Estilo del motor", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Pills {
             ENGINE_STYLES.forEach { st ->
                 StudioSmallPill(st.label, r.engineStyleId == st.id, accent) {
                     upd { it.copy(engineStyleId = st.id) }
                 }
             }
         }
-        Text("Rol de Stems IA (para ClubMashup / VocalCarryover)", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Qué hacen las voces (en «Mashup» y «Voz sobre beat»)", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
+        Pills {
             StemTransitionRole.entries.forEach { role ->
                 val label = when (role) {
-                    StemTransitionRole.None -> "Automático / Sin rol"
-                    StemTransitionRole.CarryVocalsAOverB -> "Acapella A + Beat B"
-                    StemTransitionRole.EntryVocalsBOverA -> "Voz B entrando sobre Beat A"
-                    StemTransitionRole.MashupVocalsAOnB -> "Mashup Voz A sobre Base B"
-                    StemTransitionRole.MashupVocalsBOnA -> "Mashup inverso Voz B sobre Base A"
-                    StemTransitionRole.VocalEchoThrowA -> "Vocal Echo Throw A"
-                    StemTransitionRole.VocalLoopAOverB -> "Bucle vocal A al pulso de B"
+                    StemTransitionRole.None -> "Automático"
+                    StemTransitionRole.CarryVocalsAOverB -> "Voz de A sola sobre el ritmo de B"
+                    StemTransitionRole.EntryVocalsBOverA -> "Voz de B entrando sobre el ritmo de A"
+                    StemTransitionRole.MashupVocalsAOnB -> "Mashup: voz de A sobre la base de B"
+                    StemTransitionRole.MashupVocalsBOnA -> "Mashup: voz de B sobre la base de A"
+                    StemTransitionRole.VocalEchoThrowA -> "La voz de A se va en eco"
+                    StemTransitionRole.VocalLoopAOverB -> "Bucle de la voz de A al ritmo de B"
                 }
                 StudioSmallPill(label, r.stemRoleName == role.name, accent) {
                     upd { it.copy(stemRoleName = role.name, useStems = role != StemTransitionRole.None || it.useStems) }
@@ -701,11 +680,11 @@ private fun TimelineAndModeSection(r: CustomMixRecipe, accent: Color, upd: ((Cus
     }
 
     val beatMs = 60_000.0 / (r.bpmA.takeIf { it > 20.0 } ?: 120.0)
-    Text("Duración del cruce (o atajos en compases)", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text("Duración del cruce en compases", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
+    Pills {
         listOf(2, 4, 6, 8, 12).forEach { bars ->
             val ms = (bars * 4.0 * beatMs).roundToLong().coerceIn(1_500L, 24_000L)
-            StudioSmallPill("$bars comp. (${"%.1f".format(ms / 1000.0)} s)", kotlin.math.abs(r.transitionDurationMs - ms) < 300L, accent) {
+            StudioSmallPill("$bars compases · ${"%.1f".format(ms / 1000.0)} s", kotlin.math.abs(r.transitionDurationMs - ms) < 300L, accent) {
                 upd { it.copy(transitionDurationMs = ms) }
             }
         }
@@ -713,10 +692,10 @@ private fun TimelineAndModeSection(r: CustomMixRecipe, accent: Color, upd: ((Cus
     StudioSlider("Duración del cruce", r.transitionDurationMs / 1000f, 1.5f..24f, accent, { "${"%.1f".format(it)} s" }) { v ->
         upd { it.copy(transitionDurationMs = (v * 1000f).roundToLong()) }
     }
-    StudioSlider("Pre-roll A (antes del cruce)", r.preRollMs / 1000f, 1.5f..10f, accent, { "${"%.1f".format(it)} s" }) { v ->
+    StudioSlider("Pista A antes del cruce", r.preRollMs / 1000f, 1.5f..10f, accent, { "${"%.1f".format(it)} s" }) { v ->
         upd { it.copy(preRollMs = (v * 1000f).roundToLong()) }
     }
-    StudioSlider("Post-roll B (después del cruce)", r.postRollMs / 1000f, 1.5f..10f, accent, { "${"%.1f".format(it)} s" }) { v ->
+    StudioSlider("Pista B después del cruce", r.postRollMs / 1000f, 1.5f..10f, accent, { "${"%.1f".format(it)} s" }) { v ->
         upd { it.copy(postRollMs = (v * 1000f).roundToLong()) }
     }
 }
@@ -726,11 +705,11 @@ private fun TimelineAndModeSection(r: CustomMixRecipe, accent: Color, upd: ((Cus
 private fun TempoAndPhaseSection(r: CustomMixRecipe, accent: Color, upd: ((CustomMixRecipe) -> CustomMixRecipe) -> Unit) {
     val (rA, rB) = r.effectiveRatios()
     Text(
-        "Sincronía de tempo · Efectivo: A ${"%.3f".format(rA)}× (${"%.1f".format(r.bpmA * rA)} BPM) · B ${"%.3f".format(rB)}× (${"%.1f".format(r.bpmB * rB)} BPM)",
+        "Tempo resultante: A ${"%.3f".format(rA)}× (${"%.1f".format(r.bpmA * rA)} BPM) · B ${"%.3f".format(rB)}× (${"%.1f".format(r.bpmB * rB)} BPM)",
         style = OtoType.rowSub,
         color = Color.White.copy(alpha = 0.72f),
     )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Pills {
         CustomTempoMode.entries.forEach { m ->
             StudioSmallPill(m.label, r.tempoMode == m, accent) { upd { it.copy(tempoMode = m) } }
         }
@@ -743,10 +722,10 @@ private fun TempoAndPhaseSection(r: CustomMixRecipe, accent: Color, upd: ((Custo
             upd { it.copy(manualRatioB = v.toDouble()) }
         }
     }
-    StudioSlider("Ajuste fino de fase / bombo B (kickShift)", r.kickShiftMs.toFloat(), -500f..500f, accent, { "${it.roundToInt()} ms" }) { v ->
+    StudioSlider("Mover el golpe de B", r.kickShiftMs.toFloat(), -500f..500f, accent, { "${it.roundToInt()} ms" }) { v ->
         upd { it.copy(kickShiftMs = v.toDouble()) }
     }
-    StudioToggleRow("Planeo suave de vuelta a 1× tras el cruce", r.returnGlide, accent) {
+    StudioToggleRow("Volver poco a poco a la velocidad normal tras el cruce", r.returnGlide, accent) {
         upd { it.copy(returnGlide = !it.returnGlide) }
     }
 }
@@ -762,17 +741,17 @@ private fun StemsAndLevelsSection(
     val modelReady = stemState is StemModelState.Ready
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text("Separación de Stems IA (ONNX MDX-Net)", style = OtoType.rowTitle, color = Color.White)
+            Text("Separar la voz de la música", style = OtoType.rowTitle, color = Color.White)
             val sub = when (stemState) {
-                is StemModelState.Ready -> "Modelo listo en local (Voz + Instrumental independientes)"
-                is StemModelState.Downloading -> "Descargando modelo (${(stemState.progress * 100).roundToInt()} %)…"
+                is StemModelState.Ready -> "Lista: la voz y la música se ajustan por separado"
+                is StemModelState.Downloading -> "Descargando lo que hace falta (${(stemState.progress * 100).roundToInt()} %)…"
                 is StemModelState.Error -> "Error: ${stemState.message}"
-                StemModelState.NotInstalled -> "Modelo no descargado (~64 MB)"
+                StemModelState.NotInstalled -> "Hace falta una descarga de unos 64 MB"
             }
             Text(sub, style = OtoType.rowSub, color = Color.White.copy(alpha = 0.6f))
         }
         if (!modelReady && stemState !is StemModelState.Downloading) {
-            StudioSmallPill("Descargar modelo", true, accent, onDownloadModel)
+            StudioSmallPill("Descargar", true, accent, onClick = onDownloadModel)
         }
         Switch(
             checked = r.useStems,
@@ -781,44 +760,44 @@ private fun StemsAndLevelsSection(
         )
     }
 
-    StudioToggleRow("Auto-nivelar volumen (LUFS a -14,5 dB)", r.autoLevelLufs, accent) {
+    StudioToggleRow("Igualar el volumen de las dos canciones", r.autoLevelLufs, accent) {
         upd { it.copy(autoLevelLufs = !it.autoLevelLufs) }
     }
-    StudioSlider("Ganancia Pista A", r.gainADb, -9f..6f, accent, { "${"%+.1f".format(it)} dB" }) { v -> upd { it.copy(gainADb = v) } }
-    StudioSlider("Ganancia Pista B", r.gainBDb, -9f..6f, accent, { "${"%+.1f".format(it)} dB" }) { v -> upd { it.copy(gainBDb = v) } }
+    StudioSlider("Volumen de la pista A", r.gainADb, -9f..6f, accent, { "${"%+.1f".format(it)} dB" }) { v -> upd { it.copy(gainADb = v) } }
+    StudioSlider("Volumen de la pista B", r.gainBDb, -9f..6f, accent, { "${"%+.1f".format(it)} dB" }) { v -> upd { it.copy(gainBDb = v) } }
 
     if (r.manualConsole) {
-        Text("Mezclador independiente de 4 canales (Consola libre)", style = OtoType.rowTitle, color = accent)
+        Text("Voz y música de cada pista", style = OtoType.rowTitle, color = accent)
         if (r.useStems) {
-            StudioSlider("Voz A · Nivel", r.aVocGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(aVocGain = v) } }
-            StudioSlider("Voz A · Empieza a bajar", r.aVocFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+            StudioSlider("Voz de A · Volumen", r.aVocGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(aVocGain = v) } }
+            StudioSlider("Voz de A · Empieza a bajar", r.aVocFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
                 upd { it.copy(aVocFadeStart = v, aVocFadeEnd = max(it.aVocFadeEnd, v + 0.03f).coerceAtMost(1f)) }
             }
-            StudioSlider("Voz A · Termina de bajar", r.aVocFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+            StudioSlider("Voz de A · Termina de bajar", r.aVocFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
                 upd { it.copy(aVocFadeEnd = v, aVocFadeStart = min(it.aVocFadeStart, v - 0.03f).coerceAtLeast(0f)) }
             }
         }
-        StudioSlider("Instrumental A · Nivel", r.aInstGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(aInstGain = v) } }
-        StudioSlider("Instrumental A · Baja desde", r.aInstFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+        StudioSlider("Música de A · Volumen", r.aInstGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(aInstGain = v) } }
+        StudioSlider("Música de A · Empieza a bajar", r.aInstFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
             upd { it.copy(aInstFadeStart = v, aInstFadeEnd = max(it.aInstFadeEnd, v + 0.03f).coerceAtMost(1f)) }
         }
-        StudioSlider("Instrumental A · Baja hasta", r.aInstFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+        StudioSlider("Música de A · Termina de bajar", r.aInstFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
             upd { it.copy(aInstFadeEnd = v, aInstFadeStart = min(it.aInstFadeStart, v - 0.03f).coerceAtLeast(0f)) }
         }
         if (r.useStems) {
-            StudioSlider("Voz B · Nivel", r.bVocGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(bVocGain = v) } }
-            StudioSlider("Voz B · Entra desde", r.bVocFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+            StudioSlider("Voz de B · Volumen", r.bVocGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(bVocGain = v) } }
+            StudioSlider("Voz de B · Empieza a entrar", r.bVocFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
                 upd { it.copy(bVocFadeStart = v, bVocFadeEnd = max(it.bVocFadeEnd, v + 0.03f).coerceAtMost(1f)) }
             }
-            StudioSlider("Voz B · Al 100 % en", r.bVocFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+            StudioSlider("Voz de B · Entera", r.bVocFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
                 upd { it.copy(bVocFadeEnd = v, bVocFadeStart = min(it.bVocFadeStart, v - 0.03f).coerceAtLeast(0f)) }
             }
         }
-        StudioSlider("Instrumental B · Nivel", r.bInstGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(bInstGain = v) } }
-        StudioSlider("Instrumental B · Entra desde", r.bInstFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+        StudioSlider("Música de B · Volumen", r.bInstGain, 0f..1.5f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(bInstGain = v) } }
+        StudioSlider("Música de B · Empieza a entrar", r.bInstFadeStart, 0f..0.95f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
             upd { it.copy(bInstFadeStart = v, bInstFadeEnd = max(it.bInstFadeEnd, v + 0.03f).coerceAtMost(1f)) }
         }
-        StudioSlider("Instrumental B · Al 100 % en", r.bInstFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+        StudioSlider("Música de B · Entera", r.bInstFadeEnd, 0.05f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
             upd { it.copy(bInstFadeEnd = v, bInstFadeStart = min(it.bInstFadeStart, v - 0.03f).coerceAtLeast(0f)) }
         }
     }
@@ -826,26 +805,26 @@ private fun StemsAndLevelsSection(
 
 @Composable
 private fun EqSection(r: CustomMixRecipe, accent: Color, upd: ((CustomMixRecipe) -> CustomMixRecipe) -> Unit) {
-    Text("EQ 3 bandas progresivo (Graves 160 Hz · Medios · Agudos 2,6 kHz)", style = OtoType.rowTitle, color = Color.White)
-    StudioSlider("Punto central de Bass Swap (Graves)", r.bassSwapCenter, 0.10f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    Text("Cuándo pasa cada parte del sonido de A a B", style = OtoType.rowTitle, color = Color.White)
+    StudioSlider("Graves · Momento del cambio", r.bassSwapCenter, 0.10f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(bassSwapCenter = v) }
     }
-    StudioSlider("Ancho del Bass Swap (seco ↔ blend)", r.bassSwapWidth, 0.02f..0.45f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    StudioSlider("Graves · De golpe o poco a poco", r.bassSwapWidth, 0.02f..0.45f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(bassSwapWidth = v) }
     }
-    StudioSlider("Blend Medios · Inicio", r.midBlendStart, 0f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    StudioSlider("Medios · Empiezan a cambiar", r.midBlendStart, 0f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(midBlendStart = v, midBlendEnd = max(it.midBlendEnd, v + 0.05f).coerceAtMost(1f)) }
     }
-    StudioSlider("Blend Medios · Fin", r.midBlendEnd, 0.08f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    StudioSlider("Medios · Terminan de cambiar", r.midBlendEnd, 0.08f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(midBlendEnd = v, midBlendStart = min(it.midBlendStart, v - 0.05f).coerceAtLeast(0f)) }
     }
-    StudioSlider("Blend Agudos · Inicio", r.highBlendStart, 0f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    StudioSlider("Agudos · Empiezan a cambiar", r.highBlendStart, 0f..0.90f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(highBlendStart = v, highBlendEnd = max(it.highBlendEnd, v + 0.05f).coerceAtMost(1f)) }
     }
-    StudioSlider("Blend Agudos · Fin", r.highBlendEnd, 0.08f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
+    StudioSlider("Agudos · Terminan de cambiar", r.highBlendEnd, 0.08f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v ->
         upd { it.copy(highBlendEnd = v, highBlendStart = min(it.highBlendStart, v - 0.05f).coerceAtLeast(0f)) }
     }
-    StudioSlider("Hueco vocal en medios de la base (Vocal Pocket)", r.vocalPocketDb, -6f..0f, accent, { "${"%.1f".format(it)} dB" }) { v ->
+    StudioSlider("Bajar los medios de la base para dejar sitio a la voz", r.vocalPocketDb, -6f..0f, accent, { "${"%.1f".format(it)} dB" }) { v ->
         upd { it.copy(vocalPocketDb = v) }
     }
 }
@@ -853,51 +832,43 @@ private fun EqSection(r: CustomMixRecipe, accent: Color, upd: ((CustomMixRecipe)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FxSection(r: CustomMixRecipe, accent: Color, upd: ((CustomMixRecipe) -> CustomMixRecipe) -> Unit) {
-    Text("Filtro de barrido Pista A", style = OtoType.rowTitle, color = Color.White)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CustomFilterMode.entries.forEach { m ->
-            StudioSmallPill(m.label, r.filterAMode == m, accent) { upd { it.copy(filterAMode = m) } }
-        }
-    }
+    Text("Filtro de salida de la pista A", style = OtoType.rowTitle, color = Color.White)
+    FilterModePills(r.filterAMode, accent) { m -> upd { it.copy(filterAMode = m) } }
     if (r.filterAMode != CustomFilterMode.Off) {
-        StudioSlider("Filtro A · Inicio Hz", r.filterAStartHz, 35f..14_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterAStartHz = v) } }
-        StudioSlider("Filtro A · Fin Hz", r.filterAEndHz, 35f..14_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterAEndHz = v) } }
-        StudioSlider("Filtro A · Resonancia", r.filterAResonance, 0.6f..2.6f, accent, { "${"%.2f".format(it)}" }) { v -> upd { it.copy(filterAResonance = v) } }
+        StudioSlider("Filtro de A · Al empezar", r.filterAStartHz, 35f..14_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterAStartHz = v) } }
+        StudioSlider("Filtro de A · Al terminar", r.filterAEndHz, 35f..14_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterAEndHz = v) } }
+        StudioSlider("Filtro de A · Intensidad", r.filterAResonance, 0.6f..2.6f, accent, { "%.2f".format(it) }) { v -> upd { it.copy(filterAResonance = v) } }
     }
 
-    Text("Filtro de entrada Pista B", style = OtoType.rowTitle, color = Color.White)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CustomFilterMode.entries.forEach { m ->
-            StudioSmallPill(m.label, r.filterBMode == m, accent) { upd { it.copy(filterBMode = m) } }
-        }
-    }
+    Text("Filtro de entrada de la pista B", style = OtoType.rowTitle, color = Color.White)
+    FilterModePills(r.filterBMode, accent) { m -> upd { it.copy(filterBMode = m) } }
     if (r.filterBMode != CustomFilterMode.Off) {
-        StudioSlider("Filtro B · Inicio Hz", r.filterBStartHz, 35f..16_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterBStartHz = v) } }
-        StudioSlider("Filtro B · Fin Hz", r.filterBEndHz, 35f..16_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterBEndHz = v) } }
+        StudioSlider("Filtro de B · Al empezar", r.filterBStartHz, 35f..16_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterBStartHz = v) } }
+        StudioSlider("Filtro de B · Al terminar", r.filterBEndHz, 35f..16_000f, accent, { "${it.roundToInt()} Hz" }) { v -> upd { it.copy(filterBEndHz = v) } }
     }
 
-    Text("Eco Ping-Pong y Reverb", style = OtoType.rowTitle, color = Color.White)
-    StudioSlider("Envío Eco A", r.echoSendA, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(echoSendA = v) } }
+    Text("Eco y reverberación", style = OtoType.rowTitle, color = Color.White)
+    StudioSlider("Eco de A", r.echoSendA, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(echoSendA = v) } }
     if (r.echoSendA > 0.02f) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(0.25f to "1/4 beat", 0.5f to "1/2 beat", 0.75f to "3/4 beat", 1.0f to "1 beat").forEach { (b, lbl) ->
+        Pills {
+            listOf(0.25f to "1/4 de pulso", 0.5f to "1/2 pulso", 0.75f to "3/4 de pulso", 1.0f to "1 pulso").forEach { (b, lbl) ->
                 StudioSmallPill(lbl, kotlin.math.abs(r.echoBeats - b) < 0.05f, accent) { upd { it.copy(echoBeats = b) } }
             }
         }
-        StudioSlider("Feedback Eco", r.echoFeedback, 0.1f..0.80f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(echoFeedback = v) } }
+        StudioSlider("Repeticiones del eco", r.echoFeedback, 0.1f..0.80f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(echoFeedback = v) } }
         if (r.useStems) {
-            StudioToggleRow("Aplicar eco solo a la voz de A (stems)", r.echoVocalsOnlyA, accent) {
+            StudioToggleRow("Eco solo en la voz de A", r.echoVocalsOnlyA, accent) {
                 upd { it.copy(echoVocalsOnlyA = !it.echoVocalsOnlyA) }
             }
         }
     }
-    StudioSlider("Reverb / Aire A", r.reverbA, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbA = v) } }
-    StudioSlider("Reverb / Aire B", r.reverbB, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbB = v) } }
-    StudioSlider("Tamaño de sala (Reverb)", r.reverbRoom, 0.2f..0.9f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbRoom = v) } }
+    StudioSlider("Reverberación de A", r.reverbA, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbA = v) } }
+    StudioSlider("Reverberación de B", r.reverbB, 0f..1f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbB = v) } }
+    StudioSlider("Tamaño de la sala", r.reverbRoom, 0.2f..0.9f, accent, { "${(it * 100).roundToInt()} %" }) { v -> upd { it.copy(reverbRoom = v) } }
 
-    Text("Bucle y Freno de vinilo", style = OtoType.rowTitle, color = Color.White)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(0 to "Sin bucle", 1 to "Bucle 1 compás A", 2 to "Bucle 2 compases A").forEach { (bars, lbl) ->
+    Text("Bucle y freno de vinilo", style = OtoType.rowTitle, color = Color.White)
+    Pills {
+        listOf(0 to "Sin bucle", 1 to "1 compás de A", 2 to "2 compases de A").forEach { (bars, lbl) ->
             StudioSmallPill(lbl, r.loopABars == bars, accent) { upd { it.copy(loopABars = bars) } }
         }
     }
@@ -905,7 +876,7 @@ private fun FxSection(r: CustomMixRecipe, accent: Color, upd: ((CustomMixRecipe)
         upd { it.copy(brakeAMs = if (v < 120f) 0L else v.roundToLong()) }
     }
     if (r.brakeAMs >= 120L) {
-        StudioSlider("Respiro / silencio antes de B", r.silenceGapMs.toFloat(), 0f..700f, accent, { "${it.roundToInt()} ms" }) { v ->
+        StudioSlider("Silencio antes de B", r.silenceGapMs.toFloat(), 0f..700f, accent, { "${it.roundToInt()} ms" }) { v ->
             upd { it.copy(silenceGapMs = v.roundToLong()) }
         }
     }
@@ -943,20 +914,22 @@ private fun SaveAndJustifySection(
     OutlinedTextField(
         value = recipe.notes,
         onValueChange = { v -> onUpdate { it.copy(notes = v) } },
-        label = { Text("Tu justificación (por qué elegiste estos puntos, blend, stems o efectos)") },
+        label = { Text("Notas: por qué has elegido estos puntos, voces o efectos") },
         minLines = 3,
         maxLines = 6,
         modifier = Modifier.fillMaxWidth(),
         colors = fieldColors,
     )
     Text("Etiquetas", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.65f))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Pills {
         STUDIO_TAGS.forEach { tag ->
             val on = tag in recipe.tags
             // Los identificadores también se guardan en recetas antiguas.
             val label = when (tag) {
                 "Para DJ ADHD" -> "Para DJ rápido"
                 "Para DJ Club" -> "Para DJ"
+                "Referencia de blend" -> "Referencia de cruce"
+                "Referencia de stems" -> "Referencia de voces"
                 else -> tag
             }
             StudioSmallPill(label, on, accent) {
@@ -967,20 +940,20 @@ private fun SaveAndJustifySection(
             }
         }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.clip(CircleShape).background(accent).clickable(onClick = onSave).padding(horizontal = 18.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(Icons.Rounded.Save, null, Modifier.size(18.dp), tint = onAccent)
-            Text(if (hasRendered) "Guardar receta (JSON + WAV)" else "Guardar receta (JSON)", style = OtoType.rowTitle, color = onAccent)
+            Text(if (hasRendered) "Guardar la mezcla y su audio" else "Guardar la mezcla", style = OtoType.rowTitle, color = onAccent)
         }
-        StudioSmallPill("Copiar receta JSON", false, accent, onCopyJson)
-        StudioSmallPill("Abrir carpeta custom-mixes", false, accent, onOpenFolder)
+        StudioSmallPill("Copiar la receta", false, accent, onClick = onCopyJson)
+        StudioSmallPill("Abrir la carpeta de mezclas", false, accent, onClick = onOpenFolder)
     }
     Text(
-        "Se guarda en tu carpeta de datos de Oto (custom-mixes/): archivo .json con cada parámetro y tu justificación, más el .wav renderizado.",
+        "Se guarda en la carpeta «custom-mixes» de Oto: un archivo .json con cada ajuste y tus notas y, si ya la has escuchado, el audio en .wav.",
         style = OtoType.rowSub,
         color = Color.White.copy(alpha = 0.52f),
     )
@@ -991,6 +964,8 @@ private fun SongPickerCard(
     slotLabel: String,
     query: String,
     searching: Boolean,
+    problem: LoadProblem?,
+    onRetry: () -> Unit,
     quickOptions: List<StudioSongOption>,
     searchResults: List<StudioSongOption>,
     accent: Color,
@@ -1030,17 +1005,18 @@ private fun SongPickerCard(
                 Text("Buscando…", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.6f))
             }
         }
+        problem?.let { LoadNotice(it, onRetry = onRetry) }
         Column(Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             shown.take(10).forEach { opt ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.04f))
+                    Modifier.fillMaxWidth().clip(RowShape).background(Color.White.copy(alpha = 0.04f))
                         .clickable { onSelect(opt) }.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(opt.title, style = OtoType.rowTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(opt.artist, style = OtoType.rowSub, color = Color.White.copy(alpha = 0.58f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(opt.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(opt.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = Color.White.copy(alpha = 0.58f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Text(opt.sourceLabel, style = OtoType.rowSub, color = accent)
                 }
@@ -1062,19 +1038,19 @@ private fun SavedMixesPanel(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Mezclas custom guardadas", style = OtoType.rowTitle, color = Color.White)
+        Text("Mezclas guardadas", style = OtoType.rowTitle, color = Color.White)
         if (mixes.isEmpty()) {
-            Text("Todavía no has guardado ninguna mezcla custom.", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.55f))
+            Text("Todavía no has guardado ninguna mezcla.", style = OtoType.rowSub, color = Color.White.copy(alpha = 0.55f))
         } else {
             mixes.forEach { m ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.045f))
+                    Modifier.fillMaxWidth().clip(RowShape).background(Color.White.copy(alpha = 0.045f))
                         .clickable { onLoad(m) }.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(m.recipe.name.ifBlank { m.id }, style = OtoType.rowTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(m.recipe.name.ifBlank { m.id }, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             "${m.recipe.trackATitle} → ${m.recipe.trackBTitle}${if (m.recipe.notes.isNotBlank()) " · ${m.recipe.notes}" else ""}",
                             style = OtoType.rowSub,
@@ -1101,16 +1077,12 @@ private fun StudioSlider(
     onChange: (Float) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = OtoType.rowSub, color = Color.White.copy(alpha = 0.78f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, Modifier.weight(1f), style = OtoType.rowSub, color = Color.White.copy(alpha = 0.78f))
             Text(fmt(value), style = OtoType.rowSub.copy(fontWeight = FontWeight.SemiBold), color = accent)
         }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Color.White.copy(alpha = 0.16f)),
-        )
+        val span = range.endInclusive - range.start
+        FineSlider((value - range.start) / span, { onChange(range.start + it * span) }, label = label)
     }
 }
 
@@ -1130,12 +1102,13 @@ private fun StudioToggleRow(label: String, checked: Boolean, accent: Color, onTo
 }
 
 @Composable
-private fun StudioSmallPill(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun StudioSmallPill(label: String, selected: Boolean, accent: Color, toggle: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier.clip(CircleShape)
             .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
             .border(1.dp, if (selected) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f), CircleShape)
-            .clickable(onClick = onClick)
+            // Encendido o apagado lo dice el color; al lector de pantalla, su estado.
+            .then(if (toggle) Modifier.toggleable(selected, role = Role.Switch) { onClick() } else Modifier.clickable(onClick = onClick))
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(label, style = OtoType.rowSub, color = if (selected) accent else Color.White.copy(alpha = 0.82f), maxLines = 1)

@@ -6,30 +6,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.metrolist.innertube.models.SongItem
-import com.metrolist.innertube.models.YTItem
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
-import io.github.iaguito22.oto.importer.Matcher
-import io.github.iaguito22.oto.importer.songKey
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.NowPlaying
+import io.github.iaguito22.oto.ui.menu.SongFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import timber.log.Timber
 import io.github.iaguito22.oto.Shelved
 import io.github.iaguito22.oto.shelfOf
-
-/** Lo escrito, palabra a palabra: sin tildes, mayúsculas ni signos. */
-private class SongFilter(query: String) {
-    private val raw = query.trim()
-    private val words = Matcher.norm(raw).split(' ').filter { it.isNotEmpty() }
-    val blank get() = raw.isEmpty()
-    fun matches(text: String): Boolean =
-        if (words.isEmpty()) text.contains(raw, ignoreCase = true) else Matcher.norm(text).let { t -> words.all { it in t } }
-}
 
 /**
  * Las canciones de una lista que contienen todo lo escrito, en el título o el artista. Cada una conserva su puesto en
@@ -39,51 +27,6 @@ internal fun findInList(songs: List<Heard>, query: String): List<IndexedValue<He
     val filter = SongFilter(query)
     val all = songs.withIndex().toList()
     return if (filter.blank) all else all.filter { filter.matches("${it.value.title} ${it.value.artist}") }
-}
-
-/** Una canción tuya encontrada al buscar y dónde la tienes. */
-internal data class OwnSong(val song: Heard, val where: String)
-
-/** Con menos letras casi todo coincide y solo estorbaría. */
-private const val OWN_MIN_QUERY = 2
-internal const val OWN_SONGS = 3
-
-/**
- * Tus canciones que coinciden con la búsqueda, sin repetir y pocas: primero las que empiezan por lo escrito, luego las
- * que lo llevan en el título y al final las del artista.
- */
-internal fun ownSongs(query: String, liked: LocalPlaylist, lists: List<LocalPlaylist>, limit: Int = OWN_SONGS): List<OwnSong> {
-    if (query.trim().length < OWN_MIN_QUERY) return emptyList()
-    val filter = SongFilter(query)
-    val wanted = Matcher.norm(query)
-    val found = LinkedHashMap<String, Pair<Heard, MutableList<String>>>()
-    for (list in listOf(liked) + lists) for (song in list.songs) {
-        if (!filter.matches("${song.title} ${song.artist}")) continue
-        val places = found.getOrPut(songKey(song.title, song.artist)) { song to mutableListOf() }.second
-        if (list.name !in places) places += list.name
-    }
-    fun rank(song: Heard): Int {
-        val title = Matcher.norm(song.title)
-        return when { title.startsWith(wanted) -> 0; filter.matches(song.title) -> 1; else -> 2 }
-    }
-    return found.values.sortedBy { rank(it.first) }.take(limit).map { (song, places) ->
-        OwnSong(song, places.first() + when (val more = places.size - 1) { 0 -> ""; else -> " y $more más" })
-    }
-}
-
-internal fun SongItem.sameSong(h: Heard) = id == h.id || songKey(title, artists.joinToString { it.name }) == songKey(h.title, h.artist)
-
-/**
- * Lo tuyo y lo de YouTube sin repetir canciones: si el mejor resultado ya es tuyo, sale una vez, en su tarjeta grande y
- * con su lista ([Merged.topWhere]); las demás repetidas se quitan de los resultados.
- */
-internal data class Merged(val own: List<OwnSong>, val results: List<YTItem>, val topWhere: String?)
-
-internal fun mergeOwn(own: List<OwnSong>, results: List<YTItem>, topCard: Boolean): Merged {
-    val top = (results.firstOrNull() as? SongItem)?.takeIf { topCard }
-    val topOwn = top?.let { t -> own.firstOrNull { t.sameSong(it.song) } }
-    val rest = own.filter { it !== topOwn }
-    return Merged(rest, results.filterIndexed { i, item -> i == 0 && topCard || item !is SongItem || rest.none { item.sameSong(it.song) } }, topOwn?.where)
 }
 
 /** El panel izquierdo: las fijadas, en el orden de «Tu música»; debajo, el resto por uso y al final las carpetas vacías. */
@@ -111,7 +54,7 @@ internal fun rememberRemoteLyrics(store: LyricsStore, now: NowPlaying?, active: 
     // La duración puede llegar un instante después que la canción, y ayuda a elegir la letra correcta.
     val known = (now?.durationMs ?: 0L) > 0L
     LaunchedEffect(store, id, known, active) {
-        if (!active || id == null || now == null) return@LaunchedEffect
+        if (!active || id == null) return@LaunchedEffect
         if (!known) delay(NO_DURATION_MS)
         val query = LyricsQuery(id, now.title, now.artist, now.album, now.durationMs)
         try {
@@ -132,7 +75,7 @@ internal fun rememberRemoteLyrics(store: LyricsStore, now: NowPlaying?, active: 
     }
     // «Esta no es la letra», o lo mismo elegido en el móvil: se vuelve a mirar.
     LaunchedEffect(store, id, active) {
-        if (active && id != null && now != null) store.updates.collect { changed ->
+        if (active && id != null) store.updates.collect { changed ->
             if (changed == id) runCatching { store.get(LyricsQuery(id, now.title, now.artist, now.album, now.durationMs)).lyrics }
                 .onFailure { if (it is CancellationException) throw it }.getOrNull()?.let { state = RemoteLyrics(it, false) }
         }

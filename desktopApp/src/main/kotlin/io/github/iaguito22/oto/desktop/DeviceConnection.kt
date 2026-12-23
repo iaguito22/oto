@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop
 
+import com.metrolist.innertube.models.SongItem
+import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
@@ -8,7 +10,6 @@ import io.github.iaguito22.oto.account.Account
 import io.github.iaguito22.oto.account.Session
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -28,24 +29,17 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     private val kv = OtoDirs.keyValue("local_link")
     private val identity = kv.getString("identity") ?: java.util.UUID.randomUUID().toString().also { kv.putString("identity", it) }
     private val secret = kv.getString("secret") ?: LocalLink.newSecret().also { kv.putString("secret", it) }
-    // La misma cola, el mismo JSONArray: el enlace solo la reenvía cuando cambia (ver StateOutbox).
-    private var queueCache: Pair<Any, JSONArray>? = null
-    private fun queueJson(queue: List<io.github.iaguito22.oto.playback.QueueEntry>): JSONArray =
-        queueCache?.takeIf { it.first === queue }?.second
-            ?: JSONArray(queue.map { JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("artwork", it.artwork).put("artistId", it.artistId).put("manual", it.manual) }).also { queueCache = queue to it }
+    private val queueJson = QueueJson()
     val adapter = object : LinkPlayer {
         override fun snapshot(): JSONObject {
-            val s = player.state.value
-            return JSONObject().put("name", "Oto Desktop").put("id", s.id).put("title", s.title).put("artist", s.artist).put("artwork", s.artwork).put("artistId", s.artists.firstOrNull()?.second)
-                .put("playing", player.wantsPlayback()).put("buffering", s.buffering).put("duration", s.durationMs).put("position", player.position())
-                .put("volume",player.volume.value).put("index", s.index).put("shuffle", player.shuffle.value).put("loop", player.loop.value)
+            return linkState("Oto Desktop", player.state.value, queueJson.of(player.queue.value), player.source.value)
+                .put("playing", player.wantsPlayback()).put("position", player.position())
+                .put("volume",player.volume.value).put("shuffle", player.shuffle.value).put("loop", player.loop.value)
                 .put("wholeTracks", player.wholeTracks.value.takeIf { player.listMixAvailable.value })
-                .put("queue", queueJson(player.queue.value))
                 .put("radioSeed", player.radioSeed())
-                .put("sourceKind", player.source.value?.kind).put("sourceTitle", player.source.value?.title).put("sourceLocal", player.source.value?.local)
         }
         override fun dj(mode: DjMode) = player.playDj(mode) {}
-        override suspend fun like() { val s = player.state.value; s.id?.let { prefs.toggleLike(Heard(it,s.title,s.artist,s.artwork,s.artists.firstOrNull()?.second)) } }
+        override suspend fun like() { player.state.value.toHeard()?.let { prefs.toggleLike(it) } }
         override fun toggle() = player.toggle()
         override fun next() = player.next()
         override fun previous() = player.previous()
@@ -58,17 +52,11 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
         override fun skip(index: Int) = player.skipTo(index)
         override fun move(from: Int, to: Int) = player.move(from, to)
         override fun remove(index: Int) = player.remove(index)
-        override fun addToQueue(song: JSONObject, next: Boolean) {
-            val track = Heard(song.getString("id"), song.getString("title"), song.optString("artist"), song.optString("artwork").takeUnless { it.isBlank() || it == "null" }, song.optString("artistId").takeUnless { it.isBlank() || it == "null" }).toSong()
-            if (next) player.playNext(track) else player.enqueue(track)
-        }
+        override fun addToQueue(song: SongItem, next: Boolean) { if (next) player.playNext(song) else player.enqueue(song) }
         override fun volume(value: Float) { player.adjustVolume(value - player.volume.value) }
         override fun setPlaying(on: Boolean) = player.setPlaying(on)
-        override fun replace(state: JSONObject) {
-            val a = state.getJSONArray("queue")
-            val songs = (0 until a.length()).map { i -> a.getJSONObject(i).let { Heard(it.getString("id"), it.getString("title"), it.getString("artist"), it.optString("artwork").takeUnless { s -> s.isBlank() || s == "null" }, it.optString("artistId").takeUnless { s -> s.isBlank() || s == "null" }).toSong() } }
-            player.prepareTransfer(songs, state.optInt("index").coerceIn(songs.indices), state.optLong("position"), state.optBoolean("shuffle"), a.manualQueueIndices(), state.transferredRadioSeed(), state.transferredSource())
-        }
+        override fun replace(songs: List<SongItem>, index: Int, positionMs: Long, shuffled: Boolean, manual: Set<Int>, radioSeed: String?, source: Source?) =
+            player.prepareTransfer(songs, index, positionMs, shuffled, manual, radioSeed, source)
     }
     private val syncIssueMutable = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val syncIssue = syncIssueMutable.asStateFlow()
@@ -108,10 +96,10 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     fun forgetPeer() { kv.putString("peer", null); peerMutable.value = null }
     private val sync = scope.launch {
         link.remote.collect { state ->
-            state?.optString("name")?.takeIf { it.isNotBlank() && it != "null" && it != peerMutable.value }?.let { kv.putString("peer", it); peerMutable.value = it }
+            state?.textOrNull("name")?.takeIf { it != peerMutable.value }?.let { kv.putString("peer", it); peerMutable.value = it }
             if (state != null && state.optString("libraryHash") != replica.digest()) {
                 runCatching { replica.merge(link.command(JSONObject().put("action", "library"))) }
-                    .onSuccess { syncIssueMutable.value = null }.onFailure { syncIssueMutable.value = "No se pudo sincronizar: ${it.message}"; timber.log.Timber.w(it, "No se pudo sincronizar la biblioteca local") }
+                    .onSuccess { syncIssueMutable.value = null }.onFailure { syncIssueMutable.value = "No se pudo sincronizar la biblioteca con el móvil."; timber.log.Timber.w(it, "No se pudo sincronizar la biblioteca local") }
             } else { syncIssueMutable.value = null }
         }
     }
@@ -150,20 +138,10 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     val pairing: String get() = JSONObject().put("oto", 1).put("identity",identity).put("host", host).put("port", port).put("secret", secret).toString()
     suspend fun send(action: String) = link.command(JSONObject().put("action", action))
     suspend fun transferThere() {
-        val state = adapter.snapshot()
-        require(!state.optString("id").isNullOrBlank()) { "Elige una canción antes" }
-        adapter.setPlaying(false)
-        link.command(JSONObject().put("action", "transfer").put("state", state))
+        bridge.sendTo(link)
         // Ya está en el móvil, aunque en pausa: el ordenador pasa a mostrarlo y controlarlo.
         mirror.follow()
     }
-    suspend fun transferHere() {
-        val state = link.remote.value ?: error("No hay un dispositivo conectado")
-        link.command(JSONObject().put("action", "pause"))
-        bridge.execute(JSONObject().put("action", "transfer").put("state", state))
-        mirror.release()
-        // Que el móvil pase a mostrar lo de aquí aunque esté en pausa (un móvil antiguo no lo entiende).
-        runCatching { link.command(JSONObject().put("action", "follow")) }
-    }
+    suspend fun transferHere() = bridge.bringFrom(link) { mirror.release() }
     override fun close() { sync.cancel(); oneAtATime.cancel(); discovery.close(); link.close(); scope.cancel() }
 }

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.toHeard
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -58,6 +60,7 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -105,18 +108,20 @@ private const val SingleMinWidth = 720
 
 private const val SingleMinHeight = 460
 
-/** Carátula y franja de controles de ventana en el mini más estrecho. */
-private const val SingleMiniMinWidth = 96
-
 private const val SingleMiniWidth = 720
 
-/** Dock (76) + márgenes (6 + 6), escalado. */
-private const val SingleMiniHeight = 84
+/** Alto del mini: el dock (76) escalado. También es su ancho mínimo: encogido del todo es un cuadrado con la carátula. */
+internal const val SingleMiniHeight = 84
 
 internal val DockHeight = 76.dp
 
+internal val HeaderHeight = 44.dp
+
 // Relleno de desplazamiento, independiente de dónde termine colocado el dock.
 internal val FloatingScrollEnd = DockHeight + 24.dp
+
+/** Lo que se dice al pulsar reproducir sin nada cargado. */
+internal const val NothingLoaded = "No hay nada puesto: elige una canción o una lista"
 
 internal val RailNarrow = 72.dp
 internal val Gap = 12.dp
@@ -136,7 +141,41 @@ internal fun panelGap(width: Dp, maximized: Boolean): Dp = when {
 /** 8 + 196 + 230 + 196 + 8: lo que pide el propio dock para que todo quepa con el título legible. */
 private val DockFitWidth = 640.dp
 
-private fun Rectangle.fitIn(work: DockRect): Rectangle {
+/** Dónde empieza el dock y cuánto ocupa: centrado sobre el panel central o, si ahí no cabe entero, saliéndose lo justo. */
+internal fun singleDockSpan(total: Dp, lib: Dp, right: Dp, gap: Dp): Pair<Dp, Dp> {
+    val center = total - lib - right - gap * 2
+    val width = maxOf(center - DockInset * 2, DockFitWidth).coerceAtMost(total)
+    return (lib + gap + center / 2 - width / 2).coerceIn(0.dp, (total - width).coerceAtLeast(0.dp)) to width
+}
+
+/**
+ * Mide el contenido siempre con [width], el ancho al que va el panel, y ocupa el que le den en cada momento: al plegar o
+ * desplegar, el borde lo descubre sin volver a medir textos ni listas en cada fotograma. Quien lo use recorta.
+ */
+internal fun Modifier.settledWidth(width: Dp): Modifier = layout { measurable, constraints ->
+    val content = measurable.measure(constraints.copy(minWidth = width.roundToPx().coerceAtLeast(0), maxWidth = width.roundToPx().coerceAtLeast(0)))
+    layout(if (constraints.hasBoundedWidth) constraints.maxWidth else content.width, content.height) { content.place(0, 0) }
+}
+
+/** Con [parked] no ocupa alto y su contenido conserva las medidas que tenía: se guarda y se recupera sin volver a medirlo. */
+@Composable
+internal fun Modifier.parkedWhile(parked: Boolean): Modifier {
+    val last = remember { arrayOfNulls<androidx.compose.ui.unit.Constraints>(1) }
+    return layout { measurable, constraints ->
+        if (!parked) last[0] = constraints
+        val content = measurable.measure(if (!parked) constraints else last[0] ?: constraints.copy(minHeight = 0, maxHeight = 0))
+        layout(if (parked) constraints.maxWidth else content.width, if (parked) 0 else content.height) { content.place(0, 0) }
+    }
+}
+
+/** Un panel que ocupa el ancho animado de [width], leído al colocar para no recomponer. */
+internal fun Modifier.animatedWidth(width: () -> Dp): Modifier = layout { measurable, constraints ->
+    val w = width().roundToPx().coerceIn(0, constraints.maxWidth)
+    val content = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+    layout(content.width, content.height) { content.place(0, 0) }
+}
+
+internal fun Rectangle.fitIn(work: DockRect): Rectangle {
     val w = minOf(width, work.width)
     val h = minOf(height, work.height)
     return Rectangle(x.coerceIn(work.x, work.x + work.width - w),
@@ -178,7 +217,7 @@ internal val LocalHoverEpoch = compositionLocalOf { 0 }
 /** Verdadero tras usar el teclado (Tab, flechas, Intro); falso al pulsar con el ratón. El anillo de foco solo se ve con teclado. */
 internal val LocalKeyboardNav = compositionLocalOf { false }
 
-private val BackdropVignette = Brush.radialGradient(listOf(Color(0x260E0E0E), Color(0x8C0E0E0E)), radius = 1400f)
+internal val BackdropVignette = Brush.radialGradient(listOf(Color(0x260E0E0E), Color(0x8C0E0E0E)), radius = 1400f)
 
 /** Compensa el brillo 0,7 horneado en el fondo para el cristal del modo mini (0,7 × 1,48 ≈ 1,04). */
 internal val MiniBackdropBoostFilter: ColorFilter = ColorFilter.colorMatrix(
@@ -189,7 +228,7 @@ internal val MiniVeil = Brush.horizontalGradient(0f to Color.Transparent, .3f to
 internal val MiniFloor = Brush.verticalGradient(.45f to Color.Transparent, 1f to Color.Black.copy(.30f))
 
 /** Biblioteca, contenido, ahora suena y dock en un mismo marco. La letra y las hojas se abren dentro de la ventana. */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs, menu: MenuController,
     importer: Importer, account: Account, cloud: Cloud, login: BrowserLogin, downloads: DesktopDownloads,
@@ -208,6 +247,11 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     var miniReturn by remember { mutableStateOf<Rectangle?>(null) }
     val miniAnchor = remember { Point() }
     var miniFromMaximized by remember { mutableStateOf(false) }
+    /** Venía ajustada por Windows y no se le pudo quitar: ver [leavesMini]. */
+    var miniHeldSnap by remember { mutableStateOf(false) }
+    var miniFromSnap by remember { mutableStateOf(false) }
+    /** Dónde la dejó la vuelta del mini con el tamaño del ajuste, que no es su tamaño normal: ver [normalSave]. */
+    var snapBounds by remember { mutableStateOf<Rectangle?>(null) }
     var miniExpandRequest by remember { mutableIntStateOf(0) }
     var miniTransition by remember { mutableStateOf(false) }
     val miniFade = remember { Animatable(0f) }
@@ -239,7 +283,6 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val qualityLabel = currentQuality?.let { q -> listOfNotNull(q.codec.uppercase(), q.bitrate?.let { "${(it + 500) / 1000} kbps" },
         q.sampleRate?.let { if (it % 1000 == 0) "${it / 1000} kHz" else "${it / 1000f} kHz" }).joinToString(" · ") }
     val notices = remember { SnackbarHostState() }
-    val recentSongs by prefs.history.collectAsState(initial = emptyList())
     val likedIds by prefs.likedIds.collectAsState(initial = emptySet())
     val listedIds by prefs.listedIds.collectAsState(initial = emptySet())
     val likedList by prefs.likedList.collectAsState(initial = LocalPlaylist(LIKED_ID, "Me gusta", emptyList()))
@@ -258,10 +301,11 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     val ramSaver = rememberRamSaver(prefs, windowsHidden = !drawing)
     var artworkBackground by remember { mutableStateOf(kv.getString("artwork_background") != "false") }
     var backdropOpacity by remember { mutableFloatStateOf(kv.getString("artwork_opacity")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f) }
-    var lyricsScale by remember { mutableFloatStateOf(kv.getString("lyrics_scale")?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(.8f, 2f) ?: 1.2f) }
-    fun changeLyricsScale(delta: Float) {
-        lyricsScale = (lyricsScale + delta).coerceIn(.8f, 2f)
-        kv.putString("lyrics_scale", lyricsScale.toString())
+    // La letra y los anchos de los paneles se recuerdan por separado en ventana y maximizada.
+    val lyricsScale = remember { SingleSize(kv, "lyrics_scale", 1.2f, .8f..2f) }
+    fun changeLyricsScale(maximized: Boolean, delta: Float) {
+        lyricsScale[maximized] += delta
+        lyricsScale.save(maximized)
     }
     var backdrop by remember { mutableStateOf<ImageBitmap?>(null) }
     var palette by remember { mutableStateOf(ArtworkPalette()) }
@@ -308,18 +352,12 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     // Paneles laterales: abiertos o plegados, con su ancho elegido arrastrando el borde.
     var rightOpen by remember { mutableStateOf(kv.getString("single_right") != "false") }
     var libraryWide by remember { mutableStateOf(kv.getString("single_lib") != "narrow") }
-    var libWidth by remember { mutableStateOf((kv.getString("single_lib_w")?.toFloatOrNull() ?: 300f).coerceIn(240f, 420f).dp) }
+    val libWidth = remember { SingleSize(kv, "single_lib_w", 300f, 240f..420f) }
     /** Mientras se arrastra un borde, los paneles y el dock siguen al puntero sin resorte. */
     var draggingPanel by remember { mutableStateOf(false) }
-    var rightWidth by remember { mutableStateOf((kv.getString("single_right_w")?.toFloatOrNull() ?: 340f).coerceIn(280f, 480f).dp) }
-    fun saveLibrary() {
-        kv.putString("single_lib", if (libraryWide) "wide" else "narrow")
-        kv.putString("single_lib_w", libWidth.value.toString())
-    }
-    fun saveRight() {
-        kv.putString("single_right", rightOpen.toString())
-        kv.putString("single_right_w", rightWidth.value.toString())
-    }
+    val rightWidth = remember { SingleSize(kv, "single_right_w", 340f, 280f..480f) }
+    fun saveLibrary() = kv.putString("single_lib", if (libraryWide) "wide" else "narrow")
+    fun saveRight() = kv.putString("single_right", rightOpen.toString())
     fun goSection(i: Int) {
         expandMini()
         lyricsOpen = false
@@ -348,9 +386,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
     fun playList(list: LocalPlaylist) {
         if (player.toggleCollection(localId = list.id)) return
         if (list.songs.isEmpty()) return
-        // Igual que el botón de la vista de lista: con el orden invertido se reproduce la lista invertida.
-        val shown = if (list.id in flipped) list.copy(songs = list.songs.reversed()) else list
-        player.playLocal(shown, null, (list.id == LIKED_ID) != (list.id in flipped))
+        player.playShown(list, flipped)
     }
     fun playFolder(name: String, inside: List<LocalPlaylist>) {
         val id = FOLDER_PREFIX + name
@@ -390,7 +426,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         showLibrary()
         menu.onQuery(listOf(now.title, now.artist).filter(String::isNotBlank).joinToString(" "))
     }
-    fun heard(): Heard? = now.id?.let { Heard(it, now.title, now.artist, now.artwork, now.artists.firstOrNull()?.second) }
+    fun heard(): Heard? = now.toHeard()
     fun mobile(action: String, value: Any? = null, key: String = "value", onSent: () -> Unit = {}) {
         val link = devices.link
         uiScope.launch {
@@ -407,7 +443,11 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             }
         }
     }
-    fun playPause() { if (mirrored != null) mobile("toggle") else player.toggle() }
+    fun playPause() {
+        if (mirrored != null) mobile("toggle")
+        else if (now.id == null) uiScope.launch { notices.currentSnackbarData?.dismiss(); notices.showSnackbar(NothingLoaded) }
+        else player.toggle()
+    }
     fun previous() { if (mirrored != null) mobile("previous") else player.previous() }
     fun swipePrevious() {
         val remote = mirrored
@@ -556,9 +596,11 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         state = state, visible = shown, title = "Oto", icon = painterResource("oto-icon.png"),
         undecorated = customFrame, onKeyEvent = ::shortcuts) {
         if (shown) StemUpdate(player, prefs, existingProfile, uiScope, palette)
-        val shortcutCapture = rememberDesktopTypingShortcuts(window, DesktopTypingShortcuts(::playPause, ::typeToSearch))
+        val shortcutCapture = rememberDesktopTypingShortcuts(window, DesktopTypingShortcuts(::playPause, ::typeToSearch,
+            searchPending = { searchRequest }, spacePressesFocused = true))
         var nativeFrame by remember(window) { mutableStateOf(false) }
-        val caption = remember(window) { SingleCaptionZones() }
+        val surface = remember(window) { WindowSurface(window).also { it.install() } }
+        val caption = remember(window) { SingleCaptionZones().also { it.onSizing = surface::onSizing } }
         SideEffect {
             caption.suspended = sheetOpen
             // En el mini solo se cambia el ancho (Windows no ofrece los bordes de arriba y abajo).
@@ -568,12 +610,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
         LaunchedEffect(shown, revealRequest) {
             if (shown) {
                 if (customFrame) {
-                    kotlinx.coroutines.withTimeoutOrNull(5000) {
-                        while (!nativeFrame) {
-                            if (window.isShowing) nativeFrame = enableSingleWindowFrame(window, caption)
-                            if (!nativeFrame) delay(50)
-                        }
-                    }
+                    if (!nativeFrame) nativeFrame = awaitNativeFrame({ window.isShowing }) { enableSingleWindowFrame(window, caption) }
                     if (nativeFrame) window.undecoratedResizerThickness = 0.dp
                 }
                 window.toFront()
@@ -584,39 +621,54 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             if (AppIcon.windowImages.isNotEmpty()) window.iconImages = AppIcon.windowImages
             // Fondo oscuro en AWT: ningún hueco del área cliente se ve blanco mientras Compose pinta.
             window.background = java.awt.Color(6, 6, 7)
-            onDispose { }
+            onDispose { surface.dispose() }
         }
         LaunchedEffect(mini, nativeFrame) {
-            window.minimumSize = if (mini) Dimension(SingleMiniMinWidth, SingleMiniHeight) else Dimension(SingleMinWidth, SingleMinHeight)
+            window.minimumSize = if (mini) Dimension(SingleMiniHeight, SingleMiniHeight) else Dimension(SingleMinWidth, SingleMinHeight)
             if (nativeFrame) setSnappable(window, true)
         }
-        LaunchedEffect(window, nativeFrame, shown, mini, state.size, state.position, state.placement, window.graphicsConfiguration) {
+        // Tamaño y posición se siguen fuera de la composición: leerlos aquí rehacía la ventana entera en cada paso del arrastre.
+        LaunchedEffect(window, nativeFrame, shown, mini) {
             if (!nativeFrame || !shown) return@LaunchedEffect
-            val rounded = !isZoomed(window) && !isArranged(window) && state.placement == WindowPlacement.Floating
-            // Los radios comparten centro con el panel interior cuando hay un margen completo.
-            val radius = if (mini) MiniRadius else WindowRadius
-            setSingleWindowRounded(window, if (rounded) (radius.value * SingleScale * windowScale(window)).roundToInt() else null)
+            snapshotFlow { Triple(state.size, state.position, state.placement) }.collect {
+                val rounded = !isZoomed(window) && !isArranged(window) && state.placement == WindowPlacement.Floating
+                // Los radios comparten centro con el panel interior cuando hay un margen completo.
+                val radius = if (mini) MiniRadius else WindowRadius
+                setSingleWindowRounded(window, if (rounded) (radius.value * SingleScale * windowScale(window)).roundToInt() else null)
+            }
         }
         fun maximized() = isZoomed(window) || state.placement == WindowPlacement.Maximized
-        fun maximize() {
+        // El tamaño cambia al maximizar y al restaurar: con él se vuelve a mirar cómo está la ventana.
+        val zoomed by remember(window, nativeFrame, shown) { derivedStateOf { state.size; state.placement; maximized() } }
+        fun toggleMaximized() {
             if (!nativeFrame || !toggleSingleWindowMaximized(window)) {
                 state.placement = if (state.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
             }
         }
+        fun maximize() {
+            if (maximized()) { toggleMaximized(); return }
+            uiScope.launch {
+                val work = desktopArea(Point(window.x + window.width / 2, window.y + window.height / 2))
+                surface.grow(Dimension(work.width, work.height))
+                toggleMaximized()
+            }
+        }
         val dockAnchor = remember { Point() }
         suspend fun hideMiniLayout() {
-            miniFade.animateTo(1f, tween(95, easing = FastOutSlowInEasing))
+            miniFade.animateTo(1f, tween(60, easing = FastOutSlowInEasing))
             // Presenta el velo antes de que DWM cambie la superficie de la ventana.
             withFrameNanos { }
         }
-        fun switchMiniLayout(target: Rectangle, restore: Rectangle?) {
-            // Redimensionar la superficie de Skia en cada fotograma causa los saltos.
-            window.bounds = target
+        suspend fun switchMiniLayout(target: Rectangle, restore: Rectangle?) {
+            if (restore == null) surface.grow(target.size)
+            // El modo y el tamaño nuevos, antes que la ventana: ningún fotograma mide la vista grande con el ancho del mini.
             miniReturn = restore
+            surface.prepare(target.size)
+            window.bounds = target
         }
         suspend fun revealMiniLayout() {
             repeat(2) { withFrameNanos { } }
-            miniFade.animateTo(0f, tween(145, easing = FastOutSlowInEasing))
+            miniFade.animateTo(0f, tween(100, easing = FastOutSlowInEasing))
         }
         LaunchedEffect(miniExpandRequest) {
             if (miniExpandRequest == 0 || miniTransition) return@LaunchedEffect
@@ -626,9 +678,9 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                 hideMiniLayout()
                 val location = window.location
                 val work = desktopArea(Point(location.x + window.width / 2, location.y + window.height / 2))
-                val restored = Rectangle(previous.x + location.x - miniAnchor.x, previous.y + location.y - miniAnchor.y,
-                    previous.width, previous.height)
-                switchMiniLayout(restored.fitIn(work), restore = null)
+                val restored = miniExpandBounds(previous, miniAnchor, location, work)
+                if (miniFromSnap) snapBounds = restored
+                switchMiniLayout(restored, restore = null)
                 if (miniFromMaximized && !maximized()) {
                     maximize()
                     kotlinx.coroutines.withTimeoutOrNull(1200) { while (!maximized()) delay(25) }
@@ -638,12 +690,16 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             } finally { miniTransition = false }
         }
         // Si Windows coloca el mini (Snap o maximizar), deja de ser mini.
-        LaunchedEffect(mini, miniTransition, state.size, state.position, state.placement) {
+        LaunchedEffect(mini, miniTransition) {
             if (!mini || miniTransition) return@LaunchedEffect
-            delay(150)
-            if (miniReturn != null && (maximized() || isArranged(window) || state.placement != WindowPlacement.Floating)) {
-                miniReturn = null
-                miniFromMaximized = false
+            snapshotFlow { Triple(state.size, state.position, state.placement) }.collectLatest {
+                delay(150)
+                val arranged = isArranged(window)
+                if (!arranged) miniHeldSnap = false
+                if (miniReturn != null && leavesMini(maximized(), arranged, state.placement == WindowPlacement.Floating, miniHeldSnap)) {
+                    miniReturn = null
+                    miniFromMaximized = false
+                }
             }
         }
         LaunchedEffect(mini, miniTransition, searchRequest) {
@@ -663,11 +719,17 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                     if (pos !is WindowPosition.Absolute || mode.first != WindowPlacement.Floating || mode.second) return@collectLatest
                     delay(400)
                     if (isArranged(window) || isZoomed(window)) return@collectLatest
+                    val save = normalSave(Rectangle(pos.x.value.toInt(), pos.y.value.toInt(), size.width.value.toInt(), size.height.value.toInt()), snapBounds)
+                    if (save.size) snapBounds = null
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        kv.putLong("single_x", pos.x.value.toLong())
-                        kv.putLong("single_y", pos.y.value.toLong())
-                        kv.putLong("single_w", size.width.value.toLong())
-                        kv.putLong("single_h", size.height.value.toLong())
+                        if (save.position) {
+                            kv.putLong("single_x", pos.x.value.toLong())
+                            kv.putLong("single_y", pos.y.value.toLong())
+                        }
+                        if (save.size) {
+                            kv.putLong("single_w", size.width.value.toLong())
+                            kv.putLong("single_h", size.height.value.toLong())
+                        }
                     }
                 }
         }
@@ -683,25 +745,28 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             focusManager.clearFocus()
             uiScope.launch {
                 hideMiniLayout()
-                // Maximizada o ajustada: primero vuelve a su tamaño flotante y desde ahí se encoge.
+                // Maximizada: primero vuelve a su tamaño flotante y desde ahí se encoge.
                 val wasMaximized = maximized()
                 if (wasMaximized) {
                     maximize()
                     kotlinx.coroutines.withTimeoutOrNull(1200) { while (maximized()) delay(30) }
                     delay(60)
                 }
+                // Ajustada (Snap): deja de estarlo sin moverse. Encogerla no se lo quita, y el mini ajustado deja de ser mini.
                 val bounds = window.bounds
-                val floating = Rectangle(bounds)
-                if (isArranged(window)) floating.setSize(maxOf(bounds.width, 1100), maxOf(bounds.height, 720))
+                val anchor = Point(dockAnchor)
+                miniFromSnap = isArranged(window)
+                if (miniFromSnap) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { releaseSnap(window) }
+                miniHeldSnap = isArranged(window)
                 miniFromMaximized = wasMaximized
-                window.minimumSize = Dimension(SingleMiniMinWidth, SingleMiniHeight)
+                window.minimumSize = Dimension(SingleMiniHeight, SingleMiniHeight)
                 val width = minOf(SingleMiniWidth, bounds.width)
-                val anchorX = dockAnchor.x.takeIf { it in 1..bounds.width } ?: bounds.width / 2
-                val anchorY = dockAnchor.y.takeIf { it in 1..bounds.height } ?: bounds.height
+                val anchorX = anchor.x.takeIf { it in 1..bounds.width } ?: bounds.width / 2
+                val anchorY = anchor.y.takeIf { it in 1..bounds.height } ?: bounds.height
                 val target = Rectangle(bounds.x + anchorX - width / 2, bounds.y + anchorY - SingleMiniHeight,
                     width, SingleMiniHeight).fitIn(desktopArea(Point(bounds.x + anchorX, bounds.y + anchorY - 1)))
                 miniAnchor.setLocation(target.location)
-                switchMiniLayout(target, restore = floating)
+                switchMiniLayout(target, restore = bounds)
                 revealMiniLayout()
             }.invokeOnCompletion { miniTransition = false }
         }
@@ -725,15 +790,20 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
             val baseDensity = LocalDensity.current
             val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
             LaunchedEffect(windowFocused) { if (!windowFocused) hoverEpoch++ }
+            val aboveDock = rememberInsetScroll(LocalBringIntoViewSpec.current, 0.dp, FloatingScrollEnd * SingleScale) { keyboardNav }
             CompositionLocalProvider(LocalContentColor provides Color(0xFFEDEDED), LocalHoverEpoch provides hoverEpoch, LocalKeyboardNav provides keyboardNav,
                 LocalDesktopShortcutCapture provides shortcutCapture, LocalButtonTips provides !mini,
+                LocalRetryPlayback provides { if (mirrored != null) mobile("toggle") else player.retryCurrent() },
+                LocalBringIntoViewSpec provides aboveDock,
                 LocalDensity provides Density(baseDensity.density * SingleScale, baseDensity.fontScale)) {
-                Box(Modifier.fillMaxSize().drawWithContent {
+                Box(Modifier.fillMaxSize().windowContent(surface) { backdrop.takeIf { drawing && miniFade.value == 0f } to backdropOpacity }.drawWithContent {
                     val fade = miniFade.value
                     if (fade < 1f) drawContent()
                     if (fade > 0f) drawRect(Color(0xFF060607).copy(alpha = fade))
                 }.background(Color(0xFF060607))
-                    .onPointerEvent(PointerEventType.Press) { keyboardNav = false; if (it.buttons.isBackPressed) goBack() }
+                    // Antes que nadie: al pulsar con el ratón, la lista no se recoloca como al bajar con el teclado.
+                    .onPointerEvent(PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventPass.Initial) { keyboardNav = false }
+                    .onPointerEvent(PointerEventType.Press) { if (it.buttons.isBackPressed) goBack() }
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && e.key in listOf(Key.Tab, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.Spacebar)) keyboardNav = true
                         false
@@ -752,47 +822,58 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                             }
                         }
                     }) {
-                        if (drawing) Crossfade(backdrop, animationSpec = tween(560), label = "carátula", modifier = Modifier.graphicsLayer { alpha = backdropOpacity }) { image ->
+                        if (drawing) Crossfade(backdrop, animationSpec = tween(360), label = "carátula", modifier = Modifier.graphicsLayer { alpha = backdropOpacity }) { image ->
                             if (image != null) Box(Modifier.fillMaxSize()) {
                                 Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                 Box(Modifier.matchParentSize().background(BackdropVignette))
                             }
                         }
                     }
-                    // El tamaño cambia al maximizar y al restaurar: con él se vuelve a mirar cómo está la ventana.
-                    val spacious = remember(window, nativeFrame, shown, mini, state.size, state.placement) { !mini && maximized() }
-                    val gap = panelGap((state.size.width.value / SingleScale).dp, spacious)
+                    val spacious = !mini && zoomed
+                    val gap by remember(spacious) { derivedStateOf { panelGap((state.size.width.value / SingleScale).dp, spacious) } }
                     val inset = if (mini) 0.dp else gap
+                    // Con una hoja abierta la ventana no se mueve desde aquí, igual que [SingleCaptionZones.suspended].
+                    if (!mini && !sheetOpen) SingleDragArea(Modifier.fillMaxWidth().height(headerDragHeight(inset, gap)), customFrame, nativeFrame, caption, ::maximize)
                     BoxWithConstraints(Modifier.fillMaxSize().padding(inset).focusRequester(workspaceFocus).focusGroup()) {
                         val totalWidth = maxWidth
+                        // En el mini los paneles siguen medidos con el ancho de la ventana grande: volver no los rehace.
+                        val lastWide = remember { object { var value = 0.dp } }
+                        SideEffect { if (!mini) lastWide.value = maxWidth }
+                        val panelsWidth = if (mini && lastWide.value > 0.dp) lastWide.value else maxWidth
                         // El centro conserva su espacio. La biblioteca cede antes que el panel de reproducción.
-                        val sideRoom = totalWidth - gap * 2 - CenterMin
+                        val sideRoom = panelsWidth - gap * 2 - CenterMin
                         val bothFit = sideRoom >= 520.dp
                         val rightShown = rightOpen && sideRoom >= RailNarrow + 280.dp
                         val libShown = libraryWide && sideRoom >= 240.dp + (if (rightShown) 280.dp else RailNarrow)
-                        val rightEff = if (rightShown) minOf(rightWidth, sideRoom - (if (libShown) 240.dp else RailNarrow)) else RailNarrow
-                        val libEff = if (libShown) minOf(libWidth, sideRoom - rightEff) else RailNarrow
+                        val rightEff = if (rightShown) minOf(rightWidth[spacious].dp, sideRoom - (if (libShown) 240.dp else RailNarrow)) else RailNarrow
+                        val libEff = if (libShown) minOf(libWidth[spacious].dp, sideRoom - rightEff) else RailNarrow
                         // Al cambiar el tamaño de la ventana los paneles siguen al instante; el resorte es para plegar y desplegar.
-                        val lastTotal = remember { object { var value = totalWidth } }
+                        // Maximizar y restaurar también, aunque el ancho de cada modo llegue un fotograma antes o después.
+                        val lastTotal = remember { object { var value = panelsWidth to spacious } }
                         // Plegar o desplegar arrastrando conserva el resorte; el resto del arrastre sigue al puntero.
                         val lastShown = remember { object { var value = libShown to rightShown } }
                         val foldChanged = lastShown.value != (libShown to rightShown)
                         SideEffect { lastShown.value = libShown to rightShown }
-                        val resizing = lastTotal.value != totalWidth
-                        SideEffect { lastTotal.value = totalWidth }
-                        val panelSpec: androidx.compose.animation.core.AnimationSpec<Dp> = if (resizing || draggingPanel && !foldChanged) androidx.compose.animation.core.snap() else spring(.85f, 420f)
+                        val resizing = lastTotal.value != (panelsWidth to spacious)
+                        SideEffect { lastTotal.value = panelsWidth to spacious }
+                        val panelSpec: androidx.compose.animation.core.AnimationSpec<Dp> = if (resizing || draggingPanel && !foldChanged) androidx.compose.animation.core.snap() else spring(.82f, 900f)
                         // El rebote no debe estrechar las carátulas de la barra plegada.
-                        val animatedLib = animateDpAsState(libEff, panelSpec, label = "biblioteca").value.coerceAtLeast(RailNarrow)
-                        val animatedRight = animateDpAsState(rightEff, panelSpec, label = "ahoraSuena").value.coerceAtLeast(0.dp)
+                        // Los anchos animados se leen al colocar y al dibujar, nunca aquí: leerlos al componer rehacía la ventana
+                        // entera en cada fotograma del plegado (30–50 ms cada uno). Dentro de cada panel, el contenido se mide una vez con
+                        // su ancho final y el borde lo descubre ([settledWidth]).
+                        val libState = animateDpAsState(libEff, panelSpec, label = "biblioteca")
+                        val rightState = animateDpAsState(rightEff, panelSpec, label = "ahoraSuena")
+                        val animatedLib = remember(libState) { { libState.value.coerceAtLeast(RailNarrow) } }
+                        val animatedRight = remember(rightState) { { rightState.value.coerceAtLeast(0.dp) } }
+                        val centerTarget = panelsWidth - libEff - rightEff - gap * 2
+                        // Se lee al medir: como valor, la biblioteca se recomponía con cada ancho.
+                        val currentCenter by rememberUpdatedState(centerTarget)
+                        val gridWidth = remember { { currentCenter } }
                         // El dock flota encima: dentro del panel central si cabe entero; si no, a lo ancho de la ventana.
                         // El dock va centrado sobre el panel central con su ancho. Si no cabe entero, ocupa solo
                         // el mínimo que necesita (sin esconder nada) y se sale por los lados lo justo.
-                        val centerWidth = totalWidth - animatedLib - animatedRight - gap * 2
-                        val regularDockWidth = maxOf(centerWidth - DockInset * 2, DockFitWidth).coerceAtMost(totalWidth)
-                        val dockWidth = if (mini) totalWidth else regularDockWidth
-                        val centerMiddle = animatedLib + gap + centerWidth / 2
-                        val regularDockX = (centerMiddle - regularDockWidth / 2).coerceIn(0.dp, (totalWidth - regularDockWidth).coerceAtLeast(0.dp))
-                        val dockX = if (mini) 0.dp else regularDockX
+                        fun dockSpan(lib: Dp, right: Dp): Pair<Dp, Dp> = if (mini) 0.dp to totalWidth else singleDockSpan(totalWidth, lib, right, gap)
+                        val (dockX, dockWidth) = dockSpan(libEff, rightEff)
                         val dockLift = if (mini) 0.dp else DockInset
                         SideEffect {
                             if (!mini) dockAnchor.setLocation(
@@ -879,15 +960,15 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                             }
                         }, verticalArrangement = Arrangement.spacedBy(gap)) {
                             // Ambos extremos reservan el mismo ancho para mantener centrado el buscador.
-                            if (!mini) Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!mini) Row(Modifier.fillMaxWidth().height(HeaderHeight), verticalAlignment = Alignment.CenterVertically) {
                                 Row(Modifier.width(116.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TopButton(Icons.Outlined.Settings, "Ajustes") { goSection(4) }
-                                    AccountButton(session != null, session?.name.orEmpty(), session?.photo, accent) { goSection(5) }
-                                    DesktopUpdateButton(accent, size = 32.dp)
+                                    Box(Modifier.captionHole(caption, CaptionHole.Settings)) { TopButton(Icons.Outlined.Settings, "Ajustes") { goSection(4) } }
+                                    Box(Modifier.captionHole(caption, CaptionHole.Account)) { AccountButton(session != null, session?.name.orEmpty(), session?.photo, accent) { goSection(5) } }
+                                    DesktopUpdateButton(accent, size = 32.dp, modifier = Modifier.captionHole(caption, CaptionHole.Update))
                                 }
-                                SingleDragArea(Modifier.weight(1f).fillMaxHeight(), customFrame, nativeFrame, caption, 0, ::maximize)
+                                Spacer(Modifier.weight(1f))
                                 val searchWidth = (totalWidth * .38f).coerceIn(220.dp, 520.dp) + 40.dp
-                                Pill(Modifier.width(searchWidth)) {
+                                Pill(Modifier.width(searchWidth).captionHole(caption, CaptionHole.Search)) {
                                     TopButton(MobileIcons.search, "Buscar o ver recientes (Ctrl+K)", onClick = ::openSearch)
                                     DesktopSearchField(menuState.query, {
                                         lyricsOpen = false
@@ -898,6 +979,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             .semantics { contentDescription = "Buscar música" }
                                             .onFocusChanged {
                                                 searchFocused = it.isFocused
+                                                if (it.isFocused) menu.warmUpSearch()
                                                 if (it.isFocused && menuState.query.isBlank()) recentsOpen = true
                                             }
                                             .onPreviewKeyEvent { e ->
@@ -905,6 +987,9 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                     menu.onQuery("")
                                                     recentsOpen = false
                                                     focusManager.clearFocus()
+                                                    true
+                                                } else if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter)) {
+                                                    menu.searchNow()
                                                     true
                                                 } else false
                                             },
@@ -920,18 +1005,20 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                     Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(20.dp).background(Color.White.copy(.16f)))
                                     TopButton(Icons.Rounded.Devices, "Dispositivos", tint = if (mirrored != null || remote != null) accent else null, onClick = ::openDevices)
                                 }
-                                SingleDragArea(Modifier.weight(1f).fillMaxHeight(), customFrame, nativeFrame, caption, 1, ::maximize)
-                                Box(Modifier.width(116.dp).offset(y = (-3).dp), contentAlignment = Alignment.CenterEnd) {
-                                    if (customFrame) SingleWindowControls(accent, maximized(), null,
-                                        minimize = { state.isMinimized = true }, maximize = ::maximize,
-                                        close = { window.dispatchEvent(WindowEvent(window, WindowEvent.WINDOW_CLOSING)) })
+                                Spacer(Modifier.weight(1f))
+                                Box(Modifier.width(116.dp), contentAlignment = Alignment.CenterEnd) {
+                                    if (customFrame) Box(Modifier.captionHole(caption, CaptionHole.Window)) {
+                                        SingleWindowControls(accent, zoomed,
+                                            minimize = { state.isMinimized = true }, maximize = ::maximize,
+                                            close = { window.dispatchEvent(WindowEvent(window, WindowEvent.WINDOW_CLOSING)) })
+                                    }
                                 }
                             }
-                            // En el mini la vista central sigue compuesta (altura cero y sin foco): al volver está como se dejó.
+                            // En el mini la vista central sigue compuesta y medida (altura cero y sin foco): al volver está como se dejó.
                             CompositionLocalProvider(LocalWindowDrawing provides (drawing && !mini)) {
-                            Row((if (mini) Modifier.height(0.dp) else Modifier.weight(1f)).fillMaxWidth().clipToBounds()
+                            Row((if (mini) Modifier else Modifier.weight(1f)).clipToBounds().parkedWhile(mini).fillMaxWidth()
                                 .focusProperties { onEnter = { if (mini) cancelFocusChange() } }.focusGroup()) {
-                                SingleLibraryRail(animatedLib, accent, activeSection, activeLocal,
+                                SingleLibraryRail(animatedLib, libEff, accent, activeSection, activeLocal,
                                     likedList, playlists, folders, recentLists, djActive, ::goSection, ::openList, ::playList, ::playFolder,
                                     playback = { collectionPlayback(source, localNow.id, localNow.playing, localId = it) },
                                     onToggle = {
@@ -949,14 +1036,15 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                         // Con la cola abierta, la biblioteca crece hasta dejarla en su mínimo, y no más allá de lo que se ve.
                                         draggingPanel = true
                                         val limit = if (rightShown) maxOf(240.dp, sideRoom - 280.dp) else 420.dp
-                                        if (libraryWide) libWidth = width.coerceIn(240.dp, minOf(420.dp, limit))
-                                    }, end = { draggingPanel = false; saveLibrary() })
-                                Box(Modifier.weight(1f).fillMaxHeight().island()) {
+                                        if (libraryWide) libWidth[spacious] = width.coerceIn(240.dp, minOf(420.dp, limit)).value
+                                    }, end = { draggingPanel = false; saveLibrary(); libWidth.save(spacious) })
+                                Box(Modifier.weight(1f).fillMaxHeight().island().settledWidth(centerTarget)) {
                                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (lyricsOpen) 0f else 1f }.focusProperties {
                                         onEnter = { if (lyricsOpen) cancelFocusChange() }
                                     }.focusGroup()) {
                                         CompositionLocalProvider(
                                             LocalFloatingDockInset provides FloatingScrollEnd,
+                                            LocalBackOutset provides EmbeddedBackOutset,
                                             LocalWindowDrawing provides (drawing && !mini && !lyricsOpen),
                                         ) {
                                             LibrarySpace(player, prefs, menu, importer, account, cloud, login, downloads, palette, ::openSave, ::openDevices,
@@ -971,9 +1059,9 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                     shortcut = it
                                                     kv.putString("shortcut", it)
                                                 },
-                                                playerVisible = true, floatingPanel = false, onSource = ::openSource,
+                                                playerVisible = true, floatingPanel = false, notices = notices, onSource = ::openSource,
                                                 remoteLink = devices.link, following = mirrored?.now, showVolume = false, embedded = true,
-                                                embeddedGridWidth = totalWidth - libEff - rightEff - gap * 2,
+                                                embeddedGridWidth = gridWidth,
                                                 onEmbeddedSearch = ::openSearch,
                                                 onEmbeddedLocation = { section, id -> activeSection = section; activeLocal = id },
                                                 embeddedBack = backRequest, embeddedRecents = recentsOpen,
@@ -981,8 +1069,8 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                 onEmbeddedRecentsFocus = { recentRowsFocused = it }, onQuit = quit, menus = libraryMenus)
                                         }
                                     }
-                                    Reveal(lyricsOpen && drawing, Modifier.fillMaxSize(), enter = fadeIn(tween(260)) + slideInVertically(spring(.8f, 300f)) { it / 8 },
-                                        exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 10 }) {
+                                    Reveal(lyricsOpen && drawing, Modifier.fillMaxSize(), enter = fadeIn(tween(130)) + slideInVertically(spring(.78f, 700f)) { it / 10 },
+                                        exit = fadeOut(tween(100)) + slideOutVertically(tween(130)) { it / 14 }) {
                                         val lyrics by player.lyrics.collectAsState()
                                         val lyricsLoading by player.lyricsLoading.collectAsState()
                                         // La reparación (espacios de NetEase) solo vale para la letra de la que salió: al cambiar de
@@ -1010,12 +1098,12 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                                 MobileLyrics(now.id, if (mirrored == null) repairedLyrics else phoneLyrics.lyrics,
                                                     if (mirrored == null) lyricsLoading else phoneLyrics.loading, drawing && now.playing && !now.buffering,
                                                     { lyricMirror.let { if (it.state.value != null) it.position.value else player.position() } }, ::seek,
-                                                    lyricsStore, prefs, lyricsScale * 1.12f, bottomInset = DockHeight + 24.dp, about = now)
+                                                    lyricsStore, prefs, lyricsScale[spacious] * 1.12f, bottomInset = DockHeight + 24.dp, about = now)
                                             }
-                                            val tools by animateFloatAsState(if (sizeHovered) 1f else .35f, tween(160), label = "tamañoLetra")
+                                            val tools by animateFloatAsState(if (sizeHovered) 1f else .35f, tween(100), label = "tamañoLetra")
                                             Row(Modifier.align(Alignment.TopEnd).padding(8.dp).hoverable(sizeHover).graphicsLayer { alpha = tools }) {
-                                                TopButton(Icons.Rounded.Remove, "Reducir letra") { changeLyricsScale(-.1f) }
-                                                TopButton(Icons.Rounded.Add, "Ampliar letra") { changeLyricsScale(.1f) }
+                                                TopButton(Icons.Rounded.Remove, "Reducir letra") { changeLyricsScale(spacious, -.1f) }
+                                                TopButton(Icons.Rounded.Add, "Ampliar letra") { changeLyricsScale(spacious, .1f) }
                                             }
                                         }
                                     }
@@ -1031,10 +1119,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             // Si no cabe junto a la biblioteca abierta, se pliega la biblioteca (como al pulsar «<<»).
                                             // Solo se guarda lo que el gesto llega a mostrar (la biblioteca abierta cede hasta 240).
                                             val visible = sideRoom - (if (libraryWide) 240.dp else RailNarrow)
-                                            rightWidth = width.coerceIn(280.dp, minOf(480.dp, maxOf(280.dp, visible)))
+                                            rightWidth[spacious] = width.coerceIn(280.dp, minOf(480.dp, maxOf(280.dp, visible))).value
                                         }
-                                    }, end = { draggingPanel = false; saveRight() })
-                                NowPlayingPanel(Modifier.width(animatedRight).fillMaxHeight(), animatedRight > 180.dp, accent,
+                                    }, end = { draggingPanel = false; saveRight(); rightWidth.save(spacious) })
+                                NowPlayingPanel(animatedRight, rightEff, accent,
                                     now, sourceLabel, drawing && windowFocused && !mini && localNow.playing && mirrored == null, coverBeat, player::beat,
                                     qualityLabel.takeIf { mirrored == null },
                                     MixPrepStateMachine.resolve(nextMix, mixing = mixingNow, mirrored = mirrored != null),
@@ -1052,13 +1140,13 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                             item { nowPlayingHeader() }
                                             item {
                                                 Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
-                                                    RemoteActions(devices.link, queueInitiallyExpanded = true, showTransport = false,
+                                                    RemoteActions(devices.link,
                                                         onError = { message -> uiScope.launch { notices.showSnackbar(message) } })
                                                 }
                                             }
                                         }
                                     } else QueuePane(queue, localNow.id, shuffle, loop, palette, { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
-                                        player::move, player::remove, player::clearQueue, player::skipTo,
+                                        player::move, player::remove, { uiScope.launch { notices.clearQueueWithUndo(player) } }, player::skipTo,
                                         wholeTracks = wholeTracks,
                                         onWholeTracks = if (listMixAvailable && localNow.id != null && source?.kind != "DJ") player::setWholeTracks else null,
                                         currentIndex = localNow.index, loopMode = loopMode, djActive = djActive, djMode = djMode, djTanda = djTanda,
@@ -1071,7 +1159,11 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                             }
                             }
                         }
-                            Dock(Modifier.align(Alignment.BottomStart).offset(x = dockX, y = -dockLift).width(dockWidth).height(DockHeight).zIndex(5f),
+                            Dock(Modifier.align(Alignment.BottomStart).offset(y = -dockLift).layout { measurable, constraints ->
+                                val (x, width) = dockSpan(animatedLib(), animatedRight())
+                                val dock = measurable.measure(constraints.copy(minWidth = width.roundToPx(), maxWidth = width.roundToPx()))
+                                layout(dock.width, dock.height) { dock.place(x.roundToPx(), 0) }
+                            }.height(DockHeight).zIndex(5f),
                                 mini, customFrame, dockBlurLayer, backdrop, backdropOpacity,
                                 now, if (mirrored == null) player.positionMs else devices.mirror.position, drawing, accent, saved,
                                 mirrored?.shuffle ?: shuffle, mirrored?.let { if (it.loop) LoopMode.All else LoopMode.Off } ?: loopMode,
@@ -1103,9 +1195,10 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
                                 SaveSpace(track, prefs, palette) { player.reportDjReaction(track.id, it) }
                             }
                         }
-                        SnackbarHost(notices, Modifier.align(Alignment.BottomCenter).zIndex(12f).padding(bottom = DockHeight + 28.dp))
+                        // Centrado con el reproductor, que va con el panel del medio y no con la ventana.
+                        OtoSnackbarHost(notices, Modifier.align(Alignment.BottomCenter).offset(x = dockX + dockWidth / 2 - maxWidth / 2).zIndex(12f).padding(bottom = DockHeight + 28.dp))
                     }
-                    if (nativeFrame && !maximized()) {
+                    if (nativeFrame && !zoomed) {
                         SingleResizeEdges(mini) { edge -> beginSingleWindowResize(window, edge) }
                     }
                 }
@@ -1117,7 +1210,7 @@ fun ApplicationScope.SingleDesktop(player: DesktopPlayerConnection, prefs: Prefs
 internal fun Modifier.subtleHoverScale(source: MutableInteractionSource, amount: Float = 1.035f): Modifier = composed {
     val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .98f else if (hovered) amount else 1f, tween(130), label = "hoverScale")
+    val scale by animateFloatAsState(if (pressed) .98f else if (hovered) amount else 1f, tween(80), label = "hoverScale")
     graphicsLayer { scaleX = scale; scaleY = scale }
 }
 

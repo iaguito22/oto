@@ -16,6 +16,10 @@ object Shuffle {
     /** Una canción por barajar. [age]: 0 = la última que entró en la lista, 1 = la primera; null si no se sabe. */
     data class Item(val id: String, val artist: String, val age: Float?)
 
+    /** Lo reciente que entró cada una de las [n] de una lista (ver [Item]). [newestFirst]: la última que entró va la primera. */
+    fun ages(n: Int, newestFirst: Boolean): List<Float> =
+        List(n) { i -> if (n == 1) 0f else (if (newestFirst) i else n - 1 - i) / (n - 1f) }
+
     /**
      * El orden en que sonarán (índices de [items]). [first], si lo hay, va el primero: es la que se tocó.
      * [heardAt]: cuándo sonó de verdad cada una (por id); lo de hace horas se aparta mucho, lo de hace días apenas.

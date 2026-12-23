@@ -53,12 +53,6 @@ class GenreStore(
     fun genreOf(t: Track, profile: Profile? = null): String? =
         songGenre(t.key) ?: artistGenre(t.who, profile?.artists?.get(t.who)?.songs?.keys.orEmpty())
 
-    /** Las canciones de [profile] que más pesan y aún no tienen género mirado. */
-    suspend fun missing(profile: Profile): Int {
-        load()
-        return synchronized(map) { wanted(profile).count { needs("s:${it.key}") } }
-    }
-
     /**
      * Mira el género de hasta [max] canciones tuyas que falten (las que más pesan primero), poco a poco: iTunes limita
      * a ~20 consultas por minuto. Si una no está, prueba con su artista. [onFound] se llama tras cada hallazgo.
@@ -86,6 +80,9 @@ class GenreStore(
         if (done > 0) save()
         done
     }
+
+    /** El género tuyo que se llama así, de los ya conocidos (null: todo, o aún no se sabe). */
+    fun named(name: String?, profile: Profile): DjGenre? = name?.let { n -> top(profile, max = 20).firstOrNull { it.name == n } }
 
     /** Tus géneros, de más a menos escuchado: los que juntan al menos [MIN_SONGS] canciones de dos artistas o más. */
     fun top(profile: Profile, max: Int = 6): List<DjGenre> {

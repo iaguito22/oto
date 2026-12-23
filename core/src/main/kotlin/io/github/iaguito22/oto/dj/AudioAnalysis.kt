@@ -151,103 +151,33 @@ object AudioAnalyzer {
             }
         }
 
-        fun feedPcm16(bytes: ByteArray, length: Int = bytes.size) {
-            if (ch == 2) {
-                val limit = length and 3.inv()
-                var i = 0
-                val inv = 1f / 32768f
-                while (i < limit) {
-                    val l = (((bytes[i + 1].toInt() shl 8) or (bytes[i].toInt() and 0xFF)).toShort()) * inv
-                    val r = (((bytes[i + 3].toInt() shl 8) or (bytes[i + 2].toInt() and 0xFF)).toShort()) * inv
-                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
-                    i += 4
-                }
-                flushBeatBatch()
-                return
-            }
-            val frameBytes = ch * 2
-            val limit = length - (length % frameBytes)
-            var i = 0
-            val inv = 1f / 32768f
-            while (i < limit) {
-                var mono = 0f
-                var l = 0f
-                var r = 0f
-                for (c in 0 until ch) {
-                    val lo = bytes[i].toInt() and 0xFF
-                    val hi = bytes[i + 1].toInt()
-                    val sample = ((hi shl 8) or lo).toShort() * inv
-                    if (c == 0) l = sample else if (c == 1) r = sample
-                    mono += sample
-                    i += 2
-                }
-                val mid = mono / ch
-                val side = if (ch >= 2) 0.5f * (l - r) else 0f
-                pushStereo(mid, side)
-            }
-            flushBeatBatch()
+        fun feedPcm16(bytes: ByteArray, length: Int = bytes.size) = feed(length / 2) { i ->
+            ((bytes[i * 2 + 1].toInt() shl 8) or (bytes[i * 2].toInt() and 0xFF)).toShort() * (1f / 32768f)
         }
 
-        fun feedSamples(samples: ShortArray, count: Int = samples.size) {
-            if (ch == 2) {
-                val limit = count and 1.inv()
-                var i = 0
-                val inv = 1f / 32768f
-                while (i < limit) {
-                    val l = samples[i] * inv
-                    val r = samples[i + 1] * inv
-                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
-                    i += 2
-                }
-                flushBeatBatch()
-                return
-            }
-            val limit = count - (count % ch)
-            var i = 0
-            val inv = 1f / 32768f
-            while (i < limit) {
-                var mono = 0f
-                var l = 0f
-                var r = 0f
-                for (c in 0 until ch) {
-                    val sample = samples[i++] * inv
-                    if (c == 0) l = sample else if (c == 1) r = sample
-                    mono += sample
-                }
-                val mid = mono / ch
-                val side = if (ch >= 2) 0.5f * (l - r) else 0f
-                pushStereo(mid, side)
-            }
-            flushBeatBatch()
-        }
+        fun feedSamples(samples: FloatArray, count: Int = samples.size) = feed(count) { samples[it] }
 
-        fun feedSamples(samples: FloatArray, count: Int = samples.size) {
-            if (ch == 2) {
-                val limit = count and 1.inv()
-                var i = 0
-                while (i < limit) {
-                    val l = samples[i]
-                    val r = samples[i + 1]
-                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
-                    i += 2
-                }
-                flushBeatBatch()
-                return
-            }
+        /** Alimenta [count] muestras entrelazadas (solo cuadros enteros); [sample] da cada una, entre −1 y 1. */
+        private inline fun feed(count: Int, sample: (Int) -> Float) {
             val limit = count - (count % ch)
             var i = 0
             while (i < limit) {
-                var mono = 0f
-                var l = 0f
-                var r = 0f
-                for (c in 0 until ch) {
-                    val sample = samples[i++]
-                    if (c == 0) l = sample else if (c == 1) r = sample
-                    mono += sample
+                if (ch == 2) {
+                    val l = sample(i)
+                    val r = sample(i + 1)
+                    pushStereo(0.5f * (l + r), 0.5f * (l - r))
+                    i += 2
+                } else {
+                    var mono = 0f
+                    var l = 0f
+                    var r = 0f
+                    for (c in 0 until ch) {
+                        val s = sample(i++)
+                        if (c == 0) l = s else if (c == 1) r = s
+                        mono += s
+                    }
+                    pushStereo(mono / ch, if (ch >= 2) 0.5f * (l - r) else 0f)
                 }
-                val mid = mono / ch
-                val side = if (ch >= 2) 0.5f * (l - r) else 0f
-                pushStereo(mid, side)
             }
             flushBeatBatch()
         }
@@ -409,18 +339,6 @@ object AudioAnalyzer {
                 neural = neural,
             )
         }
-    }
-
-    fun analyzePcm16(trackId: String, samples: ShortArray, sampleRate: Int, channels: Int = 1): AudioMetrics {
-        val s = Session(trackId, sampleRate, channels)
-        s.feedSamples(samples)
-        return s.finish()
-    }
-
-    fun analyzePcm16Bytes(trackId: String, bytes: ByteArray, sampleRate: Int, channels: Int = 1): AudioMetrics {
-        val s = Session(trackId, sampleRate, channels)
-        s.feedPcm16(bytes)
-        return s.finish()
     }
 
     /**
@@ -917,7 +835,7 @@ object AudioAnalyzer {
         // Segmentación en compases alineados al downbeat/rejilla local o ventanas de 2 s sin pulso.
         val bars = ArrayList<BarFeature>()
         val hasPulse = tempo.bpm != null && tempo.bpm > 20.0 && tempo.confidence >= 0.25
-        val nominalPeriod = if (hasPulse) 60_000.0 / tempo.bpm!! else 500.0
+        val nominalPeriod = if (hasPulse) 60_000.0 / tempo.bpm else 500.0
         val barLenMs = if (hasPulse) (nominalPeriod * 4.0).coerceIn(1_200.0, 4_500.0) else 2_000.0
 
         val boundaries = ArrayList<Long>()
@@ -1128,7 +1046,7 @@ object AudioAnalyzer {
             val tempoW = if (hasPulse) tempo.confidence.coerceIn(0.0, 1.0) else 0.10
             val kickSteady = (0.45 * tempoW * bassRel.coerceAtLeast(0.15) + 0.35 * bassRel + 0.20 * onsetRel).coerceIn(0.0, 1.0)
             val drumEnergy = (0.40 * onsetRel + 0.35 * bassRel + 0.25 * fluxRel).coerceIn(0.0, 1.0)
-            val localBpm = if (hasPulse) (240_000.0 / (eMs - sMs)).coerceIn(tempo.bpm!! * 0.85, tempo.bpm * 1.15) else 0.0
+            val localBpm = if (hasPulse) (240_000.0 / (eMs - sMs)).coerceIn(tempo.bpm * 0.85, tempo.bpm * 1.15) else 0.0
             val vocalPresence = if (midVocEnv != null && midVocEnv.size >= fHi) {
                 var midSum = 0.0
                 var sideSum = 0.0

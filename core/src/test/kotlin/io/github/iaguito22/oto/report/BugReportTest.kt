@@ -70,4 +70,30 @@ class BugReportTest {
         assertTrue(clean, "[carpeta personal]\\Documents\\x.jar" in clean)
         assertEquals("https://ejemplo.com/home/algo", LogScrub.clean("https://ejemplo.com/home/algo"))
     }
+
+    @Test
+    fun whatThePersonTellsStaysAsWritten() {
+        val told = """
+            Con Oto 2.4.1.0 (antes 2.3.1) en Windows 10.0.26200 y el driver 32.0.15.6094, a las 00:50:12 se corta.
+            Pasa en https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=OLAK5uy_kX1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1&t=43 y en https://youtu.be/dQw4w9WgXcQ?t=12.
+            La cookie de sesión caduca y me pide la contraseña otra vez; el token no sé qué es. Dura 3:45 y va al 100 %.
+            El canal es youtube.com/@Artista.Oficial y el archivo D:\\Música\\tema 01.mp3
+        """.trimIndent()
+        assertEquals(told, LogScrub.cleanText(told))
+    }
+
+    @Test
+    fun whatThePersonPastesIsCleanedInTitleAndBody() {
+        val text = "No entra pepe@ejemplo.com desde 83.45.1.2 con C:\\Users\\pepe\\Music\\a.mp3\n" +
+            "Cookie: SAPISID=abc123; HSID=zzz\ncontraseña: hunter2, y luego se cierra\ntoken=ghu_16C7e42F292c6912E7710c838347Ae178B4a\n" +
+            "github_pat_11ABCDEFG0123456789_abc\nhttps://ejemplo.com/a?firma=XYZ&ip=1 y https://youtu.be/dQw4w9WgXcQ?si=QuienComparte&t=3\n" +
+            "CgtBQnlGV0E0TXl1VSiOqoS7BjIKCgJFUxIEGgAgOQCgtBQnlGV0E0"
+        val draft = BugReport.draft(text, listOf("Oto 2.4.1"), null)
+        val all = draft.title + "\n" + draft.body
+        listOf("pepe", "83.45.1.2", "abc123", "zzz", "hunter2", "ghu_16C7", "github_pat_11", "firma", "QuienComparte", "CgtBQnlGV0E0")
+            .forEach { assertFalse("se coló «$it» en:\n$all", it in all) }
+        assertTrue(all, "y luego se cierra" in all)
+        assertTrue(all, "https://youtu.be/dQw4w9WgXcQ?t=3" in all)
+        assertEquals("Reporte: No entra [correo] desde [ip] con [carpeta personal]\\Music\\a.mp3", draft.title)
+    }
 }

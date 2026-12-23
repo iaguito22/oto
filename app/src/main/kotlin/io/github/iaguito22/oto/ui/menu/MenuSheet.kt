@@ -1,5 +1,10 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.ui.rememberFollow
+import io.github.iaguito22.oto.djStartFailed
+import io.github.iaguito22.oto.djCardSubtitle
+import io.github.iaguito22.oto.folderTakenNotice
+import io.github.iaguito22.oto.songCount
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.lazy.grid.items
@@ -156,6 +161,7 @@ fun MenuSheet(
     val memory = remember { MenuMemory.of() }
     val history by prefs.history.collectAsStateWithLifecycle(initialValue = null)
     val savedLists by prefs.playlists.collectAsStateWithLifecycle(initialValue = null)
+    val followed by prefs.followed.collectAsStateWithLifecycle(initialValue = emptyList())
     val savedLiked by prefs.likedList.collectAsStateWithLifecycle(initialValue = null)
     val pinned by prefs.pinned.collectAsStateWithLifecycle(initialValue = emptySet())
     val recents by memory.recents.collectAsStateWithLifecycle(initialValue = null)
@@ -208,6 +214,11 @@ fun MenuSheet(
     }
     val liked = remember(savedLiked, gone) {
         savedLiked?.let { l -> if (gone.none { it.startsWith("s:$LIKED_ID:") }) l else l.copy(songs = l.songs.filter { "s:$LIKED_ID:${it.id}" !in gone }) }
+    }
+    val djHasMusic = playlists == null || playlists.any { it.songs.isNotEmpty() } || !liked?.songs.isNullOrEmpty()
+    val launchDj: (DjMode) -> Unit = { mode ->
+        if (!djHasMusic) say(djStartFailed(hasMusic = false))
+        else { connection.playDj(mode, onFail = { say(djStartFailed(hasMusic = true)) }); onClose() }
     }
 
     // El gusto (para la búsqueda) y las listas hechas con lo tuyo (para Explorar) se rehacen al cambiar lo guardado o
@@ -266,6 +277,8 @@ fun MenuSheet(
     var creating by remember { mutableStateOf(false) }
     var filling by remember { mutableStateOf<String?>(null) }
     val folders by prefs.folders.collectAsStateWithLifecycle(initialValue = emptySet())
+    // Con lo que se está borrando y aún se puede deshacer: ese nombre sigue ocupado.
+    val folderNames = (savedLists.orEmpty().mapNotNull { it.folder } + folders).distinct()
     var saving by remember { mutableStateOf<Saving?>(null) }
     var importing by remember { mutableStateOf(false) }
     // De dónde se importa: Spotify o YouTube Music. Lo elige la fila de Ajustes.
@@ -433,11 +446,7 @@ fun MenuSheet(
                         // Fuera de la vista sigue montada: sus barras de «sonando» y el disco del DJ, quietos.
                         val onScreen by remember(page) { derivedStateOf { pager.currentPage == page } }
                         CompositionLocalProvider(LocalPlaying provides (LocalPlaying.current && onScreen)) {
-                            val launchDj: (DjMode) -> Unit = { mode ->
-                                if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
-                                else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
-                            }
-                            if (page == 0) YourMusic(history, liked, playlists, pinned, folders, played, currentId, play, onHold = { hold(it, null) }, onOpen = vm::openLocal, onFolder = vm::openFolder, onNew = { creating = true },
+                            if (page == 0) YourMusic(history, liked, playlists, followed, onArtist = { vm.open(it.toItem()) }, pinned, folders, played, currentId, play, onHold = { hold(it, null) }, onOpen = vm::openLocal, onFolder = vm::openFolder, onNew = { creating = true },
                                 dj = source?.kind == "DJ" && np.playing,
                                 djMood = djMood,
                                 djMode = djMode,
@@ -490,9 +499,19 @@ fun MenuSheet(
                         Filters(s.filter, vm::onFilter)
                         Results(
                             s, currentId,
+                            onRetry = vm::retrySearch,
+                            liked = liked, lists = playlists.orEmpty(), recents = recents,
                             play = { rememberSearch(null); play(it) },
                             onHold = { hold(it, null) },
                             onOpen = { focus.clearFocus(); rememberSearch(it); vm.open(it) },
+                            onList = { focus.clearFocus(); rememberSearch(null); vm.openLocal(it) },
+                            onArtist = { focus.clearFocus(); rememberSearch(null); vm.openArtist(it.id, it.name) },
+                            onRecent = { r ->
+                                scope.launch { memory.remember(r) }
+                                val item = r.item()
+                                if (item == null) { search(r.title); vm.searchNow() } else vm.open(item)
+                                focus.clearFocus()
+                            },
                             // El resultado principal se pone sin abrirlo: lo suyo (un álbum, lo más oído de un artista) entero.
                             onPlayItem = { item, done ->
                                 rememberSearch(item)
@@ -507,11 +526,11 @@ fun MenuSheet(
                     }
                     View.Page -> when (val p = s.pages.getOrNull(nav.depth - 1)) {
                         is Page.Remote -> if (p.item is ArtistItem) ArtistView(
-                            p, currentId, onBack = vm::closeDetail,
+                            p, currentId, rememberFollow(prefs, p), onBack = vm::closeDetail, onRetry = vm::retryPage,
                             onPlay = { songs, i -> connection.playArtist(songs, i, p.item as ArtistItem, p.shelves.flatMap { it.items }.filterIsInstance<AlbumItem>()); onClose() },
                             play = play, onOpen = vm::open, onHold = { hold(it, null) },
                         ) else DetailView(
-                            p, currentId, onBack = vm::closeDetail,
+                            p, currentId, onBack = vm::closeDetail, onRetry = vm::retryPage,
                             playback = collectionPlayback(source, np.id, np.playing, item = p.item),
                             onPlay = { songs, i ->
                                 if (i != null || !connection.toggleCollection(item = p.item)) {
@@ -519,7 +538,7 @@ fun MenuSheet(
                                     onClose()
                                 }
                             }, onHold = { hold(it, null) },
-                            onSave = { songs -> saving = Saving(songs.map { it.toHeard() }, p.item.title, count(songs.size), p.item.thumbnail) },
+                            onSave = { songs -> saving = Saving(songs.map { it.toHeard() }, p.item.title, songCount(songs.size), p.item.thumbnail) },
                         )
                         is Page.Local -> LocalView(
                             flipped,
@@ -549,7 +568,7 @@ fun MenuSheet(
                             p.list, currentId, onBack = vm::closeDetail,
                             onPlay = { i -> connection.playLocal(p.list, i, false); onClose() },
                             onHold = { hold(it, null) },
-                            onSave = { saving = Saving(p.list.songs, p.list.name, count(p.list.songs.size), p.list.songs.firstOrNull()?.artwork) },
+                            onSave = { saving = Saving(p.list.songs, p.list.name, songCount(p.list.songs.size), p.list.songs.firstOrNull()?.artwork) },
                         )
                         Page.Downloads -> DownloadsView(
                             currentId, gone = gone, onBack = vm::closeDetail, onOpen = vm::openLocal, play = play,
@@ -576,11 +595,9 @@ fun MenuSheet(
                         is Page.Dj -> DjPage(
                             connection,
                             playing = source?.kind == "DJ" && np.playing,
+                            hasMusic = djHasMusic,
                             onBack = vm::closeDetail,
-                            onStart = { mode ->
-                                if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
-                                else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
-                            },
+                            onStart = launchDj,
                         )
                         null -> Unit
                     }
@@ -596,22 +613,14 @@ fun MenuSheet(
             }
 
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                androidx.compose.animation.AnimatedVisibility(
-                    notice != null,
-                    enter = fadeIn(tween(Motion.EFFECTS)) + scaleIn(spring(dampingRatio = 0.7f, stiffness = 600f), initialScale = 0.9f),
-                    exit = fadeOut(tween(Motion.EFFECTS_FAST)) + scaleOut(tween(Motion.EFFECTS_FAST), targetScale = 0.95f),
-                ) {
-                    var last by remember { mutableStateOf<Notice?>(null) }
-                    notice?.let { last = it }
-                    last?.let { n -> NoticePill(n) { notice = null; n.undo?.invoke() } }
-                }
+                NoticeHost(notice) { n -> notice = null; n.undo?.invoke() }
             }
             // Entrando con Google, el teclado es para la contraseña: el buscador sobra.
             if (view != View.Account && view != View.Report) SearchField(
                 s.query, s.searching, onQuery = search,
-                onSearch = { rememberSearch(null); focus.clearFocus() },
+                onSearch = { vm.searchNow(); rememberSearch(null); focus.clearFocus() },
                 focus = searchFocus,
-                onFocus = { searchFocused = it },
+                onFocus = { searchFocused = it; if (it) vm.warmUpSearch() },
             )
         }
 
@@ -632,7 +641,7 @@ fun MenuSheet(
                 },
                 onStartDj = {
                     held = null
-                    connection.playDjFrom(h.song, onFail = { say("El DJ no ha podido empezar") })
+                    connection.playDjFrom(h.song, onFail = { say(djStartFailed(hasMusic = true)) })
                     onClose()
                 },
                 onSave = { held = null; saving = Saving(h.song.toHeard()) },
@@ -679,19 +688,11 @@ fun MenuSheet(
             )
         }
         Floating(djMenu.takeIf { it }, onDismiss = { djMenu = false }) {
-            val djSub = when (djMode) {
-                DjMode.Adhd -> "DJ rápido"
-                DjMode.Club -> "DJ"
-                DjMode.Normal -> "Mezcla para ti"
-            }
-            val startFromMenu: (DjMode) -> Unit = { mode ->
-                djMenu = false
-                if (playlists.orEmpty().all { it.songs.isEmpty() } && liked?.songs.isNullOrEmpty()) say("El DJ aprende de tus listas: guarda algo primero")
-                else { connection.playDj(mode, onFail = { say("El DJ no ha podido empezar") }); onClose() }
-            }
-            FloatHeader({ DjArt(48.dp, source?.kind == "DJ" && np.playing) }, "DJ", djSub)
-            ActionRow(R.drawable.ic_play_arrow, "Iniciar DJ") { startFromMenu(DjMode.Club) }
-            ActionRow(R.drawable.ic_timer, "Iniciar DJ rápido", trailing = { Text("~42 s", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { startFromMenu(DjMode.Adhd) }
+            // Los mismos textos que la tarjeta que se mantiene pulsada.
+            val djOn = source?.kind == "DJ" && np.playing
+            FloatHeader({ DjArt(48.dp, djOn) }, "DJ", djCardSubtitle(djMode.takeIf { djOn }, idle = "Mezcla para ti"))
+            ActionRow(R.drawable.ic_play_arrow, "Iniciar DJ") { djMenu = false; launchDj(DjMode.Club) }
+            ActionRow(R.drawable.ic_timer, "Iniciar DJ rápido", trailing = { Text("~42 s", style = OtoType.rowSub, color = Oto.colors.textMuted) }) { djMenu = false; launchDj(DjMode.Adhd) }
             ActionRow(R.drawable.ic_graphic_eq, "Modos y géneros") { djMenu = false; vm.openDj() }
             ActionRow(R.drawable.ic_swap_horiz, "Mover") { djMenu = false; arranging = true }
         }
@@ -722,7 +723,17 @@ fun MenuSheet(
             )
         }
         Floating(moving, onDismiss = { moving = null }) { list ->
-            MoveTo(list, (playlists.orEmpty().mapNotNull { it.folder } + folders).distinct(), onPick = { folder ->
+            MoveTo(list, (playlists.orEmpty().mapNotNull { it.folder } + folders).distinct(), folderNames, onNew = { name ->
+                scope.launch {
+                    if (!prefs.createFolder(name)) {
+                        say(folderTakenNotice(name.trim()))
+                        return@launch
+                    }
+                    moving = null
+                    prefs.moveToFolder(list.id, name)
+                    say("«${list.name}» en «${name.trim()}»")
+                }
+            }, onPick = { folder ->
                 moving = null
                 scope.launch { prefs.moveToFolder(list.id, folder) }
                 say(if (folder == null) "«${list.name}» fuera de la carpeta" else "«${list.name}» en «$folder»")
@@ -755,11 +766,12 @@ fun MenuSheet(
             )
         }
         Floating(naming, onDismiss = { naming = null }) { n ->
-            NameField(n, onDone = { name ->
-                naming = null
+            NameField(n, folderNames, onDone = { name, refused ->
+                // Una carpeta puede no guardarse (el PC acaba de ocupar ese nombre): la tarjeta sigue abierta y lo dice.
+                if (!n.newFolder && n.folder == null) naming = null
                 scope.launch {
-                    if (n.newFolder) { prefs.createFolder(name); vm.openFolder(name.trim()) }
-                    else if (n.folder != null) { prefs.renameFolder(n.folder, name); vm.renameFolder(n.folder, name.trim()) }
+                    if (n.newFolder) { if (prefs.createFolder(name)) { naming = null; vm.openFolder(name.trim()) } else refused() }
+                    else if (n.folder != null) { if (prefs.renameFolder(n.folder, name)) { naming = null; vm.renameFolder(n.folder, name.trim()) } else refused() }
                     else if (n.rename != null) prefs.renamePlaylist(n.rename.id, name)
                     // Una lista vacía se abre: así se ve qué hacer para llenarla.
                     else vm.openLocal(prefs.createPlaylist(name))
@@ -770,9 +782,23 @@ fun MenuSheet(
     }
 }
 
+/** Donde sale el aviso [notice], con su entrada y su salida. */
+@Composable
+internal fun NoticeHost(notice: Notice?, background: Color = Oto.colors.field, onUndo: (Notice) -> Unit) {
+    AnimatedVisibility(
+        notice != null,
+        enter = fadeIn(tween(Motion.EFFECTS)) + scaleIn(spring(dampingRatio = 0.7f, stiffness = 600f), initialScale = 0.9f),
+        exit = fadeOut(tween(Motion.EFFECTS_FAST)) + scaleOut(tween(Motion.EFFECTS_FAST), targetScale = 0.95f),
+    ) {
+        var last by remember { mutableStateOf<Notice?>(null) }
+        notice?.let { last = it }
+        last?.let { n -> NoticePill(n, background) { onUndo(n) } }
+    }
+}
+
 /** El aviso: una frase y, si se puede, «Deshacer». Si no cabe, se acortan los nombres y no el final ([fitNames]). */
 @Composable
-internal fun NoticePill(n: Notice, background: Color = Oto.colors.field, onUndo: () -> Unit) {
+private fun NoticePill(n: Notice, background: Color, onUndo: () -> Unit) {
     val c = Oto.colors
     Row(
         Modifier

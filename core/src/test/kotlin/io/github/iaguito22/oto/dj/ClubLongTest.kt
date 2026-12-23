@@ -93,7 +93,7 @@ class ClubLongTest {
         )
     }
 
-    private fun drop(buildupMs: Long, dropMs: Long, strength: Double) = BuildupDrop(buildupMs, dropMs, dropMs, strength, false)
+    private fun drop(buildupMs: Long, dropMs: Long, strength: Double) = BuildupDrop(buildupMs, dropMs, strength)
 
     @Test
     fun bKeepsItsOwnDropWhenItBringsOneIntoTheMix() {

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.songCount
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyListState
@@ -7,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -46,6 +48,7 @@ import androidx.compose.foundation.border
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,10 +61,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
@@ -71,6 +76,10 @@ import com.metrolist.innertube.models.YTItem
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.toSong
+import io.github.iaguito22.oto.ui.LocalArtFade
+import io.github.iaguito22.oto.ui.SearchTouch
+import io.github.iaguito22.oto.ui.rememberSearchView
+import io.github.iaguito22.oto.ui.searchTouch
 import io.github.iaguito22.oto.ui.theme.Motion
 import io.github.iaguito22.oto.ui.theme.Oto
 import io.github.iaguito22.oto.ui.theme.OtoType
@@ -190,7 +199,7 @@ internal fun Explore(
         val homeErr = s.homeError
         when {
             list == null && homeErr != null -> item(key = "error") {
-                Empty(R.drawable.ic_library_music, "No se pudo cargar", homeErr, Modifier.height(320.dp)) { Pill("Reintentar", onRetry, filled = false) }
+                LoadNotice(homeErr, R.drawable.ic_library_music, Modifier.height(320.dp), onRetry)
             }
             list == null -> item(key = "loading") { ShelfSkeleton(3) }
             else -> shelves(list, currentId, play, onHold, onOpen)
@@ -203,7 +212,7 @@ internal fun Explore(
 internal fun SmartView(list: LocalPlaylist, currentId: String?, onBack: () -> Unit, onPlay: (Int?) -> Unit, onHold: (SongItem) -> Unit, onSave: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.lg)) {
         item(key = "head") {
-            PageHeader(onBack, { Mosaic(list.songs, 112.dp) }, list.name, count(list.songs.size) + " · hecha con lo tuyo") {
+            PageHeader(onBack, { Mosaic(list.songs, 112.dp) }, list.name, songCount(list.songs.size) + " · hecha con lo tuyo") {
                 Pill("Reproducir", { onPlay(null) }, icon = R.drawable.ic_play_arrow)
                 ShuffleButton(list.id)
                 RoundAction(R.drawable.ic_add, "Guardar", onClick = onSave)
@@ -220,7 +229,7 @@ private val MenuCardTitleStyle = OtoType.rowTitle.copy(fontSize = OtoType.rowSub
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Card(item: YTItem, current: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
+internal fun Card(item: YTItem, current: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
     val c = Oto.colors
     val round = item is ArtistItem
     val size = if (round) 120.dp else 140.dp
@@ -252,7 +261,6 @@ private fun Card(item: YTItem, current: Boolean, onClick: () -> Unit, onLongClic
 /** Todo · Canciones · Artistas · Álbumes · Listas, en una fila que se desliza. */
 @Composable
 internal fun Filters(selected: Filter, onSelect: (Filter) -> Unit) {
-    val c = Oto.colors
     LazyRow(contentPadding = PaddingValues(horizontal = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.xs), modifier = Modifier.padding(bottom = Space.xs)) {
         items(Filter.entries, key = { it.name }) { f -> Chip(f.label, f == selected) { onSelect(f) } }
     }
@@ -278,33 +286,111 @@ internal fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
 internal fun Results(
     s: MenuState,
     currentId: String?,
+    /** Lo tuyo sale al momento, sin esperar a YouTube. */
+    liked: LocalPlaylist?,
+    lists: List<LocalPlaylist>,
+    recents: List<Recent>?,
     play: (SongItem) -> Unit,
     onHold: (SongItem) -> Unit,
     onOpen: (YTItem) -> Unit,
+    onList: (String) -> Unit,
+    onArtist: (OwnArtist) -> Unit,
+    onRecent: (Recent) -> Unit,
     /** Poner lo de un álbum, una lista o un artista sin abrirlo; luego [done]. */
     onPlayItem: (YTItem, done: () -> Unit) -> Unit,
+    onRetry: () -> Unit,
 ) {
-    val searchErr = s.searchError
+    val listState = rememberLazyListState()
+    val touch = remember { SearchTouch() }
+    val view = rememberSearchView(s, liked, lists, recents, listState, touch, OWN_ROWS_PHONE) ?: return
+    val error = view.error
     when {
-        searchErr != null && s.results.isEmpty() -> Empty(R.drawable.ic_search, "La búsqueda falló", searchErr)
-        s.results.isEmpty() && s.searching -> Skeleton(modifier = Modifier.padding(Space.md))
-        s.results.isEmpty() && s.query.trim().length < 2 -> Empty(R.drawable.ic_search, "Sigue escribiendo", "Con dos letras ya busca.")
-        s.results.isEmpty() -> Empty(R.drawable.ic_search, "Sin resultados", "Prueba con otro nombre o con el artista.")
-        else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs)) {
-            // Canciones, artistas, álbumes y listas mezclados, como en Spotify: lo que no es una canción se abre.
-            itemsIndexed(s.results, key = { _, it -> it.id }) { i, item ->
-                // Arriba, lo que YouTube Music da por principal (ver Search.rank): en grande y con su botón de poner.
-                if (i == 0 && s.filter == Filter.All) TopResult(
-                    item, item.id == currentId,
-                    onClick = { if (item is SongItem) play(item) else onOpen(item) },
-                    onPlay = { done -> if (item is SongItem) { done(); play(item) } else onPlayItem(item, done) },
-                    onLongClick = (item as? SongItem)?.let { { onHold(it) } },
-                    modifier = Modifier.animateItem(),
-                )
-                else when (item) {
-                    is SongItem -> SongRow(item.title, item.subtitle(), item.thumbnail, item.id == currentId, onClick = { play(item) }, onLongClick = { onHold(item) },
-                        modifier = Modifier.animateItem())
-                    else -> SongRow(item.title, kind(item), item.thumbnail, false, onClick = { onOpen(item) }, modifier = Modifier.animateItem(), round = item is ArtistItem)
+        view.nothing && view.searching -> SearchHoles(top = view.filter == Filter.All, rows = view.holes, Modifier.padding(horizontal = Space.sm, vertical = Space.xs))
+        view.nothing && error != null -> LoadNotice(error, R.drawable.ic_search, onRetry = onRetry)
+        view.nothing && view.query.length < 2 -> Empty(R.drawable.ic_search, "Sigue escribiendo", "Con dos letras ya busca.")
+        view.nothing -> Empty(R.drawable.ic_search, "Sin resultados", "Prueba con otro nombre o con el artista.")
+        else -> CompositionLocalProvider(LocalArtFade provides true) {
+            LazyColumn(Modifier.fillMaxSize().searchTouch(touch), state = listState, contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs)) {
+                own(view.own, currentId, play, onHold, onList, onArtist, onRecent)
+                // Canciones, artistas, álbumes y listas mezclados, como en Spotify: lo que no es una canción se abre.
+                if (error != null) item(key = "error", contentType = "error") { LoadRow(error, onRetry) }
+                val topCard = view.filter == Filter.All
+                itemsIndexed(view.results, key = { _, it -> "yt:${it.id}" }, contentType = { i, _ -> if (i == 0 && topCard) "top" else "row" }) { i, item ->
+                    // Arriba, lo que YouTube Music da por principal (ver Search.rank): en grande y con su botón de poner.
+                    if (i == 0 && topCard) TopResult(
+                        item, item.id == currentId, view.topWhere,
+                        onClick = { if (item is SongItem) play(item) else onOpen(item) },
+                        onPlay = { done -> if (item is SongItem) { done(); play(item) } else onPlayItem(item, done) },
+                        onLongClick = (item as? SongItem)?.let { { onHold(it) } },
+                        modifier = Modifier.animateItem(),
+                    )
+                    else when (item) {
+                        is SongItem -> SongRow(item.title, item.subtitle(), item.thumbnail, item.id == currentId, onClick = { play(item) }, onLongClick = { onHold(item) },
+                            modifier = Modifier.animateItem())
+                        else -> SongRow(item.title, kind(item), item.thumbnail, false, onClick = { onOpen(item) }, modifier = Modifier.animateItem(), round = item is ArtistItem)
+                    }
+                }
+                if (view.holes > 0) item(key = "holes", contentType = "holes") { SearchHoles(top = topCard && view.results.isEmpty(), rows = view.holes) }
+            }
+        }
+    }
+}
+
+/** Lo tuyo que responde a lo escrito: búsquedas anteriores, un artista, tus listas y tus canciones. */
+private fun LazyListScope.own(
+    own: OwnMatches,
+    currentId: String?,
+    play: (SongItem) -> Unit,
+    onHold: (SongItem) -> Unit,
+    onList: (String) -> Unit,
+    onArtist: (OwnArtist) -> Unit,
+    onRecent: (Recent) -> Unit,
+) {
+    items(own.recents, key = { "recent:${it.key}" }, contentType = { "row" }) { r ->
+        SongRow(r.title, r.label ?: "Buscado antes", r.art, false, onClick = { onRecent(r) }, modifier = Modifier.animateItem(), round = r.kind == Recent.Kind.Artist,
+            lead = if (r.kind == Recent.Kind.Query) ({ RecentQueryIcon() }) else null)
+    }
+    items(own.lists, key = { "local:${it.id}" }, contentType = { "row" }) { l ->
+        SongRow(l.name, "Tu lista · ${songCount(l.songs.size)}", l.songs.firstOrNull()?.artwork, false, onClick = { onList(l.id) }, modifier = Modifier.animateItem())
+    }
+    own.artist?.let { a ->
+        item(key = "own-artist", contentType = "row") {
+            SongRow(a.name, "Artista · ${songCount(a.songs)} en tu música", a.artwork, false, onClick = { onArtist(a) }, modifier = Modifier.animateItem(), round = true)
+        }
+    }
+    items(own.songs, key = { "own:${it.song.id}" }, contentType = { "row" }) { o ->
+        val song = remember(o.song) { o.song.toSong() }
+        SongRow(o.song.title, "${o.song.artist} · En ${o.where}", o.song.artwork, o.song.id == currentId, onClick = { play(song) }, onLongClick = { onHold(song) }, modifier = Modifier.animateItem())
+    }
+}
+
+/**
+ * El sitio de lo que está por llegar, con las medidas de [TopResult] y [SongRow]: al llegar, nada salta. Aparece con un
+ * poco de retraso, para no parpadear cuando YouTube contesta enseguida.
+ */
+@Composable
+private fun SearchHoles(top: Boolean, rows: Int, modifier: Modifier = Modifier) {
+    val fill = Oto.colors.field
+    val appear = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(Motion.EFFECTS, delayMillis = 120)) }
+    val lines = with(LocalDensity.current) { Triple(OtoType.title.lineHeight.toDp(), OtoType.rowTitle.lineHeight.toDp(), OtoType.rowSub.lineHeight.toDp()) }
+    @Composable fun Bar(width: Float, height: Dp, line: Dp) = Box(Modifier.fillMaxWidth(width).height(line), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(fill))
+    }
+    Column(modifier.graphicsLayer { alpha = appear.value }) {
+        if (top) Column(Modifier.padding(horizontal = Space.sm, vertical = Space.xs).fillMaxWidth().clip(RoundedCornerShape(Radius.xl)).background(fill).padding(Space.lg)) {
+            Box(Modifier.size(88.dp).clip(RoundedCornerShape(Radius.md)).background(fill))
+            Spacer(Modifier.height(14.dp))
+            Bar(0.5f, 15.dp, lines.first)
+            Bar(0.3f, 10.dp, lines.third)
+        }
+        repeat(rows) { i ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(Radius.sm)).background(fill))
+                Spacer(Modifier.width(Space.md))
+                Column(Modifier.weight(1f)) {
+                    Bar(0.5f + 0.08f * (i % 3), 11.dp, lines.second)
+                    Bar(0.3f + 0.06f * (i % 2), 9.dp, lines.third)
                 }
             }
         }
@@ -314,7 +400,7 @@ internal fun Results(
 /** El resultado principal: carátula grande, nombre, qué es y un botón para ponerlo sin abrirlo. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TopResult(item: YTItem, current: Boolean, onClick: () -> Unit, onPlay: (done: () -> Unit) -> Unit, onLongClick: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun TopResult(item: YTItem, current: Boolean, where: String?, onClick: () -> Unit, onPlay: (done: () -> Unit) -> Unit, onLongClick: (() -> Unit)?, modifier: Modifier = Modifier) {
     val c = Oto.colors
     val round = item is ArtistItem
     // Un álbum o un artista tarda un momento en llegar: mientras, el botón queda a medias y no se repite.
@@ -333,7 +419,7 @@ private fun TopResult(item: YTItem, current: Boolean, onClick: () -> Unit, onPla
             Art(item.thumbnail, 88.dp, if (round) 88.dp else Radius.md)
             Spacer(Modifier.height(14.dp))
             Text(item.title, style = OtoType.title, color = if (current) c.accent else c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(if (item is SongItem) "Canción · " + item.artists.joinToString { it.name } else kind(item), style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text((if (item is SongItem) "Canción · " + item.artists.joinToString { it.name } else kind(item)) + (if (where != null) " · En $where" else ""), style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(
             Modifier

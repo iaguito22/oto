@@ -80,11 +80,13 @@ internal fun beginSingleWindowResize(window: Window, edge: Int): Boolean {
     }.getOrDefault(false)
 }
 
+private const val WM_OTO_UNSNAP = 0x8000 + 0x4FA
 private const val WM_OTO_ROUND = 0x8000 + 0x4F9
 private const val WM_SIZING = 0x0214
 private const val WM_EXITSIZEMOVE = 0x0232
 private const val WM_OTO_RESIZE = 0x8000 + 0x4F8
 private const val WM_OTO_MOVE = 0x8000 + 0x4F7
+private const val WM_GETMINMAXINFO = 0x0024
 private const val WM_NCCALCSIZE = 0x0083
 private const val WM_NCHITTEST = 0x0084
 private const val WM_NCDESTROY = 0x0082
@@ -142,6 +144,10 @@ private fun subclass(hwnd: WinDef.HWND, caption: SingleCaptionZones? = null, man
                     try { return procs.DefWindowProcW(hwnd, 0x0112, WinDef.WPARAM(0xF012), WinDef.LPARAM(0)) }
                     finally { moveEnded[key] = System.nanoTime() }
                 }
+                WM_OTO_UNSNAP -> if (caption != null) {
+                    if (runCatching { deferPos.IsWindowArranged(hwnd) }.getOrDefault(false)) restoreInPlace(hwnd)
+                    return WinDef.LRESULT(0)
+                }
                 WM_OTO_ROUND -> if (caption != null) {
                     val radius = wParam.toInt()
                     if (sizingRadii.containsKey(key)) sizingRadii[key] = radius
@@ -152,8 +158,10 @@ private fun subclass(hwnd: WinDef.HWND, caption: SingleCaptionZones? = null, man
                     sizingRadii[key] = singleRegions[key]?.radius ?: 0
                     // Una región del tamaño antiguo corta la imagen mientras la ventana crece.
                     applySingleWindowRegion(hwnd, null)
+                    caption.onSizing(true)
                 }
                 WM_EXITSIZEMOVE -> if (caption != null) {
+                    caption.onSizing(false)
                     sizingRadii.remove(key)?.takeIf { it > 0 }?.let { radius ->
                         if (!deferPos.IsZoomed(hwnd) && !runCatching { deferPos.IsWindowArranged(hwnd) }.getOrDefault(false)) {
                             applySingleWindowRegion(hwnd, radius)
@@ -164,6 +172,14 @@ private fun subclass(hwnd: WinDef.HWND, caption: SingleCaptionZones? = null, man
                     if (!primaryButtonDown()) return WinDef.LRESULT(0)
                     procs.ReleaseCapture()
                     return procs.DefWindowProcW(hwnd, WM_SYSCOMMAND, wParam, lParam)
+                }
+                WM_GETMINMAXINFO -> if (caption != null && (caption.fixedHeight || caption.onMiniDoubleClick != null)) {
+                    // AWT no baja del ancho mínimo de Windows (unos 136 px) aunque se pida menos: el mini llega al cuadrado.
+                    val result = procs.CallWindowProcW(previous, hwnd, msg, wParam, lParam)
+                    val info = Pointer(lParam.toLong())
+                    val height = info.getInt(28)
+                    if (height > 0 && info.getInt(24) > height) info.setInt(24, height)
+                    return result
                 }
                 WM_NCCALCSIZE -> if (wParam.toLong() != 0L && key in managedFrames) {
                     if (caption != null && deferPos.IsZoomed(hwnd)) {
@@ -274,27 +290,55 @@ private fun resizeHit(x: Int, y: Int, bounds: WinDef.RECT, border: Int, fixedHei
     }
 }
 
-/** Zonas vacías del encabezado, en píxeles del área cliente. Las leen los mensajes de Windows. */
+/** Lo que mueve la ventana, en píxeles del área cliente: la franja de encima de los paneles menos sus controles. */
 internal class SingleCaptionZones {
-    private val rects = AtomicReferenceArray<DockRect>(3)
+    private val rects = AtomicReferenceArray<DockRect>(1)
+    private val holes = AtomicReferenceArray<DockRect>(CaptionHole.entries.size)
     @Volatile var suspended = false
     @Volatile var fixedHeight = false
     @Volatile var onMiniDoubleClick: (() -> Unit)? = null
+    /** Windows empieza (true) o acaba (false) de cambiar el tamaño con el ratón. Se llama en el hilo de la ventana. */
+    @Volatile var onSizing: (Boolean) -> Unit = {}
 
     fun set(index: Int, bounds: DockRect?) { rects.set(index, bounds) }
 
+    fun hole(control: CaptionHole, bounds: DockRect?) { holes.set(control.ordinal, bounds) }
+
     fun contains(x: Int, y: Int): Boolean {
         if (suspended) return false
-        for (i in 0 until rects.length()) {
-            val r = rects.get(i) ?: continue
-            if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return true
+        fun AtomicReferenceArray<DockRect>.hit(): Boolean {
+            for (i in 0 until length()) {
+                val r = get(i) ?: continue
+                if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return true
+            }
+            return false
         }
-        return false
+        return rects.hit() && !holes.hit()
     }
 }
 
+/** Controles de la cabecera: su rectángulo no arrastra. */
+internal enum class CaptionHole { Settings, Account, Update, Search, Window }
+
 private interface SingleWindowDwm : com.sun.jna.win32.StdCallLibrary {
     fun DwmSetWindowAttribute(hwnd: WinDef.HWND, attribute: Int, value: com.sun.jna.ptr.IntByReference, size: Int): Int
+}
+
+/**
+ * Espera a que la ventana esté en pantalla y le pone el marco nativo. Aparecer no tiene plazo: con el arranque lento (la
+ * gráfica dedicada en frío) pasaba de 5 s, se daba por perdido y Oto se quedaba sin esquinas redondas, sin Snap y con el
+ * cambio de tamaño a tirones hasta reabrirla (#17). Solo se cuentan los intentos con la ventana ya visible.
+ */
+internal suspend fun awaitNativeFrame(showing: () -> Boolean, enable: () -> Boolean): Boolean {
+    var attempts = 0
+    while (attempts < 100) {
+        if (showing()) {
+            if (enable()) return true
+            attempts++
+        }
+        kotlinx.coroutines.delay(50)
+    }
+    return false
 }
 
 /** Oto dibuja todo el contenido. Windows sigue gestionando el marco y el Snap. */
@@ -341,6 +385,30 @@ internal fun setSnappable(window: Window, on: Boolean) {
 /** Windows la tiene ajustada (Snap: mitad, cuarto, tercio...). Windows 10 1903 o posterior. */
 internal fun isArranged(window: Window): Boolean =
     onWindows && window.isShowing && runCatching { deferPos.IsWindowArranged(hwndOf(window)) }.getOrDefault(false)
+
+/**
+ * Quita el ajuste de Windows (Snap) dejando la ventana donde está. Mover o encoger con `bounds` una ventana ajustada no le
+ * quita ese estado: solo lo hace restaurarla. Vuelve con el cambio ya hecho, sin plazos; no llamar desde el hilo de AWT.
+ */
+internal fun releaseSnap(window: Window) {
+    if (!isArranged(window)) return
+    runCatching { User32.INSTANCE.SendMessage(hwndOf(window), WM_OTO_UNSNAP, WinDef.WPARAM(0), WinDef.LPARAM(0)) }
+}
+
+/** Restaura la ventana (deja de estar ajustada o maximizada) y la devuelve a donde se veía. En el hilo de la ventana. */
+internal fun restoreInPlace(hwnd: WinDef.HWND) {
+    val user = User32.INSTANCE
+    val shown = WinDef.RECT()
+    if (!user.GetWindowRect(hwnd, shown)) return
+    // DWMWA_TRANSITIONS_FORCEDISABLED: sin él, Windows anima el viaje de ida al tamaño flotante.
+    fun still(on: Boolean) { runCatching { singleWindowDwm.DwmSetWindowAttribute(hwnd, 3, com.sun.jna.ptr.IntByReference(if (on) 1 else 0), 4) } }
+    still(true)
+    try {
+        user.ShowWindow(hwnd, 9) // SW_RESTORE
+        // SWP_NOZORDER | SWP_NOACTIVATE
+        user.SetWindowPos(hwnd, null, shown.left, shown.top, shown.right - shown.left, shown.bottom - shown.top, 0x0004 or 0x0010)
+    } finally { still(false) }
+}
 
 internal fun isZoomed(window: Window): Boolean =
     onWindows && window.isShowing && runCatching { deferPos.IsZoomed(hwndOf(window)) }.getOrDefault(false)

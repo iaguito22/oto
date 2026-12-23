@@ -32,9 +32,14 @@ class DesktopQueueTest {
         val engine = player.javaClass.getDeclaredMethod("getEngine").apply { isAccessible = true }
             .invoke(player) as DesktopAudioEngine
         assertFalse(player.mixing.value)
+        // Escribirlo no es oírlo: puede haber 1,5 s por delante.
         engine.isPlayingBridge = true
+        assertFalse(player.mixing.value)
+        engine.isBridgeHeard = true
         assertTrue(player.mixing.value)
         engine.isPlayingBridge = false
+        assertTrue(player.mixing.value)
+        engine.isBridgeHeard = false
         assertFalse(player.mixing.value)
     }
 
@@ -84,6 +89,28 @@ class DesktopQueueTest {
         player.playLocal(list, 0, false)
         assertTrue(player.wholeTracks.value)
         assertFalse(player.mixes())
+    }
+
+    /** Con «Mezcla inteligente» en «No» el control se quita y lo elegido antes con él deja de mandar. */
+    @Test fun mixChoiceLeavesWhenSmartMixIsOff() = withPlayer { player ->
+        val prefs = player.javaClass.getDeclaredField("prefs").apply { isAccessible = true }.get(player) as Prefs
+        fun settle(done: () -> Boolean) {
+            val limit = System.nanoTime() + 5_000_000_000L
+            while (!done()) { assertTrue("no llega", System.nanoTime() < limit); dispatcher.scheduler.runCurrent(); Thread.sleep(5) }
+        }
+        fun mode(mode: SmartMixMode) { val saved = CoroutineScope(Dispatchers.IO).launch { prefs.setSmartMixMode(mode); prefs.setCrossfade(0) }; settle { saved.isCompleted } }
+        mode(SmartMixMode.FastDj)
+        settle { player.wholeTracks.value }
+        player.play(song("radio"))
+        player.setWholeTracks(false)
+        assertTrue(player.mixes())
+        val could = player.listMixAvailable.value
+        mode(SmartMixMode.Off)
+        settle { !player.mixes() }
+        assertFalse(player.listMixAvailable.value)
+        mode(SmartMixMode.FastDj)
+        settle { player.listMixAvailable.value == could }
+        assertFalse("no vuelve lo elegido antes", player.mixes())
     }
 
     /** Mide por adelantado las canciones de la cola con un tempo inventado. */
@@ -218,6 +245,79 @@ class DesktopQueueTest {
         assertEquals(0, player.state.value.upNext)
     }
 
+    @Test fun undoingAnEmptiedQueueBringsBackOrderPositionAndSongsAddedByHand() = withPlayer { player ->
+        player.prepareTransfer(listOf("a", "b", "c", "d", "e").map(::song), 2, 0, false, manualIndices = setOf(3))
+        val before = player.queue.value
+        val sounding = player.state.value.id
+        player.clearQueue()
+        assertEquals(listOf("c"), player.queue.value.map { it.id })
+        assertTrue(player.canUndoClear.value)
+        assertTrue(player.undoClearQueue())
+        assertEquals(before, player.queue.value)
+        assertEquals(2, player.state.value.index)
+        assertEquals(2, player.state.value.upNext)
+        assertEquals("lo que suena no se corta", sounding, player.state.value.id)
+        // El bloque añadido a mano sigue siéndolo: lo siguiente entra detrás de él.
+        player.enqueue(song("f"))
+        assertEquals(listOf("a", "b", "c", "d", "f", "e"), player.queue.value.map { it.id })
+        assertFalse(player.canUndoClear.value)
+        assertFalse(player.undoClearQueue())
+    }
+
+    @Test fun undoingAnEmptiedQueueKeepsTheListsOwnOrder() = withPlayer { player ->
+        val list = LocalPlaylist("L", "Lista", (1..8).map { Heard("s$it", "s$it", "Artista $it", null) })
+        player.playLocal(list, 0, false)
+        if (!player.shuffle.value) player.setShuffle(true)
+        player.skipTo(3)
+        val before = player.queue.value.map { it.id }
+        player.clearQueue()
+        assertTrue(player.undoClearQueue())
+        assertEquals(before, player.queue.value.map { it.id })
+        player.setShuffle(false)
+        val rest = player.queue.value.drop(4).map { it.id }
+        assertEquals(list.songs.map { it.id }.filter { it in rest }, rest)
+    }
+
+    @Test fun songsAddedAfterEmptyingTheQueueSurviveUndoing() = withPlayer { player ->
+        player.prepareTransfer(listOf("a", "b", "c").map(::song), 0, 0, false)
+        player.clearQueue()
+        player.enqueue(song("x"))
+        assertTrue(player.undoClearQueue())
+        assertEquals(listOf("a", "x", "b", "c"), player.queue.value.map { it.id })
+        assertEquals(listOf("x"), player.queue.value.filter { it.manual }.map { it.id })
+        // Y si ya ha pasado a otra, sigue sonando esa y lo de antes viene detrás.
+        player.prepareTransfer(listOf("a", "b", "c").map(::song), 1, 0, false)
+        player.clearQueue()
+        player.enqueue(song("x"))
+        player.skipTo(1)
+        assertTrue(player.undoClearQueue())
+        assertEquals(listOf("a", "b", "x", "c"), player.queue.value.map { it.id })
+        assertEquals("x", player.queue.value[player.state.value.index].id)
+    }
+
+    @Test fun undoingAnEmptiedRadioKeepsTheRadio() = withPlayer { player ->
+        player.prepareTransfer((0..65).map { song("s$it") }, 15, 0, false, radioSeed = "seed")
+        val before = player.queue.value.map { it.id }
+        player.clearQueue()
+        assertNull(player.radioSeed())
+        assertTrue(player.undoClearQueue())
+        assertEquals("seed", player.radioSeed())
+        assertEquals(before, player.queue.value.map { it.id })
+        assertEquals(15, player.state.value.index)
+    }
+
+    @Test fun anotherPlaybackForgetsTheEmptiedQueue() = withPlayer { player ->
+        player.prepareTransfer(listOf("a", "b").map(::song), 0, 0, false)
+        player.clearQueue()
+        player.playLocal(LocalPlaylist("L", "Lista", listOf(Heard("z", "z", "x", null))), 0, false)
+        assertFalse(player.canUndoClear.value)
+        assertFalse(player.undoClearQueue())
+        assertEquals(listOf("z"), player.queue.value.map { it.id })
+        // Con una sola canción no hay nada que vaciar ni que deshacer.
+        player.clearQueue()
+        assertFalse(player.canUndoClear.value)
+    }
+
     @Test fun eachListRemembersItsShuffleLikeMobile() = withPlayer { player ->
         val list = LocalPlaylist("L", "Lista", (1..8).map { Heard("s$it", "s$it", "Artista $it", null) })
         player.playLocal(list, null, false)
@@ -253,5 +353,34 @@ class DesktopQueueTest {
         player.playLocal(list, null, false)
         assertEquals(LoopMode.One, player.loopMode.value)
         player.cycleLoop(); assertEquals(LoopMode.Off, player.loopMode.value); assertFalse(player.loop.value)
+    }
+
+    private fun until(what: String, done: () -> Boolean) {
+        val limit = System.nanoTime() + 5_000_000_000L
+        while (!done()) { assertTrue(what, System.nanoTime() < limit); dispatcher.scheduler.runCurrent(); Thread.sleep(5) }
+    }
+
+    /** «Reintentar» sobre «Sin conexión»: ahí Oto aún quiere sonar, y el botón de reproducir pausaría. */
+    @Test fun retryStartsTheFailedSongAgain() = withPlayer { player ->
+        player.playLocal(LocalPlaylist("lista", "Prueba", listOf(Heard("a","A","Prueba",null))), 0, false)
+        until("no carga") { player.state.value.id == "a" }
+        @Suppress("UNCHECKED_CAST")
+        val state = player.javaClass.getDeclaredField("_state").apply { isAccessible = true }.get(player) as kotlinx.coroutines.flow.MutableStateFlow<io.github.iaguito22.oto.playback.NowPlaying>
+        state.value = state.value.copy(error = PlaybackNotice.Offline, playing = false, buffering = false)
+        player.retryCurrent()
+        until("no reintenta") { state.value.error == null && state.value.buffering }
+        assertEquals("a", state.value.id)
+        assertTrue(state.value.playing)
+    }
+
+    @Test fun theDjKnowsWhenThereIsNothingToPlay() = withPlayer { player ->
+        val prefs = player.javaClass.getDeclaredField("prefs").apply { isAccessible = true }.get(player) as Prefs
+        val seen = mutableListOf<Boolean>()
+        CoroutineScope(dispatcher).launch { player.hasOwnMusic.collect { seen += it } }
+        until("no llega") { seen.isNotEmpty() }
+        assertEquals(listOf(false), seen)
+        CoroutineScope(dispatcher).launch { prefs.createPlaylist("Vacía", emptyList()); prefs.createPlaylist("Con algo", listOf(Heard("a","A","Prueba",null))) }
+        until("no se entera") { seen.last() }
+        assertEquals(listOf(false, true), seen)
     }
 }

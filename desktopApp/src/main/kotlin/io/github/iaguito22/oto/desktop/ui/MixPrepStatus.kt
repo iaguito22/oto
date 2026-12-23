@@ -359,6 +359,21 @@ private fun rememberSmoothFraction(state: MixPrepUiState.Preparing, drawing: Boo
     return SmoothFraction(target = target, animated = animated)
 }
 
+/** Lo que comparten las tres vistas mientras se prepara: chispa ([phase], solo si [animating]), frase viva y progreso. */
+private data class PreparingLook(val animating: Boolean, val phase: FloatState, val phrase: String, val smooth: SmoothFraction)
+
+@Composable
+private fun rememberPreparingLook(state: MixPrepUiState.Preparing): PreparingLook {
+    val drawing = LocalWindowDrawing.current
+    val animating = MixPrepStateMachine.shouldAnimateVisuals(state, drawing, LocalWindowInfo.current.isWindowFocused)
+    return PreparingLook(
+        animating,
+        rememberMixPrepTicker(animating),
+        rememberMixPrepPhrase(state.stage, MixPrepStateMachine.shouldRotatePhrases(state, drawing)),
+        rememberSmoothFraction(state, drawing),
+    )
+}
+
 /**
  * Glifo tipo «pensando» (chispa de 4 puntas con resplandor suave).
  * Reutiliza [Path] y lee [phase] dentro del bloque `Canvas` para provocar cero asignaciones
@@ -544,13 +559,7 @@ internal fun MixPrepPanelStatus(
             }
         }
         is MixPrepUiState.Preparing -> {
-            val drawing = LocalWindowDrawing.current
-            val focused = LocalWindowInfo.current.isWindowFocused
-            val animating = MixPrepStateMachine.shouldAnimateVisuals(state, drawing, focused)
-            val rotating = MixPrepStateMachine.shouldRotatePhrases(state, drawing)
-            val phase = rememberMixPrepTicker(animating)
-            val phrase = rememberMixPrepPhrase(state.stage, rotating)
-            val smooth = rememberSmoothFraction(state, drawing)
+            val (animating, phase, phrase, smooth) = rememberPreparingLook(state)
             val percent = MixPrepCopy.formatPercent(smooth.target)
             val stepText = MixPrepCopy.formatStep(state.stepDone, state.stepTotal, state.stage, verbose = true)
             val subtitle = listOfNotNull(state.style, stepText).joinToString(" · ").takeIf { it.isNotEmpty() }
@@ -663,13 +672,7 @@ internal fun MixPrepQueueBadge(
                 }
             }
             is MixPrepUiState.Preparing -> {
-                val drawing = LocalWindowDrawing.current
-                val focused = LocalWindowInfo.current.isWindowFocused
-                val animating = MixPrepStateMachine.shouldAnimateVisuals(state, drawing, focused)
-                val rotating = MixPrepStateMachine.shouldRotatePhrases(state, drawing)
-                val phase = rememberMixPrepTicker(animating)
-                val phrase = rememberMixPrepPhrase(state.stage, rotating)
-                val smooth = rememberSmoothFraction(state, drawing)
+                val (animating, phase, phrase, smooth) = rememberPreparingLook(state)
                 val meta = MixPrepCopy.formatCompactMeta(smooth.target, state.stepDone, state.stepTotal)
 
                 Column(
@@ -721,15 +724,13 @@ internal fun MixPrepQueueBadge(
 }
 
 /**
- * Indicador compacto para `PlayerSurface.kt` (Modular `Full` y `Horizontal`) y `SingleDesktop` Mini.
- * - `compact = false`: línea con chispa, frase viva, porcentaje y mini barra debajo (flota en `Full`).
- * - `compact = true`: una sola fila muy baja con chispa, frase, porcentaje y barrita inline (`Horizontal` y Mini).
+ * Indicador compacto para `PlayerSurface.kt` (Modular `Full` y `Horizontal`) y `SingleDesktop` Mini: una sola fila muy
+ * baja con chispa, frase viva, porcentaje y barrita.
  */
 @Composable
 internal fun MixPrepCompactStrip(
     state: MixPrepUiState,
     accent: Color,
-    compact: Boolean = false,
     modifier: Modifier = Modifier,
     bar: Boolean = true,
     shortPhrase: String? = null,
@@ -752,84 +753,39 @@ internal fun MixPrepCompactStrip(
             }
         }
         is MixPrepUiState.Preparing -> {
-            val drawing = LocalWindowDrawing.current
-            val focused = LocalWindowInfo.current.isWindowFocused
-            val animating = MixPrepStateMachine.shouldAnimateVisuals(state, drawing, focused)
-            val rotating = MixPrepStateMachine.shouldRotatePhrases(state, drawing)
-            val phase = rememberMixPrepTicker(animating)
-            val phrase = rememberMixPrepPhrase(state.stage, rotating)
-            val smooth = rememberSmoothFraction(state, drawing)
+            val (animating, phase, phrase, smooth) = rememberPreparingLook(state)
             val percent = MixPrepCopy.formatPercent(smooth.target)
 
-            if (compact) {
-                Row(
-                    modifier = modifier.semantics(mergeDescendants = true) {
-                        contentDescription = MixPrepCopy.accessibilitySummary(state, phrase, smooth.target)
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    MixPrepSpark(accent = accent, phase = phase, animating = animating, size = 10.dp)
-                    if (shortPhrase != "") AnimatedMixPhrase(
-                        phrase = shortPhrase ?: phrase,
-                        style = OtoType.rowSub.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
-                        color = accent.copy(alpha = 0.94f),
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (percent != null) {
-                        Text(
-                            text = percent,
-                            style = OtoType.label.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
-                            color = Color.White.copy(alpha = 0.80f),
-                            maxLines = 1,
-                        )
-                    }
-                    if (bar || percent == null) MixPrepProgressBar(
-                        fraction = smooth.animated,
-                        accent = accent,
-                        phase = phase,
-                        animating = animating,
-                        height = 2.dp,
-                        modifier = Modifier.width(34.dp),
+            Row(
+                modifier = modifier.semantics(mergeDescendants = true) {
+                    contentDescription = MixPrepCopy.accessibilitySummary(state, phrase, smooth.target)
+                },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                MixPrepSpark(accent = accent, phase = phase, animating = animating, size = 10.dp)
+                if (shortPhrase != "") AnimatedMixPhrase(
+                    phrase = shortPhrase ?: phrase,
+                    style = OtoType.rowSub.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                    color = accent.copy(alpha = 0.94f),
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (percent != null) {
+                    Text(
+                        text = percent,
+                        style = OtoType.label.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                        color = Color.White.copy(alpha = 0.80f),
+                        maxLines = 1,
                     )
                 }
-            } else {
-                Column(
-                    modifier = modifier.semantics(mergeDescendants = true) {
-                        contentDescription = MixPrepCopy.accessibilitySummary(state, phrase, smooth.target)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        MixPrepSpark(accent = accent, phase = phase, animating = animating, size = 10.dp)
-                        AnimatedMixPhrase(
-                            phrase = phrase,
-                            style = OtoType.rowSub.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                            color = accent.copy(alpha = 0.94f),
-                            modifier = Modifier.widthIn(max = 190.dp),
-                        )
-                        if (percent != null) {
-                            Text(
-                                text = percent,
-                                style = OtoType.label.copy(fontSize = 10.5.sp, fontFeatureSettings = "tnum"),
-                                color = Color.White.copy(alpha = 0.82f),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    MixPrepProgressBar(
-                        fraction = smooth.animated,
-                        accent = accent,
-                        phase = phase,
-                        animating = animating,
-                        height = 2.5.dp,
-                        modifier = Modifier.width(132.dp),
-                    )
-                }
+                if (bar || percent == null) MixPrepProgressBar(
+                    fraction = smooth.animated,
+                    accent = accent,
+                    phase = phase,
+                    animating = animating,
+                    height = 2.dp,
+                    modifier = Modifier.width(34.dp),
+                )
             }
         }
         else -> Unit

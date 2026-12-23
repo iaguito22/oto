@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Graphics
 import timber.log.Timber
 import java.lang.management.ManagementFactory
@@ -38,6 +39,17 @@ internal object RamSaver {
     /** Callback opcional para descargar recursos nativos adicionales (p. ej. separador de stems ONNX). */
     @Volatile var onTrimNative: (() -> Unit)? = null
 
+    /**
+     * Si Oto entero se puede parar un momento sin que se note en la música. Una recolección completa y vaciar la memoria
+     * residente (la recolección siguiente tiene que traerla de vuelta) paran Oto 100–300 ms o más: en la 2.4.1 cortaban la
+     * canción con Oto en la bandeja (medido el 22/12).
+     */
+    @Volatile var canPause: () -> Boolean = { true }
+
+    /** Espera a que se pueda parar; `false` si en un rato no se ha podido (en un fundido, o en Linux mientras suena). */
+    private suspend fun awaitPause(): Boolean =
+        withTimeoutOrNull(RamSaverRules.PAUSE_WAIT_MS) { while (!canPause()) delay(500); true } == true
+
     fun apply(enabled: Boolean) {
         RamSaverState.set(enabled)
         ArtworkLoader.setRamSaver(enabled)
@@ -55,23 +67,24 @@ internal object RamSaver {
             vmOption("MinHeapFreeRatio", "5"); vmOption("MaxHeapFreeRatio", "15")
             if (isG1Gc) vmOption("G1PeriodicGCInterval", "20000")
         } else {
-            vmOption("MaxHeapFreeRatio", "15"); vmOption("MinHeapFreeRatio", "8")
-            if (isG1Gc) vmOption("G1PeriodicGCInterval", "30000")
+            vmOption("MaxHeapFreeRatio", "25"); vmOption("MinHeapFreeRatio", "10")
+            if (isG1Gc) vmOption("G1PeriodicGCInterval", "15000")
         }
     }
 
     /**
-     * Con todo oculto: suelta carátulas, modelos ONNX ociosos y cachés de dibujo, compacta el montón y deja que
-     * Windows saque de la memoria residente lo que no se toca. Una recolección completa
-     * para unos milisegundos el programa, así que solo se hace cuando no hay nada en pantalla.
+     * Con todo oculto: suelta carátulas, modelos ONNX ociosos y cachés de dibujo y, si la música lo aguanta ([canPause]),
+     * compacta el montón y deja que Windows saque de la memoria residente lo que no se toca.
      */
     suspend fun trimHidden(clearArtwork: Boolean = true) = withContext(Dispatchers.Default) {
         if (clearArtwork) ArtworkLoader.clear()
         runCatching { NeuralBeats.unloadNow() }
         runCatching { onTrimNative?.invoke() }
         runCatching { Graphics.purgeAllCaches() }
+        if (!awaitPause()) return@withContext
         System.gc()
-        releaseToSystem()
+        // Otra vez: la recolección ha gastado parte de lo que había por delante.
+        if (awaitPause()) releaseToSystem()
     }
 
     /** Devuelve al sistema lo libre de la memoria nativa y, en Windows, saca de la residente todo lo que no se toca. */
@@ -118,7 +131,7 @@ internal object RamSaver {
             delay(RamSaverRules.VISIBLE_CHECK_MS)
             val sinceLast = (System.nanoTime() - last) / 1_000_000
             val focused = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null
-            if (RamSaverRules.trimVisible(residentMb() ?: continue, sinceLast, focused, inputIdleMs())) {
+            if (RamSaverRules.trimVisible(residentMb() ?: continue, sinceLast, focused, inputIdleMs()) && canPause()) {
                 withContext(Dispatchers.IO) { runCatching { emptyWorkingSet() } }
                 last = System.nanoTime()
             }

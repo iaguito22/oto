@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.ui.theme.dimMatrix
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -46,18 +47,7 @@ internal suspend fun blurredBackdrop(
                 ImageFilter.makeBlur(BACKDROP_SIGMA, BACKDROP_SIGMA, FilterTileMode.CLAMP).use { blur ->
                     paint.imageFilter = blur
                     val cf = if (saturation != 1f || brightness != 1f) {
-                        val cm = ColorMatrix().apply {
-                            setToSaturation(saturation)
-                            if (brightness != 1f) {
-                                timesAssign(ColorMatrix(floatArrayOf(
-                                    brightness, 0f, 0f, 0f, 0f,
-                                    0f, brightness, 0f, 0f, 0f,
-                                    0f, 0f, brightness, 0f, 0f,
-                                    0f, 0f, 0f, 1f, 0f,
-                                )))
-                            }
-                        }
-                        org.jetbrains.skia.ColorFilter.makeMatrix(org.jetbrains.skia.ColorMatrix(*cm.values))
+                        org.jetbrains.skia.ColorFilter.makeMatrix(org.jetbrains.skia.ColorMatrix(*dimMatrix(saturation, brightness).values))
                     } else null
                     try {
                         if (cf != null) paint.colorFilter = cf

@@ -49,10 +49,10 @@ object DjGains {
     fun loopRollIncoming(progress: Float): Float = ramp(progress.coerceIn(0f, 1f), 0.3f, 0.8f)
 
     /** Volumen de cada una en [p] según el estilo del plan (para planificar; el reproductor usa las mismas curvas). */
-    fun outgoing(style: DjTransitionStyle, p: Float, swapAt: Float, echo: Boolean): Float = when (style) {
+    fun outgoing(style: DjTransitionStyle, p: Float, swapAt: Float): Float = when (style) {
         DjTransitionStyle.LoopRollOut -> loopRollOutgoing(p)
         DjTransitionStyle.SmoothEqualPower -> cos(smoothStep(p) * PI.toFloat() / 2f)
-        else -> djOutgoing(p, swapAt, echo)
+        else -> djOutgoing(p, swapAt, echo = false)
     }
 
     fun incoming(style: DjTransitionStyle, p: Float, swapAt: Float): Float = when (style) {

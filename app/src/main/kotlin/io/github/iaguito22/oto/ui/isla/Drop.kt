@@ -342,6 +342,16 @@ private val BodyBase = Color(0xFF151515)
 private const val HOLD_HINT_MS = 150L
 private const val HOLD_MS = 480L
 
+/** Las tres bolas que se funden en una figura: [DROP_AGSL] la rellena y [RING_AGSL] traza su borde. */
+private const val BLOBS_AGSL = """
+float smin(float a, float b, float r) {
+    float h = max(r - abs(a - b), 0.0) / r;
+    return min(a, b) - h * h * r * 0.25;
+}
+float circle(float2 p, float3 c) { return length(p - c.xy) - c.z; }
+float field(float2 p) { return smin(smin(circle(p, b0), circle(p, b1), k), circle(p, b2), k); }
+"""
+
 /**
  * Tres círculos fundidos con smooth-min (el cuerpo, el puente y el núcleo). El núcleo se ve como luz con el
  * borde difuso, igual que en el filtro «goo», donde el color también se desenfoca. Sombra suave debajo y un
@@ -357,14 +367,7 @@ uniform float shadowY;
 uniform float alpha;
 layout(color) uniform half4 body;
 layout(color) uniform half4 bright;
-
-float smin(float a, float b, float r) {
-    float h = max(r - abs(a - b), 0.0) / r;
-    return min(a, b) - h * h * r * 0.25;
-}
-float circle(float2 p, float3 c) { return length(p - c.xy) - c.z; }
-float field(float2 p) { return smin(smin(circle(p, b0), circle(p, b1), k), circle(p, b2), k); }
-
+""" + BLOBS_AGSL + """
 half4 main(float2 p) {
     float d = field(p);
     if (d > soft * 3.0 + shadowY) return half4(0.0);
@@ -393,14 +396,7 @@ uniform float k;
 uniform float width;
 uniform float alpha;
 layout(color) uniform half4 color;
-
-float smin(float a, float b, float r) {
-    float h = max(r - abs(a - b), 0.0) / r;
-    return min(a, b) - h * h * r * 0.25;
-}
-float circle(float2 p, float3 c) { return length(p - c.xy) - c.z; }
-float field(float2 p) { return smin(smin(circle(p, b0), circle(p, b1), k), circle(p, b2), k); }
-
+""" + BLOBS_AGSL + """
 half4 main(float2 p) {
     float a = clamp(width * 0.5 - abs(field(p)) + 0.5, 0.0, 1.0) * alpha;
     return color * a;

@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.remote
 
+import com.metrolist.innertube.models.SongItem
+import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.dj.DjMode
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -12,9 +14,9 @@ class LinkedPlaybackTest {
         val sessions = mutableListOf<DjMode>()
         override fun dj(mode: DjMode) { sessions += mode }
         var ready=false;var playingState=false;var position=0L;var repeat=false
-        var added: JSONObject? = null; var nextAdded = false
+        var added: SongItem? = null; var nextAdded = false
         override fun snapshot()=JSONObject().put("id","song").put("duration",100000).put("buffering",!ready)
-        override fun replace(state:JSONObject) { ready=true;playingState=false }
+        override fun replace(songs:List<SongItem>,index:Int,positionMs:Long,shuffled:Boolean,manual:Set<Int>,radioSeed:String?,source:Source?) { ready=true;playingState=false }
         override fun setPlaying(on:Boolean){playingState=on}
         override fun seek(ms:Long){position=ms}
         override fun loop(on:Boolean){repeat=on}
@@ -30,7 +32,7 @@ class LinkedPlaybackTest {
         override fun skip(index:Int){}
         override fun move(from:Int,to:Int){}
         override fun remove(index:Int){}
-        override fun addToQueue(song:JSONObject,next:Boolean){added=song;nextAdded=next}
+        override fun addToQueue(song:SongItem,next:Boolean){added=song;nextAdded=next}
         override fun volume(value:Float){}
     }
     @Test fun djKeepsQuickModeAndAcceptsOlderControllers() = runBlocking {
@@ -76,7 +78,7 @@ class LinkedPlaybackTest {
     }
     @Test fun transferPreservesPausedStateAndPosition(): Unit=runBlocking {
         val player=Player()
-        val state=JSONObject().put("id","song").put("position",37000).put("playing",false).put("loop",true).put("queue",JSONArray().put(JSONObject().put("id","song")))
+        val state=JSONObject().put("id","song").put("position",37000).put("playing",false).put("loop",true).put("queue",JSONArray().put(JSONObject().put("id","song").put("title","Song")))
         LinkedPlayback(player).execute(JSONObject().put("action","transfer").put("state",state))
         assertFalse(player.playingState);assertEquals(37000,player.position);assertTrue(player.repeat)
     }
@@ -84,7 +86,7 @@ class LinkedPlaybackTest {
         val player=Player()
         val song=JSONObject().put("id","track").put("title","Song").put("artist","Artist")
         LinkedPlayback(player).execute(JSONObject().put("action","addToQueue").put("song",song).put("next",true))
-        assertEquals("track",player.added?.getString("id"));assertTrue(player.nextAdded)
+        assertEquals("track",player.added?.id);assertTrue(player.nextAdded)
         LinkedPlayback(player).execute(JSONObject().put("action","addToQueue").put("song",song))
         assertFalse(player.nextAdded)
         assertTrue(runCatching { LinkedPlayback(player).execute(JSONObject().put("action","addToQueue").put("song",JSONObject().put("id","").put("title","Song"))) }.isFailure)

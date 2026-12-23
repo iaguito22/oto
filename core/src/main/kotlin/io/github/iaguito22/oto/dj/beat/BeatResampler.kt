@@ -72,16 +72,6 @@ internal class BeatResampler(
         }
     }
 
-    fun push(x: Float) {
-        if (passthrough) {
-            sink.accept(x)
-            return
-        }
-        append(x)
-        totalIn++
-        drain(totalIn)
-    }
-
     /** Alimenta un bloque de muestras mono reduciendo llamadas a `drain` de O(N) a O(N / bloque). */
     fun pushBlock(samples: FloatArray, count: Int) {
         if (count <= 0) return

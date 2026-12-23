@@ -195,7 +195,7 @@ class ClubPulseLoopTest {
         val b = metrics("pulso-drop", 124.0, DUR_B, 0.45, dropAt).copy(dropMs = dropAt)
         val plain = plan(b).copy(pulseLoopFromMs = -1L, pulseLoopUntilBMs = -1L, loopCellStartMs = -1L, loopCellMs = 0L)
         fun withRise(riseFrom: Long) = DjBridgePlanner.withPulseLoop(plain, a, b, a.bars,
-            listOf(BuildupDrop(buildupStartMs = riseFrom, buildupEndMs = dropAt, dropStartMs = dropAt, strength = 0.9, hasHeavyVocals = false)))
+            listOf(BuildupDrop(buildupStartMs = riseFrom, dropStartMs = dropAt, strength = 0.9)))
         // Intro en calma (3 compases de B tras irse el ritmo de A) y subida de 2 compases: A sigue hasta un compás antes
         // del drop (ronda 45, Iago: «quitar la instrumental de A un compás antes de meter la de B, para que no choquen y
         // haya más incertidumbre»; con el bucle hasta el mismo drop, «el final es brusco»).

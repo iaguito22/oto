@@ -62,12 +62,24 @@ class DesktopBridgeRefreshTest {
             style = io.github.iaguito22.oto.dj.DjBridgeStyle.ClubMashup, preRollStartMs = 93_000, cueOutStartMs = 100_000,
             cueOutEndMs = 114_000, entryInMs = 10_000, dryBResumeMs = 32_000, transitionDurationMs = 14_000,
         )
-        for (ms in listOf(98_801L, 99_500L, 99_999L, 100_000L, 100_500L)) {
-            val landed = spec.seekKeepingMix(ms)
+        // Con el puente armado la marca va donde empieza a oírse; antes de ella (o encima) nada pierde la mezcla ni se mueve.
+        val mark = spec.markMs()
+        assertEquals(93_600L, mark)
+        for (ms in 0L..mark + 800L step 100L) {
+            assertEquals(ms, spec.seekKeepingMix(ms, mark))
+            assertTrue("se pierde al saltar a $ms", spec.canJoinAfterSeek(ms))
+        }
+        // Más allá se respeta lo pedido: aún en el pre-roll entra tarde y, junto al cruce, se salta.
+        for (ms in listOf(96_000L, 98_800L, 99_500L, 101_000L, 120_000L)) assertEquals(ms, spec.seekKeepingMix(ms, mark))
+        assertFalse(spec.canJoinAfterSeek(99_500L))
+        // Tras entrar tarde la marca va pegada al cruce, y sin puente está en el cruce: ahí se retrocede lo justo.
+        for (late in listOf(spec.markMs(98_800L), 100_000L)) for (ms in 98_801L..late + 800L step 50L) {
+            val landed = spec.seekKeepingMix(ms, late)
             assertEquals(98_800L, landed)
             assertTrue(spec.canJoinAfterSeek(landed))
         }
-        // Donde ya se conservaba no se toca, y pasada la marca se salta la mezcla, que es lo que se pide.
-        for (ms in listOf(0L, 60_000L, 95_000L, 98_800L, 101_000L, 120_000L)) assertEquals(ms, spec.seekKeepingMix(ms))
+        // Una canción que se va nada más empezar: con el pre-roll casi vacío, antes de la marca tampoco se pierde.
+        val short = spec.copy(preRollStartMs = 0, cueOutStartMs = 900, preRollMs = 900)
+        for (ms in 0L..short.markMs() step 50L) assertTrue(short.canJoinAfterSeek(short.seekKeepingMix(ms, short.markMs())))
     }
 }

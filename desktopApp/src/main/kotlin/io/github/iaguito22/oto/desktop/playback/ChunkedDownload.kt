@@ -28,6 +28,8 @@ suspend fun downloadChunked(
     headers: Map<String, String>,
     knownLength: Long?,
     outFile: File,
+    /** Se para al llegar aquí: de un audio largo basta el principio para analizarlo. */
+    maxBytes: Long = Long.MAX_VALUE,
     onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
 ): Long = withContext(Dispatchers.IO) {
     outFile.parentFile?.mkdirs()
@@ -36,7 +38,7 @@ suspend fun downloadChunked(
 
     RandomAccessFile(outFile, "rw").use { raf ->
         raf.seek(offset)
-        while (currentCoroutineContext().isActive && (total < 0L || offset < total)) {
+        while (currentCoroutineContext().isActive && (total < 0L || offset < total) && offset < maxBytes) {
             val end = if (total > 0L) minOf(offset + DOWNLOAD_CHUNK_BYTES - 1L, total - 1L)
             else offset + DOWNLOAD_CHUNK_BYTES - 1L
             val conn = (URI.create(streamUrl).toURL().openConnection() as HttpURLConnection).apply {
@@ -47,6 +49,7 @@ suspend fun downloadChunked(
                 // así que al reanudar se duplicarían los trozos.
                 setRequestProperty("Range", "bytes=$offset-$end")
             }
+            var reusable = false
             try {
                 val code = conn.responseCode
                 if (code == HttpURLConnection.HTTP_OK && offset > 0L) {
@@ -85,8 +88,10 @@ suspend fun downloadChunked(
                     throw EOFException("El audio se interrumpió: $offset de $total bytes")
                 }
                 if (code == HttpURLConnection.HTTP_OK || (total < 0L && readInChunk < DOWNLOAD_CHUNK_BYTES)) total = offset
+                reusable = true
             } finally {
-                conn.disconnect()
+                // Leída hasta el final, la conexión sirve para el trozo siguiente.
+                if (!reusable) conn.disconnect()
             }
         }
     }

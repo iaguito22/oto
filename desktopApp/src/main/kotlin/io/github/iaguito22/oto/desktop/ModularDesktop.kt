@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.toHeard
 import androidx.compose.foundation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -184,8 +185,6 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     val lyricsLoading by player.lyricsLoading.collectAsState()
     val localVolume by player.volume.collectAsState()
     val likedIds by prefs.likedIds.collectAsState(initial = emptySet())
-    val likedList by prefs.likedList.collectAsState(initial = LocalPlaylist(LIKED_ID, "Me gusta", emptyList()))
-    val playlists by prefs.playlists.collectAsState(initial = emptyList())
     val isLiked = nowPlaying.id != null && nowPlaying.id in likedIds
     val uiScope = rememberCoroutineScope()
     DisposableEffect(player) {
@@ -211,7 +210,9 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     }
     fun setVolume(value: Float) { if (mirrored != null) mobileVolume = value.coerceIn(0f, 1f) else player.setVolume(value) }
     fun adjustVolume(delta: Float) = setVolume(volume + delta)
-    fun playPause() { if (mirrored != null) toMobile("toggle") else player.toggle() }
+    fun playPause() {
+        if (mirrored != null) toMobile("toggle") else if (nowPlaying.id == null) docking.message = NothingLoaded else player.toggle()
+    }
     fun skipNext() { if (mirrored != null) toMobile("next") else player.next() }
     fun skipPrevious() { if (mirrored != null) toMobile("previous") else player.previous() }
     fun seek(ms: Long) { if (mirrored != null) { devices.mirror.jump(ms); toMobile("seek") { it.put("position", ms) } } else player.seekTo(ms) }
@@ -237,10 +238,12 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     val queueWindow = rememberDockState(docking,DockId.Queue)
     val lyricsWindow = rememberDockState(docking,DockId.Lyrics)
     var playerFrame by remember { mutableStateOf<java.awt.Window?>(null) }
+    val rejoined = remember { java.util.concurrent.atomic.AtomicBoolean() }
     LaunchedEffect(playerOpen, windowsHidden, form) {
         if (playerOpen && !windowsHidden) {
             val minimum = form.minimumSize
             playerFrame?.minimumSize = java.awt.Dimension(minimum.first, minimum.second)
+            if (rejoined.getAndSet(false)) return@LaunchedEffect
             docking.layout.preparePlayerOpening(form)
             val rect = docking.layout.bounds.getValue(DockId.Player)
             docking.layout.constrain(DockId.Player, desktopArea(java.awt.Point(rect.x, rect.y)))
@@ -266,33 +269,43 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
         }
         // Ignore delayed native geometry notifications while separating and resizing.
         docking.geometrySettlesAt = System.nanoTime() + 400_000_000L
-        if (playerOpen && docking.layout.group(DockId.Player).members.size > 1) {
-            val old = docking.layout.bounds.getValue(DockId.Player)
-            docking.layout.close(DockId.Player)
-            docking.layout.create(DockId.Player, old.copy(x=old.x+32,y=old.y+32))
-        }
+        val previous=form
         form=selected;kv.putString("player_form",selected.name)
         val minimum = selected.minimumSize
         // Actualizar el límite nativo antes de reducir la geometría: de lo contrario
         // AWT conserva la altura mínima del formato anterior al pasar a horizontal.
         playerFrame?.minimumSize = java.awt.Dimension(minimum.first, minimum.second)
-        docking.layout.setMinimum(DockId.Player,minimum.first,minimum.second,selected.width)
-        if(playerOpen) {
+        if(!playerOpen) docking.layout.setMinimum(DockId.Player,minimum.first,minimum.second,selected.width)
+        else {
             val size = selected.openingSize(
                 kv.getLong("form_${selected.name}_w", selected.width.toLong()).toInt(),
                 kv.getLong("form_${selected.name}_h", selected.height.toLong()).toInt())
-            docking.layout.resize(DockId.Player,size.first,size.second)
-            val r = docking.layout.bounds.getValue(DockId.Player)
-            docking.layout.constrain(DockId.Player, desktopArea(java.awt.Point(r.x,r.y)))
+            val joined = docking.layout.switchPlayerForm(previous,selected,size) { desktopArea(java.awt.Point(it.x,it.y)) }
+            // De vuelta en su sitio, conserva el ancho que tenía: el ajuste de apertura se lo cambiaría.
+            if(joined) rejoined.set(true)
         }
+    }
+    fun openLibrarySearch() {
+        options = false
+        librarySearchRequested = true
+        libraryWindow.isMinimized = false
+        menuOpen = true
+    }
+    // El buscador está en otra ventana: sin pasarle el foco, los espacios se quedaban aquí y ponían o pausaban la música.
+    var libraryFrame by remember { mutableStateOf<java.awt.Window?>(null) }
+    LaunchedEffect(librarySearchRequested && menuOpen && !windowsHidden, libraryFrame) {
+        val frame = libraryFrame ?: return@LaunchedEffect
+        if (!librarySearchRequested || !menuOpen || windowsHidden) return@LaunchedEffect
+        while (!frame.isShowing) withFrameNanos { }
+        if (!frame.isFocused) { frame.toFront(); frame.requestFocus() }
     }
     fun shortcuts(event: KeyEvent): Boolean {
         if(event.type != KeyEventType.KeyDown) return false
         if(welcomeOpen && event.key == Key.Escape) { closeWelcome(); return true }
         return when {
             event.isCtrlPressed && event.isShiftPressed && event.key == Key.M -> {changeForm(PlayerForm.entries[(form.ordinal+1)%PlayerForm.entries.size]);true}
-            event.isCtrlPressed && (event.key == Key.K || event.key == Key.F) -> { menuOpen = true;true }
-            event.isCtrlPressed && event.key == Key.B -> { nowPlaying.id?.let{openSave(Heard(it,nowPlaying.title,nowPlaying.artist,nowPlaying.artwork,nowPlaying.artists.firstOrNull()?.second), "atajo Ctrl+B")};true }
+            event.isCtrlPressed && (event.key == Key.K || event.key == Key.F) -> { openLibrarySearch();true }
+            event.isCtrlPressed && event.key == Key.B -> { nowPlaying.toHeard()?.let{openSave(it, "atajo Ctrl+B")};true }
             event.key == Key.F1 -> { libraryRequest=(libraryRequest.first+1) to 0;menuOpen=true;true }
             event.key == Key.F2 -> { libraryRequest=(libraryRequest.first+1) to 1;menuOpen=true;true }
             event.key == Key.MediaPlayPause -> { playPause();true }
@@ -306,14 +319,9 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
     fun typeToSearch(character: Char) {
         val prefix = if (librarySearchRequested) menu.state.value.query else ""
         menu.onQuery(prefix + character)
-        if (!librarySearchRequested) {
-            options = false
-            librarySearchRequested = true
-            libraryWindow.isMinimized = false
-            menuOpen = true
-        }
+        if (!librarySearchRequested) openLibrarySearch()
     }
-    val typingShortcuts = DesktopTypingShortcuts(::playPause, ::typeToSearch)
+    val typingShortcuts = DesktopTypingShortcuts(::playPause, ::typeToSearch, searchPending = { librarySearchRequested && menuOpen })
     @Composable fun WindowOptions(open: Boolean, setOpen: (Boolean) -> Unit) {
         Box {
             SmallAction(Icons.Rounded.MoreHoriz,"Opciones") { setOpen(!open); docking.trace("options=${!open}") }
@@ -375,23 +383,22 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             onArtist = { name, id -> jump=LibraryJump(jump.version+1,artistId=id.orEmpty(),artistName=name);menuOpen=true },
             onSource = when {
                 m != null -> ({ devicesOpen=true })
-                coverSource?.item != null || coverSource?.local != null -> ({ jump=LibraryJump(jump.version+1,coverSource?.item,coverSource?.local);menuOpen=true })
+                coverSource?.item != null || coverSource?.local != null -> ({ jump=LibraryJump(jump.version+1,coverSource.item,coverSource.local);menuOpen=true })
                 else -> null
             })
+        CompositionLocalProvider(LocalRetryPlayback provides { if(mirrored != null) toMobile("toggle") else player.retryCurrent() }) {
         PlayerSurface(nowPlaying,if(m != null) devices.mirror.position else player.positionMs,artwork,form,chrome,player::beat,coverBeat && m == null && !playerWindow.isMinimized && playerFocused,isLiked,showRemaining,
             ::playPause,::skipPrevious,::skipNext,::seek,menuOpen,lyricsOpen,queueOpen,
             {menuOpen=!menuOpen},{lyricsOpen=!lyricsOpen},{queueOpen=!queueOpen},::like,
-            {nowPlaying.id?.let{openSave(Heard(it,nowPlaying.title,nowPlaying.artist,nowPlaying.artwork,nowPlaying.artists.firstOrNull()?.second), "reproductor")}}, if(m != null) m.source else source, {
+            {nowPlaying.toHeard()?.let{openSave(it, "reproductor")}}, if(m != null) m.source else source, {
                 val src=source; if(m != null) devicesOpen=true
-                else if(src?.item != null || src?.local != null) { jump=LibraryJump(jump.version+1,src?.item,src?.local);menuOpen=true } else if(src?.kind != "DJ") queueOpen=true
+                else if(src?.item != null || src?.local != null) { jump=LibraryJump(jump.version+1,src.item,src.local);menuOpen=true } else if(src?.kind != "DJ") queueOpen=true
             }, {id,name -> jump=LibraryJump(jump.version+1,artistId=id,artistName=name);menuOpen=true},
             qualityLabel = if(m != null) (if(m.now.buffering) "En el móvil · preparando…" else "Sonando en el móvil") else qualityLabel,
             shuffle = m?.shuffle ?: shuffle, loopMode = if(m != null) (if(m.loop) io.github.iaguito22.oto.LoopMode.All else io.github.iaguito22.oto.LoopMode.Off) else loopMode,
             onShuffle = { if(m != null) toMobile("shuffle") { it.put("value", !m.shuffle) } else player.setShuffle(!shuffle) },
             // El móvil solo recibe bucle encendido o apagado por el enlace.
-            onLoop = { if(m != null) toMobile("loop") { it.put("value", !m.loop) } else player.setLoop(when(loopMode) { io.github.iaguito22.oto.LoopMode.Off -> io.github.iaguito22.oto.LoopMode.All
-                io.github.iaguito22.oto.LoopMode.All -> io.github.iaguito22.oto.LoopMode.One
-                io.github.iaguito22.oto.LoopMode.One -> io.github.iaguito22.oto.LoopMode.Off }) },
+            onLoop = { if(m != null) toMobile("loop") { it.put("value", !m.loop) } else player.setLoop(loopMode.next) },
             djActive = djActive && m == null,
             djMode = djMode,
             djTanda = djTanda,
@@ -400,7 +407,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             preparingMix = nextMix?.ready == false && m == null,
             nextMix = nextMix.takeIf { m == null },
             mix = nextMix?.takeIf { m == null && it.ready && nowPlaying.durationMs > 0L }?.let { nm ->
-                val start = nm.startMs ?: return@let null
+                val start = nm.markMs ?: return@let null
                 MixMark(start.toFloat() / nowPlaying.durationMs, (nm.switchMs ?: start).toFloat() / nowPlaying.durationMs, nm.ready)
             },
             onSkipTanda = player::skipDjTanda,
@@ -417,6 +424,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                     onClick={pinned=!pinned;kv.putString("pinned",pinned.toString())},
                     tint=pinTint(pinned),size=28.dp)
             }) else null)
+        }
         }
         androidx.compose.runtime.CompositionLocalProvider(
             LocalWindowDrawing provides (!playerWindow.isMinimized && !windowsHidden),
@@ -439,8 +447,8 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 LibraryArt(lyricNow.artwork,Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
                 Column(Modifier.weight(1f)) {
-                    Text(lyricNow.title, style = OtoType.rowTitle, maxLines = 1)
-                    Text(lyricNow.artist, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f),maxLines=1)
+                    Text(lyricNow.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1)
+                    Text(lyricNow.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = Color.White.copy(alpha = .5f),maxLines=1)
                 }
             }
             val romanize by prefs.romanize.collectAsState(initial=true)
@@ -460,16 +468,18 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             LocalWindowDrawing provides (!queueWindow.isMinimized && !windowsHidden),
         ) {
         Box(Modifier.fillMaxSize().padding(start=20.dp,end=20.dp,bottom=20.dp,top=4.dp)) {
+            val queueNotices = remember { SnackbarHostState() }
+            val queueScope = rememberCoroutineScope()
             val queueSongMenu = rememberSongMenuBasics(prefs, { openSave(it, "menú de la cola") },
                 { name, id -> jump=LibraryJump(jump.version+1,artistId=id.orEmpty(),artistName=name);menuOpen=true })
             if (mirrored != null) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    RemoteActions(devices.link, queueInitiallyExpanded = true, showTransport = false)
+                    RemoteActions(devices.link)
                 }
             } else QueuePane(
                 queue, localNow.id, shuffle, loop, palette,
                 { player.setShuffle(!shuffle, null, temporary = true) }, { player.cycleLoop(temporary = true) },
-                player::move, player::remove, player::clearQueue, player::skipTo,
+                player::move, player::remove, { queueScope.launch { queueNotices.clearQueueWithUndo(player) } }, player::skipTo,
                 wholeTracks = wholeTracks,
                 onWholeTracks = if (listMixAvailable && localNow.id != null && source?.kind != "DJ") player::setWholeTracks else null,
                 currentIndex = localNow.index, loopMode = loopMode,
@@ -484,10 +494,12 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 onSelectDjMode = { player.setDjMode(it, temporary = true) },
                 songMenu = queueSongMenu,
             )
+            OtoSnackbarHost(queueNotices, Modifier.align(Alignment.BottomCenter))
         }
         }
     }
     ModuleWindow("Tu música", libraryWindow, menuOpen && !windowsHidden, {closePrimary(DockId.Library)}, dock=docking, dockId=DockId.Library, taskbarPlayback = taskbarPlayback, backgroundArtwork = backdrop, backgroundOpacity=backdropOpacity,
+        onWindow = { libraryFrame = it },
         extra={
             SmallAction(Icons.Rounded.PlayArrow,if(playerOpen) "Cerrar reproductor" else "Abrir reproductor",active=playerOpen) { docking.toggle(DockId.Player,DockId.Library) }
             SmallAction(MobileIcons.lyrics,if(lyricsOpen) "Cerrar letra" else "Abrir letra",active=lyricsOpen) { docking.toggle(DockId.Lyrics,DockId.Library) }
@@ -555,29 +567,32 @@ private fun rememberModuleState(id: String, w: Int, h: Int): WindowState {
 private fun pinIcon(pinned: Boolean): ImageVector = if(pinned) Icons.Rounded.PushPin else Icons.Outlined.OutlinedPushPin
 private fun pinTint(pinned: Boolean) = Color.White.copy(alpha=if(pinned) .95f else .55f)
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PinAction(pinned: Boolean, onClick: () -> Unit) {
     val label = if(pinned) "Desfijar" else "Fijar sobre otras ventanas"
-    key(LocalWindowTooltipEpoch.current) {
-        TooltipArea(tooltip = { Surface(color = Color(0xFF30362F), shape = RoundedCornerShape(8.dp)) { Text(label, Modifier.padding(8.dp), style = OtoType.rowSub) } }) {
-            HoverAction(pinIcon(pinned),label,onClick=onClick,size=LocalWindowActionSize.current,tint=pinTint(pinned))
-        }
+    WindowTooltip(label) {
+        HoverAction(pinIcon(pinned),label,onClick=onClick,size=LocalWindowActionSize.current,tint=pinTint(pinned))
     }
 }
 
 private val LocalWindowActionSize = staticCompositionLocalOf { 36.dp }
 internal val LocalWindowTooltipEpoch = staticCompositionLocalOf { 0 }
 
+/** El nombre de un botón de la barra de la ventana al pasar por encima. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SmallAction(icon: ImageVector, label: String, active:Boolean=false, onClick: () -> Unit) {
+internal fun WindowTooltip(label: String, content: @Composable () -> Unit) {
     key(LocalWindowTooltipEpoch.current) {
-        TooltipArea(tooltip = { Surface(color = Color(0xFF30362F), shape = RoundedCornerShape(8.dp)) { Text(label, Modifier.padding(8.dp), style = OtoType.rowSub) } }) {
-            // Abierto: el icono se ve más claro, sin recuadro.
-            val on by animateFloatAsState(if(active) 1f else 0f, tween(180), label="activo")
-            HoverAction(icon,label,onClick=onClick,size=LocalWindowActionSize.current,tint=Color.White.copy(alpha=.45f+.47f*on))
-        }
+        TooltipArea(tooltip = { Surface(color = Color(0xFF30362F), shape = RoundedCornerShape(8.dp)) { Text(label, Modifier.padding(8.dp), style = OtoType.rowSub) } }, content = content)
+    }
+}
+
+@Composable
+private fun SmallAction(icon: ImageVector, label: String, active:Boolean=false, onClick: () -> Unit) {
+    WindowTooltip(label) {
+        // Abierto: el icono se ve más claro, sin recuadro.
+        val on by animateFloatAsState(if(active) 1f else 0f, tween(180), label="activo")
+        HoverAction(icon,label,onClick=onClick,size=LocalWindowActionSize.current,tint=Color.White.copy(alpha=.45f+.47f*on))
     }
 }
 
@@ -765,7 +780,7 @@ internal fun ModuleWindow(title: String, state: WindowState, visible: Boolean, c
                 CompositionLocalProvider(LocalWindowTooltipEpoch provides tooltipEpoch, LocalDesktopShortcutCapture provides shortcutCapture) {
                 Box(Modifier.fillMaxSize().onPointerEvent(PointerEventType.Press) { if(registered && dock != null && dockId != null) dock.raise(dockId) }.onPointerEvent(PointerEventType.Enter){hover(true)}.onPointerEvent(PointerEventType.Exit){hover(false)}) {
                     if(backgroundArtwork != null) {
-                        if(groupBounds != null && ownBounds != null && group != null && group.members.size > 1) {
+                        if(groupBounds != null && ownBounds != null && group.members.size > 1) {
                             Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)) {
                                 Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded=true).offset(x=(groupBounds.x-ownBounds.x).dp, y=(groupBounds.y-ownBounds.y).dp).requiredSize(groupBounds.width.dp,groupBounds.height.dp)) {
                                     PlayerBackdrop(backgroundArtwork,backgroundOpacity,extended=groupBounds.width > groupBounds.height * 1.3f)
@@ -794,7 +809,7 @@ internal fun ModuleWindow(title: String, state: WindowState, visible: Boolean, c
                             val showTitle=!immersive && title != "Tu música" && title != "Letra" && title != "Cola" && maxWidth>200.dp
                             val narrowHeader = maxWidth < 180.dp
                             CompositionLocalProvider(LocalWindowActionSize provides if(narrowHeader)30.dp else 36.dp) {
-                            Row(Modifier.fillMaxSize().background(Color.Transparent).padding(start=if(title=="Tu música") {if(compactLibrary)62.dp else 72.dp} else if(showTitle)18.dp else if(title=="Letra")12.dp else 0.dp,end=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End) {
+                            Row(Modifier.fillMaxSize().background(Color.Transparent).padding(start=if(title=="Tu música") {if(compactLibrary)62.dp else 72.dp} else if(showTitle)20.dp else if(title=="Letra")12.dp else 0.dp,end=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End) {
                                 if(showTitle)Text(title,Modifier.weight(1f),style=OtoType.rowSub,color=Color.White.copy(alpha=.4f))
                                 if(!showTitle && actionsOnRight) Spacer(Modifier.weight(1f))
                                 if(chrome) {extra()}

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.ui.letterVibrato
 import org.junit.Assert.*
 import org.junit.Test
 

@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.desktop.playback
 
-import com.metrolist.innertube.YouTube
+import io.github.iaguito22.oto.LoadProblem
+import io.github.iaguito22.oto.ExplainedException
 import com.metrolist.innertube.models.SongItem
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.dj.AudioMetrics
@@ -14,6 +15,9 @@ import io.github.iaguito22.oto.dj.SongSection
 import io.github.iaguito22.oto.dj.SongSections
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
 import io.github.iaguito22.oto.lyrics.Lyrics
+import io.github.iaguito22.oto.ui.menu.Filter
+import io.github.iaguito22.oto.ui.menu.MenuState
+import io.github.iaguito22.oto.ui.menu.SearchSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +78,9 @@ internal data class StudioLoadedTrack(
     val sections: List<SongSection>,
 )
 
+/** La canción que se eligió para una pista y no se pudo cargar. */
+internal data class StudioFailedTrack(val id: String, val title: String, val artist: String, val durationSec: Int, val problem: LoadProblem)
+
 internal data class SavedCustomMix(
     val id: String,
     val jsonFile: File,
@@ -86,10 +93,13 @@ internal data class CustomMixUiState(
     val trackB: StudioLoadedTrack? = null,
     val loadingA: Boolean = false,
     val loadingB: Boolean = false,
+    val failedA: StudioFailedTrack? = null,
+    val failedB: StudioFailedTrack? = null,
     val recipe: CustomMixRecipe = CustomMixRecipe(),
     val quickOptions: List<StudioSongOption> = emptyList(),
     val searchResults: List<StudioSongOption> = emptyList(),
     val searching: Boolean = false,
+    val searchProblem: LoadProblem? = null,
     val rendering: Boolean = false,
     val statusMessage: String = "Elige Pista A y Pista B para empezar",
     val errorMessage: String? = null,
@@ -103,6 +113,8 @@ internal data class CustomMixUiState(
     val previewVolume: Float = 0.85f,
     val savedMixes: List<SavedCustomMix> = emptyList(),
 )
+
+private const val NO_SOUND = "No se puede usar la salida de sonido del PC"
 
 /**
  * Controlador del Estudio de mezclas custom de escritorio con escucha en vivo:
@@ -140,6 +152,9 @@ internal class CustomMixController(
     private var liveDebounceJob: Job? = null
     private var previewJob: Job? = null
     private var searchJob: Job? = null
+    /** El mismo buscador que el de la biblioteca, solo con canciones. */
+    private val found = MutableStateFlow(MenuState(filter = Filter.Songs))
+    private val search = SearchSession(scope, found, home = Filter.Songs)
     @Volatile private var activeFfplay: Process? = null
 
     init {
@@ -158,7 +173,9 @@ internal class CustomMixController(
         loadJobB?.cancel()
         renderJob?.cancel()
         liveDebounceJob?.cancel()
+        search.onQuery("")
         searchJob?.cancel()
+        searchJob = null
         sliceCache.clear()
         stemCache.clear()
     }
@@ -184,62 +201,35 @@ internal class CustomMixController(
     }
 
     fun searchSongs(query: String) {
-        val q = query.trim()
-        searchJob?.cancel()
-        if (q.length < 2) {
-            _ui.update { it.copy(searchResults = emptyList(), searching = false) }
-            return
+        if (searchJob == null) searchJob = scope.launch(Dispatchers.Default) {
+            found.collect { s ->
+                val hits = s.results.filterIsInstance<SongItem>().take(15).map { song ->
+                    StudioSongOption(
+                        id = song.id,
+                        title = song.title,
+                        artist = song.artists.joinToString { it.name },
+                        sourceLabel = "YouTube",
+                        durationSec = song.duration ?: 0,
+                    )
+                }
+                _ui.update { it.copy(searchResults = hits, searching = s.searching, searchProblem = s.searchError) }
+            }
         }
-        searchJob = scope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(searching = true) }
-            val hits = runCatching {
-                YouTube.search(q, YouTube.SearchFilter.FILTER_SONG).getOrNull()?.items.orEmpty()
-                    .filterIsInstance<SongItem>()
-                    .take(15)
-                    .map { s ->
-                        StudioSongOption(
-                            id = s.id,
-                            title = s.title,
-                            artist = s.artists.joinToString { it.name },
-                            sourceLabel = "YouTube",
-                            durationSec = s.duration ?: 0,
-                        )
-                    }
-            }.getOrDefault(emptyList())
-            _ui.update { it.copy(searchResults = hits, searching = false) }
-        }
+        search.onQuery(query)
     }
+
+    fun retrySearch() = search.retry()
 
     fun loadTrack(isTrackA: Boolean, trackId: String, title: String, artist: String, durationSec: Int = 0) {
         if (isTrackA) loadJobA?.cancel() else loadJobB?.cancel()
         val job = scope.launch(Dispatchers.IO) {
             _ui.update {
-                if (isTrackA) it.copy(loadingA = true, errorMessage = null, statusMessage = "Cargando y analizando Pista A ($title)…")
-                else it.copy(loadingB = true, errorMessage = null, statusMessage = "Cargando y analizando Pista B ($title)…")
+                if (isTrackA) it.copy(loadingA = true, failedA = null, errorMessage = null, statusMessage = "Cargando y analizando Pista A ($title)…")
+                else it.copy(loadingB = true, failedB = null, errorMessage = null, statusMessage = "Cargando y analizando Pista B ($title)…")
             }
             try {
                 val file = player.studioResolveAudioFile(trackId)
-                if (file == null) {
-                    _ui.update {
-                        it.copy(
-                            loadingA = if (isTrackA) false else it.loadingA,
-                            loadingB = if (!isTrackA) false else it.loadingB,
-                            errorMessage = "No se pudo obtener el audio de «$title»",
-                        )
-                    }
-                    return@launch
-                }
-                val metrics = player.studioAnalyzeTrack(file, trackId)
-                if (metrics == null) {
-                    _ui.update {
-                        it.copy(
-                            loadingA = if (isTrackA) false else it.loadingA,
-                            loadingB = if (!isTrackA) false else it.loadingB,
-                            errorMessage = "No se pudo analizar «$title»",
-                        )
-                    }
-                    return@launch
-                }
+                val metrics = player.studioAnalyzeTrack(file, trackId) ?: throw ExplainedException("Oto no ha podido analizar esta canción")
                 val durS = durationSec.takeIf { it > 0 } ?: (metrics.durationMs / 1000L).toInt()
                 val lyrics = player.studioLyricsFor(trackId, title, artist, durS)
                 val sections = lyrics?.let { SongSections.of(it.lines) }.orEmpty()
@@ -282,34 +272,39 @@ internal class CustomMixController(
                         loadingA = if (isTrackA) false else cur.loadingA,
                         loadingB = if (!isTrackA) false else cur.loadingB,
                         recipe = updatedRecipe,
-                        statusMessage = "Lista ${if (isTrackA) "A" else "B"}: $title (${"%.1f".format(metrics.bpm ?: 0.0)} BPM · ${metrics.camelot.ifBlank { "?" }} · ${"%.1f".format(metrics.integratedLufs)} LUFS)",
+                        statusMessage = "Lista la pista ${if (isTrackA) "A" else "B"}: $title (${"%.1f".format(metrics.bpm ?: 0.0)} BPM · ${metrics.camelot.ifBlank { "?" }} · ${"%.1f".format(metrics.integratedLufs)} LUFS)",
                     )
                 }
                 // Si ya están las dos pistas listas, pre-renderizar en segundo plano para que Play sea instantáneo.
                 if (_ui.value.trackA != null && _ui.value.trackB != null) {
-                    scheduleLiveRender(autoPlayIfIdle = false, delayMs = 150L)
+                    scheduleLiveRender(150L)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Exception) {
-                Timber.w(err, "MixStudio: fallo cargando pista %s", trackId)
+                currentCoroutineContext().ensureActive()
+                val failed = StudioFailedTrack(trackId, title, artist, durationSec, LoadProblem.noted("Mezcla custom", err))
                 _ui.update {
-                    it.copy(
-                        loadingA = if (isTrackA) false else it.loadingA,
-                        loadingB = if (!isTrackA) false else it.loadingB,
-                        errorMessage = "Error cargando «$title»: ${err.message ?: err.javaClass.simpleName}",
-                    )
+                    val status = "La Pista ${if (isTrackA) "A" else "B"} no se ha cargado"
+                    if (isTrackA) it.copy(loadingA = false, failedA = failed, statusMessage = status)
+                    else it.copy(loadingB = false, failedB = failed, statusMessage = status)
                 }
             }
         }
         if (isTrackA) loadJobA = job else loadJobB = job
     }
 
+    /** Otra vez la canción que no se cargó en esa pista. */
+    fun retryTrack(isTrackA: Boolean) {
+        val failed = (if (isTrackA) _ui.value.failedA else _ui.value.failedB) ?: return
+        loadTrack(isTrackA, failed.id, failed.title, failed.artist, failed.durationSec)
+    }
+
     fun updateRecipe(affectsAudio: Boolean = true, transform: (CustomMixRecipe) -> CustomMixRecipe) {
         _ui.update { it.copy(recipe = transform(it.recipe), errorMessage = null) }
         val st = _ui.value
         if (affectsAudio && st.liveAutoUpdate && st.trackA != null && st.trackB != null) {
-            scheduleLiveRender(autoPlayIfIdle = false, delayMs = 240L)
+            scheduleLiveRender(240L)
         }
     }
 
@@ -331,7 +326,7 @@ internal class CustomMixController(
     fun setMonitorMode(mode: StudioMonitorMode) {
         _ui.update { it.copy(monitorMode = mode) }
         if (_ui.value.trackA != null && _ui.value.trackB != null) {
-            scheduleLiveRender(autoPlayIfIdle = false, delayMs = 60L)
+            scheduleLiveRender(60L)
         }
     }
 
@@ -362,18 +357,18 @@ internal class CustomMixController(
         _ui.update {
             it.copy(
                 recipe = imported.copy(notes = it.recipe.notes.ifBlank { spec.reason }, tags = it.recipe.tags),
-                statusMessage = "Plan de Oto (${mode.label}) cargado: ${spec.style.label} · ${spec.reason}",
+                statusMessage = "Propuesta de Oto (${mode.label}): ${spec.style.label} · ${spec.reason}",
             )
         }
         renderAndPlay(autoPlay = true, preservePlayhead = false)
     }
 
-    private fun scheduleLiveRender(autoPlayIfIdle: Boolean, delayMs: Long) {
+    private fun scheduleLiveRender(delayMs: Long) {
         liveDebounceJob?.cancel()
         liveDebounceJob = scope.launch {
             delay(delayMs)
             val playingNow = _ui.value.previewPlaying
-            renderAndPlay(autoPlay = playingNow || autoPlayIfIdle, preservePlayhead = playingNow)
+            renderAndPlay(autoPlay = playingNow, preservePlayhead = playingNow)
         }
     }
 
@@ -395,7 +390,7 @@ internal class CustomMixController(
                 StudioMonitorMode.SoloA -> baseRecipe.copy(manualConsole = true, bInstGain = 0f, bVocGain = 0f, gainBDb = -40f)
                 StudioMonitorMode.SoloB -> baseRecipe.copy(manualConsole = true, aInstGain = 0f, aVocGain = 0f, gainADb = -40f)
             }
-            _ui.update { it.copy(rendering = true, errorMessage = null, statusMessage = if (preservePlayhead) "Actualizando mezcla en vivo…" else "Decodificando ventanas A y B…") }
+            _ui.update { it.copy(rendering = true, errorMessage = null, statusMessage = if (preservePlayhead) "Actualizando la mezcla…" else "Preparando las dos pistas…") }
             try {
                 val (rA, rB) = recipe.effectiveRatios()
                 val targetBpm = if (recipe.bpmA > 20.0) recipe.bpmA * rA else if (recipe.bpmB > 20.0) recipe.bpmB * rB else 120.0
@@ -414,7 +409,7 @@ internal class CustomMixController(
                     dA.await() to dB.await()
                 }
                 if (sliceA == null || sliceB == null) {
-                    _ui.update { it.copy(rendering = false, errorMessage = "No se pudo decodificar el tramo de A o B (comprueba FFmpeg)") }
+                    _ui.update { it.copy(rendering = false, errorMessage = "Oto no ha podido leer una de las dos canciones") }
                     return@launch
                 }
 
@@ -423,10 +418,10 @@ internal class CustomMixController(
                 if (recipe.useStems) {
                     val sep = player.studioStemSeparator
                     if (!sep.isAvailable) {
-                        _ui.update { it.copy(rendering = false, errorMessage = "Descarga primero el modelo de Stems IA (64 MB)") }
+                        _ui.update { it.copy(rendering = false, errorMessage = "Para separar la voz hace falta una descarga de 64 MB: está en «Voces y niveles»") }
                         return@launch
                     }
-                    _ui.update { it.copy(statusMessage = "Separando stems IA (MDX-Net)… (se cachea para ajustes en vivo)") }
+                    _ui.update { it.copy(statusMessage = "Separando la voz de la música… Solo tarda la primera vez.") }
                     stemsA = separateCached(a.id, aFrom, aTo, sliceA)
                     currentCoroutineContext().ensureActive()
                     stemsB = separateCached(b.id, bFrom, bTo, sliceB)
@@ -451,7 +446,7 @@ internal class CustomMixController(
                         rendered = rendered,
                         previewDurationMs = rendered.totalMs,
                         previewPositionMs = if (preservePlayhead && wasPlaying) it.previewPositionMs.coerceIn(0L, rendered.totalMs) else 0L,
-                        statusMessage = "En vivo (${"%.1f".format(rendered.totalMs / 1000.0)} s · ${monitor.label} · ${if (baseRecipe.manualConsole) "Consola libre" else rendered.spec.style.label})",
+                        statusMessage = "Mezcla lista (${"%.1f".format(rendered.totalMs / 1000.0)} s · ${monitor.label} · ${if (baseRecipe.manualConsole) "Consola libre" else rendered.spec.style.label})",
                     )
                 }
                 // Si ya estaba sonando en vivo, el bucle de audio recoge `liveBridgeRef` automáticamente sin cortar.
@@ -462,7 +457,7 @@ internal class CustomMixController(
                 throw cancel
             } catch (err: Exception) {
                 Timber.w(err, "MixStudio: error renderizando")
-                _ui.update { it.copy(rendering = false, errorMessage = "Error al renderizar: ${err.message ?: err.javaClass.simpleName}") }
+                _ui.update { it.copy(rendering = false, errorMessage = "No se ha podido preparar la mezcla. Prueba otra vez.") }
             }
         }
     }
@@ -477,7 +472,7 @@ internal class CustomMixController(
             val to = (from + 4_500L).coerceAtMost(track.metrics.durationMs)
             val slice = DesktopSliceDecoder.decodeWindow(track.file, from, to)
             if (slice == null) {
-                _ui.update { it.copy(errorMessage = "No se pudo decodificar la escucha de ${track.title}") }
+                _ui.update { it.copy(errorMessage = "Oto no ha podido leer «${track.title}»") }
                 return@launch
             }
             playOneShotPcm(slice.stereoPcm, slice.sampleRate)
@@ -540,9 +535,8 @@ internal class CustomMixController(
         var active = liveBridgeRef.get() ?: return
         val sr = active.sampleRate
         val format = AudioFormat(sr.toFloat(), 16, 2, true, false)
-        var line: SourceDataLine? = null
-        try {
-            line = AudioSystem.getSourceDataLine(format).also { it.open(format, sr * 4 / 8); it.start() }
+        val line = try {
+            AudioSystem.getSourceDataLine(format).also { it.open(format, sr * 4 / 8); it.start() }
         } catch (err: Exception) {
             Timber.w(err, "MixStudio: SourceDataLine no disponible, probando respaldo ffplay")
             playFallbackWithFfplay(active, startMs)
@@ -622,7 +616,7 @@ internal class CustomMixController(
             throw cancel
         } catch (err: Exception) {
             Timber.w(err, "MixStudio: error en bucle de audio en vivo")
-            _ui.update { it.copy(errorMessage = "Error de audio: ${err.message ?: err.javaClass.simpleName}") }
+            _ui.update { it.copy(errorMessage = NO_SOUND) }
         } finally {
             runCatching { line.stop(); line.flush(); line.close() }
             _ui.update { it.copy(previewPlaying = false) }
@@ -661,7 +655,7 @@ internal class CustomMixController(
             throw cancel
         } catch (err: Exception) {
             Timber.w(err, "MixStudio: error en escucha rápida")
-            _ui.update { it.copy(errorMessage = "No se pudo abrir salida de audio: ${err.message ?: err.javaClass.simpleName}") }
+            _ui.update { it.copy(errorMessage = NO_SOUND) }
         } finally {
             runCatching { line?.stop(); line?.flush(); line?.close() }
         }
@@ -670,7 +664,7 @@ internal class CustomMixController(
     private suspend fun playFallbackWithFfplay(bridge: RenderedDjBridge, startMs: Long) {
         val ffplay = DesktopTools.find("ffplay")
         if (ffplay == null) {
-            _ui.update { it.copy(errorMessage = "Sin línea de audio ni ffplay disponible para preescuchar") }
+            _ui.update { it.copy(errorMessage = NO_SOUND) }
             return
         }
         val tmpWav = File(OtoDirs.cacheDir, "mix-studio/preview_live.wav").apply { parentFile?.mkdirs() }
@@ -693,7 +687,8 @@ internal class CustomMixController(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: Exception) {
-            _ui.update { it.copy(errorMessage = "Error en respaldo ffplay: ${err.message ?: err.javaClass.simpleName}") }
+            Timber.w(err, "MixStudio: error en el respaldo ffplay")
+            _ui.update { it.copy(errorMessage = NO_SOUND) }
         } finally {
             runCatching { activeFfplay?.destroyForcibly() }
             activeFfplay = null
@@ -762,7 +757,7 @@ internal class CustomMixController(
     fun copyRecipeJsonToClipboard(): Boolean = runCatching {
         val json = _ui.value.recipe.toJson().toString(2)
         Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(json), null)
-        _ui.update { it.copy(statusMessage = "Receta JSON copiada al portapapeles") }
+        _ui.update { it.copy(statusMessage = "Receta copiada") }
         true
     }.getOrDefault(false)
 

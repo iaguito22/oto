@@ -780,4 +780,50 @@ class VocalHandoffTest {
         const val ORIGIN_A = 100_000L
         const val ORIGIN_B = 0L
     }
+
+    // Issue #18, Iago, 23/12: «la 1 y 2 siguen cortando la letra muy brusco». Las dos, simplificadas, con los tiempos medidos
+    // en su voz separada; [level] es la parte de su máximo a la que suena en cada segundo.
+
+    private fun sung(seconds: Double, hz: Double, level: (Double) -> Double) = FloatArray((seconds * sr).toInt() * 2) { i ->
+        val t = (i / 2).toDouble() / sr
+        (0.6 * level(t) * sin(2 * PI * hz * t)).toFloat()
+    }
+
+    @Test
+    fun aHeldNoteThatOutlastsItsLyricIsSungUntilBStartsItsLine() {
+        // Señorita → Break My Heart: la letra acaba a los 1,58 s, la nota a los 2,3 s y B empieza verso a los 2,4 s.
+        // Antes, A se iba en 1,14–1,41 s.
+        val a = sung(18.5, voiceAHz) { t ->
+            when {
+                t < 2.3 -> 0.5
+                t < 3.4 -> 0.14
+                t in 5.3..9.8 || t in 14.1..18.5 -> 1.0
+                else -> 0.02
+            }
+        }
+        val linesB = listOf(2.38..10.47, 10.62..15.02, 15.76..17.13)
+        val b = sung(18.5, voiceBHz) { t -> if (linesB.any { t in it }) 0.6 else 0.01 }
+        val linesA = listOf(0.0..1.14, 1.43..1.58, 5.29..9.38, 9.45..9.83, 14.12..15.78, 16.18..18.5)
+        val h = vocalHandoff(a, b, (18.5 * sr).toInt(), sr, 513.0, 0.0f, 0.03f, 0.14f,
+            cues = VocalCues(frames(linesA), frames(linesB), intArrayOf()))
+        assertTrue("A sigue en su nota a los 1,9 s: ${h.a[(1.9 * sr).toInt()]}", h.a[(1.9 * sr).toInt()] > 0.95f)
+        assertTrue("B canta su verso entero", h.b[(2.42 * sr).toInt()] > 0.95f)
+        assertTrue("una sola voz a la vez", h.a.indices.none { h.a[it] > 0f && h.b[it] > 0f })
+    }
+
+    @Test
+    fun aShortValleyInsideARapIsNotTheEndOfThePhrase() {
+        // California Gurls → Sweet but Psycho: A rapea seguido, con un valle de 100 ms a los 18,8 s, y acaba verso a los
+        // 20,7 s; B empieza el suyo a los 20,75 s, tras respirar. Antes, A se iba en el valle.
+        val a = sung(26.9, voiceAHz) { t -> if (t in 18.76..18.88 || t in 20.62..20.76) 0.08 else 0.6 }
+        val b = sung(26.9, voiceBHz) { t -> if (t in 16.7..17.1 || t in 20.5..20.74 || t in 24.3..24.4) 0.03 else 0.6 }
+        val linesA = listOf(14.4..15.6, 15.8..17.3, 17.3..18.2, 18.95..20.7, 20.8..22.9, 23.0..26.9)
+        val linesB = listOf(13.5..16.7, 17.1..20.5, 20.74..24.3, 24.4..26.9)
+        val h = vocalHandoff(a, b, (26.9 * sr).toInt(), sr, 467.0, 0.66f, 0.82f, 0.90f, gapMs = 350.0,
+            cues = VocalCues(frames(linesA), frames(linesB), intArrayOf()), cutCost = cutAt(18.8))
+        val gone = h.a.indexOfFirst { it <= 0f } / sr.toDouble()
+        assertTrue("A se va a los $gone s: a mitad de frase", gone in 20.5..20.9)
+        val opens = h.bStartFrame / sr.toDouble()
+        assertTrue("B se abre a los $opens s: fuera del principio de su verso", opens in 20.6..20.85)
+    }
 }

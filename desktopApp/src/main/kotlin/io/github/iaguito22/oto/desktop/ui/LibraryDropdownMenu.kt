@@ -26,7 +26,7 @@ internal fun LibraryDropdownMenu(
 ) {
     val progress by animateFloatAsState(
         if (expanded) 1f else 0f,
-        tween(if (expanded) 200 else 120, easing = FastOutSlowInEasing),
+        tween(if (expanded) 120 else 80, easing = FastOutSlowInEasing),
         label = "libraryMenu"
     )
     DropdownMenu(expanded, onDismissRequest, modifier = modifier.graphicsLayer {

@@ -34,10 +34,7 @@ class DockSnapTest {
         assertNull(matchSnap(screens, DockRect(37, 203, 961, 640), 2))
     }
 
-    @Test fun physicalAndAwtCoordinatesRoundTrip() {
-        // Centro de la vertical en AWT -> físico, como lo midió la sonda (-1240,-1041) -> (-1190,-816).
-        assertEquals(java.awt.Point(-1190, -816), portrait.toPhysical(-1240, -1041))
-        assertEquals(java.awt.Point(-1240, -1041), portrait.toAwt(-1190, -816))
+    @Test fun pointsBelongToThePhysicalScreen() {
         assertSame(portrait, screenAtPhysical(screens, -10, 600))
         assertSame(primary, screenAtPhysical(screens, -10, 700)) // fuera de ambas: la más cercana
     }

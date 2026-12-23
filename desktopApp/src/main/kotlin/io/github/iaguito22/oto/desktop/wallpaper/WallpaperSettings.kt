@@ -43,7 +43,6 @@ data class WallpaperSettings(
     val color1: String = "#8f6bff",
     val color2: String = "#ff4fa3",
     val saturacion: Float = .9f,
-    val brillo: Float = 1f,
     val arcoiris: Boolean = false,
     // Reacción
     val sens: Float = 1f,
@@ -116,7 +115,6 @@ data class WallpaperSettings(
     // Rendimiento
     val opacidad: Float = 1f,
     val fps: Int = 120,                           // 24 · 30 · 60 · 120 · 0 (sin límite). Por defecto 120 (Iago, 23/11); nunca pasa de lo que da la pantalla
-    val calidad: Float = 1f,
     val ahorro: Boolean = true,
     val pausaCompleta: Boolean = true,
 ) {

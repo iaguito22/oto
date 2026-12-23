@@ -13,8 +13,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import timber.log.Timber
 import java.awt.Desktop
 import java.io.File
 import java.net.URI
@@ -67,27 +69,7 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
     }
 
     suspend fun signInWithCookie(rawText: String): Result<Unit> = runCatching {
-        val text = rawText.trim()
-        val cookieStr = when {
-            "-H 'cookie:" in text.lowercase() -> {
-                Regex("(?i)-H\\s+['\"]cookie:\\s*([^'\"]+)['\"]").find(text)?.groupValues?.get(1) ?: text
-            }
-            "-b '" in text -> {
-                Regex("-b\\s+['\"]([^'\"]+)['\"]").find(text)?.groupValues?.get(1) ?: text
-            }
-            else -> text
-        }
-        if ("SAPISID" !in cookieStr) {
-            throw IllegalArgumentException("Falta la cookie SAPISID. Copia las cookies desde una pestaña donde tengas la sesión abierta en music.youtube.com.")
-        }
-        val visitor = YouTube.visitorData ?: ""
-        val session = Session(
-            cookie = cookieStr,
-            visitorData = visitor,
-            dataSyncId = "",
-            authUser = "0",
-        )
-        account.signIn(session)
+        account.signIn(cookieSession(rawText))
         closeChrome()
         _state.value = LoginState.Done
     }
@@ -319,4 +301,33 @@ class BrowserLogin(private val account: Account, private val scope: CoroutineSco
     private companion object {
         const val TIMEOUT_MS = 5 * 60 * 1000L
     }
+}
+
+/**
+ * La sesión de una cookie pegada a mano (o un comando cURL). La cookie no trae identidad de visitante: se pide una nueva,
+ * porque la que hubiera sin cuenta puede ser de las que el reproductor rechaza siempre (ver `VisitorIdentity`) y con cuenta ya
+ * no se cambia. Si no llega, se entra con la que haya: nunca impide iniciar sesión.
+ */
+internal suspend fun cookieSession(
+    rawText: String,
+    current: () -> String? = { YouTube.visitorData },
+    waitMs: Long = 10_000,
+    fresh: suspend () -> Result<String> = { YouTube.visitorData() },
+): Session {
+    val text = rawText.trim()
+    val cookieStr = when {
+        "-h 'cookie:" in text.lowercase() -> {
+            Regex("(?i)-H\\s+['\"]cookie:\\s*([^'\"]+)['\"]").find(text)?.groupValues?.get(1) ?: text
+        }
+        "-b '" in text -> {
+            Regex("-b\\s+['\"]([^'\"]+)['\"]").find(text)?.groupValues?.get(1) ?: text
+        }
+        else -> text
+    }
+    if ("SAPISID" !in cookieStr) {
+        throw IllegalArgumentException("Falta la cookie SAPISID. Copia las cookies desde una pestaña donde tengas la sesión abierta en music.youtube.com.")
+    }
+    val visitor = withTimeoutOrNull(waitMs) { fresh().getOrNull() }?.takeIf { it.isNotBlank() }
+    if (visitor == null) Timber.w("Se entra con la identidad de visitante que había: no llegó otra")
+    return Session(cookie = cookieStr, visitorData = visitor ?: current().orEmpty(), dataSyncId = "", authUser = "0")
 }

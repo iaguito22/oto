@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.playback.PlaylistModes
+import io.github.iaguito22.oto.lyrics.rank
+import io.github.iaguito22.oto.dj.RadioTempoOrder
 import io.github.iaguito22.oto.dj.DjAlign
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
@@ -11,6 +14,7 @@ import io.github.iaguito22.oto.DEFAULT_STEM_MIX
 import io.github.iaguito22.oto.SmartMixMode
 import io.github.iaguito22.oto.StemMixMode
 import io.github.iaguito22.oto.LocalPlaylist
+import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.PlaylistMode
@@ -20,6 +24,7 @@ import io.github.iaguito22.oto.dj.AdhdPlanner
 import io.github.iaguito22.oto.dj.AdhdSegment
 import io.github.iaguito22.oto.dj.AudioAnalysisCache
 import io.github.iaguito22.oto.dj.AudioAnalyzer
+import io.github.iaguito22.oto.dj.LongAudio
 import io.github.iaguito22.oto.dj.Catalog
 import io.github.iaguito22.oto.dj.Dj
 import io.github.iaguito22.oto.dj.DjGenre
@@ -89,12 +94,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
@@ -108,7 +117,6 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
@@ -148,14 +156,12 @@ class DesktopPlayerConnection(
     /** El bucle de lo que suena: apagado, la lista entera o una canción (como en el móvil). */
     val loopMode: StateFlow<LoopMode> = _loopMode.asStateFlow()
     private val _loop = MutableStateFlow(false)
-    override val loop: StateFlow<Boolean> = _loop.asStateFlow()
+    val loop: StateFlow<Boolean> = _loop.asStateFlow()
 
     // Como en el móvil: los valores de Ajustes valen para las listas nuevas y cada lista recuerda cómo la dejaste.
-    private val _defaultShuffle = MutableStateFlow(true)
-    val defaultShuffle: StateFlow<Boolean> = _defaultShuffle.asStateFlow()
-    private val _defaultLoop = MutableStateFlow(false)
-    private val _modes = MutableStateFlow<Map<String, PlaylistMode>>(emptyMap())
-    val modes: StateFlow<Map<String, PlaylistMode>> = _modes.asStateFlow()
+    private val listModes = PlaylistModes(prefs, scope, shuffle = true)
+    val defaultShuffle: StateFlow<Boolean> get() = listModes.defaultShuffle
+    val modes: StateFlow<Map<String, PlaylistMode>> get() = listModes.saved
     /** La lista que suena (id de lista tuya, álbum, artista…), o null con la radio y el DJ. */
     private var currentListId: String? = null
     /** Lo reciente que entró cada canción de [originalQueue] (ver [Shuffle.Item]). */
@@ -264,6 +270,13 @@ class DesktopPlayerConnection(
         )
     }
 
+    /** Otra dirección para seguir bajando el mismo archivo (en una sesión de horas caduca). Null si ya no es el mismo. */
+    private suspend fun renewed(id: String, tier: Tier, old: InnerTubeXPlayer.Stream): AudioAddress? =
+        resolveStream(id, tier).getOrNull()?.takeIf { it.itag == old.itag && it.contentLength == old.contentLength }?.let {
+            streamClients[id] = it.client
+            AudioAddress(it.url, it.headers)
+        }
+
     /** Una dirección rechazada suele ser cosa del cliente que la dio o de un cifrado viejo: se cambian los dos. */
     private fun streamRejected(id: String) {
         streamClients.remove(id)?.let { InnerTubeXPlayer.markClientFailed(id, it) }
@@ -291,13 +304,13 @@ class DesktopPlayerConnection(
                 advanceToNext()
             } else {
                 resumeAtMs = at
-                _state.update { it.copy(playing = false, buffering = false, error = "No se pudo reproducir. Pulsa para reintentar.") }
+                _state.update { it.copy(playing = false, buffering = false, error = PlaybackNotice.Failed) }
             }
             return@locked
         }
         resumeAtMs = at
         resolvingTrack = true
-        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (failure == PlaybackRecovery.Failure.Network && attempt > 1) "Sin conexión. Oto lo sigue intentando." else null) }
+        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (failure == PlaybackRecovery.Failure.Network && attempt > 1) PlaybackNotice.Offline else null) }
         resolveJob?.cancel()
         resolveJob = scope.launch {
             PlaybackRecovery.await(wait)
@@ -354,11 +367,11 @@ class DesktopPlayerConnection(
     private val _wholeTracks = MutableStateFlow(false)
     val wholeTracks = _wholeTracks.asStateFlow()
     private val _listMixAvailable = MutableStateFlow(false)
-    /** Este PC puede mezclar listas y radio: con ahorro de RAM o sin FFmpeg no hay nada que elegir. */
+    /** Aquí se puede elegir: con ahorro de RAM, sin FFmpeg o con «Mezcla inteligente» en «No» no hay nada que elegir. */
     val listMixAvailable = _listMixAvailable.asStateFlow()
 
     private fun updateListMixAvailability() {
-        _listMixAvailable.value = supportsCrossfade && !ramSaverEnabled
+        _listMixAvailable.value = supportsCrossfade && !ramSaverEnabled && smartMixMode != SmartMixMode.Off
         _wholeTracks.value = QueueMix.whole(mixChoice, settingsMix)
     }
 
@@ -452,26 +465,20 @@ class DesktopPlayerConnection(
     private fun recentStylesSnapshot(): List<DjBridgeStyle> =
         synchronized(recentBridgeStyles) { recentBridgeStyles.toList() }
 
-    private fun djLabel(mode: DjMode): String = when (mode) {
-        DjMode.Adhd -> "DJ rápido"
-        DjMode.Club -> "DJ"
-        DjMode.Normal -> "Mezcla para ti"
-    }
-
     private val activeDeck = MutableStateFlow<DesktopAudioEngine?>(null)
     private var engine: DesktopAudioEngine
         get() = requireNotNull(activeDeck.value)
         set(value) { activeDeck.value = value; refreshMixing() }
 
     /** El audio ya descargado de lo que suena ahora (para el puente de visuales); null mientras se descarga. */
-    fun currentAudioFile(): File? = activeDeck.value?.takeIf { it.state.value.bufferedFraction >= 1f }?.cachedAudioFile()
+    fun currentAudioFile(): File? = activeDeck.value?.takeIf { it.state.value.bufferedFraction >= 1f && !it.isStreaming }?.cachedAudioFile()
 
     private fun createDeck(cacheName: String): DesktopAudioEngine {
         lateinit var deck: DesktopAudioEngine
         deck = DesktopAudioEngine(
             cacheDir = File(OtoDirs.cacheDir, cacheName),
             scope = scope,
-            onEnded = { scope.launch { if (activeDeck.value === deck) onTrackFinished(completedNaturally = true) } },
+            onEnded = { scope.launch { if (activeDeck.value === deck) onTrackFinished() } },
             onError = { err ->
                 scope.launch {
                     if (activeDeck.value === deck) {
@@ -485,10 +492,9 @@ class DesktopPlayerConnection(
             },
         ).apply {
             createAnalysisConsumer = { trackId, _ ->
-                val needAnalysis = !ramSaverEnabled && (dj != null || smartMixEnabled || fadeSeconds > 0 || mixChoice != true)
+                val needAnalysis = wantsAnalysis()
                 val existing = analysisCache.get(trackId)
-                val alreadyCached = existing != null && existing.coversWholeSong &&
-                    existing.analysisVersion >= io.github.iaguito22.oto.dj.AudioMetrics.VERSION
+                val alreadyCached = LongAudio.analyzedEnough(existing)
                 if (!needAnalysis || alreadyCached) {
                     null
                 } else {
@@ -526,7 +532,8 @@ class DesktopPlayerConnection(
                                         }
                                     },
                                 ).let {
-                                    if (durationMs > 0L && it.durationMs <= 0L) it.copy(durationMs = durationMs) else it
+                                    if (durationMs > 0L && it.durationMs <= 0L) it.copy(durationMs = durationMs)
+                                    else if (LongAudio.isLong(durationMs)) it.asPartOf(durationMs) else it
                                 }
                                 finishedMetrics = metrics
                                 analysisCache.put(metrics, persist = true)
@@ -596,7 +603,8 @@ class DesktopPlayerConnection(
     /**
      * La próxima mezcla, para la cola y la barra de tiempo: mientras se prepara la siguiente (bajarla y analizarla)
      * solo se sabe que se está preparando (con su [progress] real por fase); lista, dónde empieza, dónde pasa a oírse
-     * la siguiente y con qué estilo (`progress == null`).
+     * la siguiente y con qué estilo (`progress == null`). [startMs] es el inicio del cruce; [markMs], donde entra
+     * «Mezclando» (el puente empieza a oírse hasta 6,4 s antes del cruce): es lo que se pinta en la barra.
      */
     data class NextMix(
         val nextId: String,
@@ -605,6 +613,7 @@ class DesktopPlayerConnection(
         val style: String?,
         val ready: Boolean,
         val progress: io.github.iaguito22.oto.dj.MixPrepProgress? = null,
+        val markMs: Long? = startMs,
     )
     private val _nextMix = MutableStateFlow<NextMix?>(null)
     val nextMix: StateFlow<NextMix?> = _nextMix.asStateFlow()
@@ -617,6 +626,8 @@ class DesktopPlayerConnection(
 
     init {
         // El análisis por adelantado va de uno en uno (RAM y CPU); con una mezcla esperando o en DJ rápido, más deprisa.
+        PrepWork.install()
+        io.github.iaguito22.oto.desktop.RamSaver.canPause = { engine.survivesPause() && outgoing?.survivesPause() != false }
         DesktopOnnxBeatModel.urgent = { isMixPrepBusy() || dj?.mode == DjMode.Adhd }
     }
 
@@ -652,7 +663,7 @@ class DesktopPlayerConnection(
             if (cur.progress != progress) {
                 _nextMix.value = cur.copy(style = progress.style ?: cur.style, progress = progress)
             }
-        } else if (cur == null && _state.value.playing && !crossfadeActive && !engine.isPlayingBridge) {
+        } else if (cur == null && _state.value.playing && !crossfadeActive && !engine.isPlayingBridge && !engine.isBridgeHeard) {
             _nextMix.value = NextMix(
                 nextId = progress.nextId,
                 startMs = null,
@@ -670,7 +681,7 @@ class DesktopPlayerConnection(
     }
 
     private fun refreshMixing() {
-        _mixing.value = outgoing != null || activeDeck.value?.isPlayingBridge == true
+        _mixing.value = outgoing != null || activeDeck.value?.isBridgeHeard == true
     }
     @Volatile private var classicFadeSeconds = 0
     private val fadeSeconds: Int get() = if (mixChoice == true || ramSaverEnabled) 0 else if (smartMixEnabled) DEFAULT_SMART_MIX_SECONDS else classicFadeSeconds
@@ -770,7 +781,7 @@ class DesktopPlayerConnection(
         scope.launch {
             var opening = true
             prefs.shuffle.collect {
-                _defaultShuffle.value = it
+                listModes.setDefaultShuffle(it)
                 // Al abrir manda lo que se recuperó de la última vez, no el ajuste para las listas nuevas.
                 if (currentListId == null && !(opening && _state.value.id != null)) _shuffle.value = it
                 opening = false
@@ -779,17 +790,19 @@ class DesktopPlayerConnection(
         scope.launch {
             var opening = true
             prefs.loop.collect {
-                _defaultLoop.value = it
+                listModes.setDefaultLoop(it)
                 if (currentListId == null && originalQueue != null && !(opening && _state.value.id != null)) applyLoopMode(if (it) LoopMode.All else LoopMode.Off)
                 opening = false
             }
         }
-        scope.launch { prefs.playlistModes.collect { _modes.value = it } }
+        listModes.load()
         scope.launch { prefs.likedIds.collect { liked = it } }
         scope.launch {
             prefs.smartMixMode.collect {
                 if (smartMixMode != it && fading?.isActive != true) cancelCrossfade()
                 smartMixMode = it
+                // Sin el control a la vista, lo elegido con él no puede seguir mandando.
+                if (it == SmartMixMode.Off) mixChoice = null
                 updateListMixAvailability()
             }
         }
@@ -849,8 +862,8 @@ class DesktopPlayerConnection(
 
     /** Mantiene el volumen del usuario y la normalización separados de la curva del fundido. */
     private fun applyDeckGains() {
-        engine.setGain((volumeGain() * currentLoudnessGain * fadeIn * transportGain).coerceIn(0f, 2f))
-        outgoing?.setGain((volumeGain() * outgoingGain * fadeOut * transportGain).coerceIn(0f, 2f))
+        engine.setGain(volumeGain() * fadeIn * transportGain, currentLoudnessGain)
+        outgoing?.setGain(volumeGain() * fadeOut * transportGain, outgoingGain)
     }
 
     private fun cancelCrossfade() {
@@ -944,6 +957,7 @@ class DesktopPlayerConnection(
             val state = engine.state.value
             val activeAdhd = if (dj?.mode == DjMode.Adhd && fullOnceTrackId != current?.id) _adhdSegment.value else null
             val pcmSupported = supportsCrossfade
+            if (current != null && dj?.mode != DjMode.Adhd) analyzeTail(current.id, state)
             val fallbackEnabled = dj != null || smartMixEnabled
             val canPrepareCrossfade = pcmSupported && !ramSaverEnabled && (fadeSeconds > 0 || activeAdhd != null || fallbackEnabled)
             val length = if (activeAdhd != null) {
@@ -1026,7 +1040,7 @@ class DesktopPlayerConnection(
                         outgoingDurationMs = state.durationMs,
                         incomingDurationMs = oldCandidate.deck.state.value.durationMs,
                         configuredFadeMs = length,
-                        outgoingAudio = analysisCache.get(current.id), incomingAudio = analysisCache.get(oldCandidate.next.id),
+                        outgoingAudio = analysisCache.outgoing(current.id), incomingAudio = analysisCache.get(oldCandidate.next.id),
                         outgoingLyrics = lyricsStore.peekAligned(current.id) as? Lyrics.Synced,
                         incomingLyrics = lyricsStore.peekAligned(oldCandidate.next.id) as? Lyrics.Synced,
                         outgoingVocals = outSections, incomingVocals = inSections,
@@ -1083,10 +1097,10 @@ class DesktopPlayerConnection(
                 val waitPlan = activeAdhd != null && dj != null && smartMixEnabled && candidate != null && candidate.plan == null &&
                     preparation?.isActive == true && preparingKey == key &&
                     DesktopTransitionPlanner.waitsForAdhdPlan(posMs, state.durationMs, activeAdhd)
-                if (waitPlan && activeAdhd != null && posMs >= activeAdhd.fadeOutStartMs && planWaitLoggedKey != adhdTrackKey) {
+                if (waitPlan && posMs >= activeAdhd.fadeOutStartMs && planWaitLoggedKey != adhdTrackKey) {
                     planWaitLoggedKey = adhdTrackKey
                     Timber.tag("oto.mix").i("DJ rápido: esperando el plan de %s -> %s a %d ms (trozo hasta %d)",
-                        current.id, candidate?.next?.id, posMs, activeAdhd.endMs)
+                        current.id, candidate.next.id, posMs, activeAdhd.endMs)
                 }
                 val plannedAction = if (waitPlan) TransitionAction.None else DesktopTransitionPlanner.evaluate(
                     positionMs = posMs,
@@ -1135,7 +1149,7 @@ class DesktopPlayerConnection(
                                     }
                                     // Dejar vaciar el buffer de hardware (~128 ms) en silencio antes de cerrar la línea.
                                     delay(140L)
-                                    onTrackFinished(completedNaturally = true)
+                                    onTrackFinished()
                                 }
                             }
                         }
@@ -1143,7 +1157,9 @@ class DesktopPlayerConnection(
                     }
                 }
             }
-            val mix = if (!canPrepareCrossfade || length <= 0 || key == null || next == null || fading?.isActive == true || engine.isPlayingBridge) null else {
+            // Null también mientras se oye el final del puente (1,5 s): `shortLead`, abajo, espera ese rato. Con los 4 s de
+            // LIVE_FADE_LEAD_MS aún da tiempo a vaciar la salida; no alargarlo.
+            val mix = if (!canPrepareCrossfade || length <= 0 || key == null || next == null || fading?.isActive == true || engine.isBridgeHeard) null else {
                 val ready = preparedNext?.takeIf { it.currentId == current?.id && it.next.id == next.id }
                 val armedSummary = armedBridgeInfo?.takeIf {
                     current != null && it.first == Triple(current.id, currentIndex, next.id) &&
@@ -1162,6 +1178,7 @@ class DesktopPlayerConnection(
                         style = armedSummary.spec.label,
                         ready = true,
                         progress = null,
+                        markMs = engine.bridgeMarkMs(armedSummary.spec),
                     )
                 } else {
                     val window = ready?.let {
@@ -1176,7 +1193,14 @@ class DesktopPlayerConnection(
                         window = window,
                         style = ready?.plan?.takeIf { it.fadeDurationMs > 0L && it.bridgeSpec?.style != DjBridgeStyle.OutroTail }?.label,
                         preparing = preparingKey == key || prepBusy,
-                    )
+                    )?.let { shown ->
+                        // Su puente aún no está armado: si da tiempo, la marca ya va donde empezará a oírse.
+                        val spec = DesktopTransitionPlanner.bridgeSpecFor(ready?.plan, state.durationMs,
+                            current?.let { sectionsOf(it.id) }.orEmpty(), sectionsOf(next.id))
+                        if (spec == null || !shown.ready || !smartMixEnabled || engine.currentPositionMs() >= spec.preRollStartMs ||
+                            bridgeFailedPair == Triple(current?.id, currentIndex, next.id)) shown
+                        else shown.copy(markMs = spec.markMs())
+                    }
                     // Conservar los tiempos previstos mientras se renderiza el puente.
                     if (rendering || prepBusy) {
                         val fallbackProg = liveProgress ?: MixPrepProgress(
@@ -1195,6 +1219,9 @@ class DesktopPlayerConnection(
             if (_nextMix.value != mix) _nextMix.value = mix
             val posMs = engine.currentPositionMs()
             val mixStartMs = mix?.startMs
+            // El puente lleva la mezcla ya hecha y aguanta con todo por delante; el fundido en vivo, no.
+            engine.shortLead = fading?.isActive == true || tempoReturnJob?.isActive == true ||
+                (mixStartMs != null && !engine.isPlayingBridge && armedBridgePair == null && mixStartMs - posMs < LIVE_FADE_LEAD_MS)
             val farFromMix = state.playing && !playbackBusy && preparedNext != null &&
                 mixStartMs != null && (mixStartMs - posMs) > 35_000L && activeAdhd == null
             val waitMs = when {
@@ -1267,6 +1294,7 @@ class DesktopPlayerConnection(
                     playWhenReady = false,
                     initialPositionMs = initialPos,
                     trackId = next.id,
+                    renew = { renewed(next.id, tier, stream) },
                 )
             }
             // Si la bajada falla deja de cargar sin llegar al final: no se esperan los 90 s para volver a probar.
@@ -1284,7 +1312,7 @@ class DesktopPlayerConnection(
                         ),
                     )
                     !st.buffering
-                }.bufferedFraction >= 1f
+                }.bufferedFraction >= 1f || deck.isStreaming
             } == true
             if (!ready) return
             val provisional = PreparedNext(current.id, next, deck, quality, gain, nextSeg, null)
@@ -1318,7 +1346,7 @@ class DesktopPlayerConnection(
                 awaitAnalysis(current.id)
             }
             val nextCachedAnalysis = analysisCache.get(next.id)
-            if (nextCachedAnalysis?.isCurrentWhole != true) {
+            if (!LongAudio.analyzedEnough(nextCachedAnalysis)) {
                 reportMixPrepProgress(
                     MixPrepProgress(
                         nextId = next.id,
@@ -1418,9 +1446,45 @@ class DesktopPlayerConnection(
         }
     }
 
+    private var tailJob: Pair<String, Job>? = null
+
+    /**
+     * El final de un audio largo, para mezclarlo con la siguiente: se analiza al acercarse, cuando ya se baja porque va a
+     * sonar. El plan se rehace con él ([refreshBridgeAnalysis]).
+     */
+    private fun analyzeTail(id: String, state: DesktopAudioEngine.EngineState) {
+        val total = state.durationMs
+        if (!LongAudio.isLong(total) || state.buffering || engine.currentPositionMs() < total - LongAudio.AHEAD_MS || !wantsAnalysis()) return
+        if (tailJob?.first == id && tailJob?.second?.isActive == true || analysisCache.outgoing(id)?.isCurrentWhole == true) return
+        val file = engine.cachedAudioFile() ?: return
+        if (tailFailed == id) return
+        tailJob?.second?.cancel()
+        tailJob = id to scope.launch(PrepWork.dispatcher) {
+            val from = total - LongAudio.EDGE_MS
+            try {
+                val session = AudioAnalyzer.Session(id, 48_000, 2)
+                DesktopBeat.analyze(file = file, cancelled = { !isActive }, fromMs = from, onChunk = { samples, count -> session.feedSamples(samples, count) })
+                val part = session.finish(cancelled = { !isActive })
+                currentCoroutineContext().ensureActive()
+                if (part.durationMs < LongAudio.EDGE_MS / 2) { tailFailed = id; return@launch }
+                analysisCache.putTail(LongAudio.tail(part, from, total))
+                analysisRevision.incrementAndGet()
+                Timber.tag("oto.mix").i("Final de %s analizado: %.0f BPM, %d pulsos", id, part.bpm ?: 0.0, part.beatGrid.size)
+                wakeCrossfadeWatcher()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                tailFailed = id
+                Timber.w(error, "No se pudo analizar el final de %s", id)
+            }
+        }
+    }
+    @Volatile private var tailFailed: String? = null
+
+    private fun wantsAnalysis(): Boolean = !ramSaverEnabled && (dj != null || smartMixEnabled || fadeSeconds > 0 || mixChoice != true)
+
     private fun bridgeAnalysis(a: String, b: String): BridgeAnalysis {
-        fun complete(id: String) = analysisCache.get(id)?.isCurrentWhole == true
-        return BridgeAnalysis(complete(a), complete(b), hasSyncedLyrics(a), hasSyncedLyrics(b))
+        return BridgeAnalysis(analysisCache.outgoing(a)?.isCurrentWhole == true, LongAudio.analyzedEnough(analysisCache.get(b)), hasSyncedLyrics(a), hasSyncedLyrics(b))
     }
 
     private fun hasSyncedLyrics(id: String): Boolean = lyricsStore.peek(id) is Lyrics.Synced
@@ -1497,7 +1561,7 @@ class DesktopPlayerConnection(
             maybeLocked {
                 if (dj === activeDj) {
                     val stemsOkNow = stemSeparator.isAvailable && _stemMixMode.value.allows(true)
-                    withStemDeadline(current.id, next.id, stemsOkNow, reuseWork) { stems -> activeDj.transitionPlan(
+                    withStemDeadline(current.id, next.id, stemsOkNow, reuseWork) { stems -> activeDj.prepareTransitionPlan(
                         outgoing = current.toTrack(),
                         incoming = next.toTrack(),
                         outgoingDurationMs = curDurMs,
@@ -1514,7 +1578,7 @@ class DesktopPlayerConnection(
                         recentStyles = recentStylesSnapshot(),
                         stemsAvailable = stems,
                         longClubFromMs = longClubFromMs(current.id, next.id),
-                    ) }
+                    )() }
                 } else null
             }
         } else if (smartMixEnabled) {
@@ -1522,7 +1586,7 @@ class DesktopPlayerConnection(
             withStemDeadline(current.id, next.id, stemsOkNow, reuseWork) { stems -> DjTransitionPlanner.plan(
                 outgoingDurationMs = curDurMs,
                 configuredFadeMs = configuredFadeMs,
-                outgoingAudio = analysisCache.get(current.id),
+                outgoingAudio = analysisCache.outgoing(current.id),
                 incomingAudio = analysisCache.get(next.id),
                 outgoingAdhd = null,
                 incomingAdhd = null,
@@ -1647,7 +1711,7 @@ class DesktopPlayerConnection(
                             style = styleLabel,
                         ),
                     )
-                    val (rendered, preRoll12k, syncRefB) = withContext(Dispatchers.Default) {
+                    val (rendered, preRoll12k, syncRefB) = withContext(PrepWork.dispatcher) {
                         val r = DjBridgeRenderer.renderSliceBridge(
                             spec = spec,
                             sliceA = sliceA.stereoPcm,
@@ -1681,7 +1745,8 @@ class DesktopPlayerConnection(
                 val usedStems = armed.usedStems
 
                 currentCoroutineContext().ensureActive()
-                val curEnginePos = engine.currentPositionMs()
+                // El puente se une a lo que se está escribiendo, que va por delante de lo que suena.
+                val curEnginePos = engine.currentPositionMs() + (engine.pendingOutputMs() - PcmOutput.SHORT_LEAD_MS).coerceAtLeast(0L)
                 val stillValid = djIndexGate.locked {
                     currentIndex == pairKey.second &&
                         songQueue.getOrNull(currentIndex)?.id == pairKey.first &&
@@ -1699,14 +1764,14 @@ class DesktopPlayerConnection(
                     DesktopAudioEngine.ArmedBridge(
                         outgoingTrackId = outgoing.id,
                         incomingTrackId = candidate.next.id,
-                        nextFile = inFile,
+                        nextFile = StreamedAudio.of(inFile)?.file ?: inFile,
                         nextDurationMs = inDurMs,
                         bridge = rendered,
                         preRoll12k = preRoll12k,
                         syncRefB12k = syncRefB.first,
                         syncRefBOriginMs = syncRefB.second,
                         volumeScale = { (volumeGain() * transportGain).coerceIn(0f, 2f) },
-                        nextGainLinear = { (volumeGain() * candidate.gain * transportGain).coerceIn(0f, 2f) },
+                        nextGain = { candidate.gain },
                         onAudibleSwitch = {
                             if (switchCommitted) return@ArmedBridge
                             switchCommitted = true
@@ -1725,29 +1790,13 @@ class DesktopPlayerConnection(
                                     currentLoudnessGain = candidate.gain
                                     fullOnceTrackId = null
                                     _djFullOnce.value = false
-                                    val resolvedSeg = candidate.adhdSegment
                                     val enteredAt = spec.entryInMs
-                                    _adhdSegment.value = if (resolvedSeg != null && abs(enteredAt - resolvedSeg.startMs) > 1_500L) {
-                                        resolvedSeg.startingAt(enteredAt)
-                                    } else resolvedSeg
+                                    _adhdSegment.value = candidate.adhdSegment?.enteredAt(enteredAt)
                                     _djTanda.value = if (activeDj != null) djTandas[song.id] else null
                                     currentTrackStartOffsetMs = enteredAt
                                     finishedAdhdTrackKey = null
-                                    _currentQuality.value = candidate.quality
-                                    candidate.quality?.let { StreamInfo.put(song.id, it) }
-                                    _state.value = NowPlaying(
-                                        id = song.id,
-                                        title = song.title,
-                                        artist = song.artists.joinToString { it.name },
-                                        artists = song.artists.map { it.name to it.id },
-                                        album = song.album?.name,
-                                        artwork = song.thumbnail,
-                                        playing = true,
-                                        buffering = false,
-                                        durationMs = inDurMs,
-                                        upNext = (songQueue.size - 1 - currentIndex).coerceAtLeast(0),
-                                        index = currentIndex,
-                                    )
+                                    showQuality(song.id, candidate.quality)
+                                    _state.value = playingNow(song, playing = true, buffering = false, durationMs = inDurMs)
                                     syncQueueFlow()
                                 }
                             }
@@ -1756,10 +1805,7 @@ class DesktopPlayerConnection(
                                     djMutex.withLock {
                                         if (dj === activeDj) {
                                             commitDjQueueAdvanceLocked(activeDj, song.id)
-                                            (activeDj.tandaOf(song.id) ?: activeDj.tanda)?.let { t ->
-                                                djTandas[song.id] = t
-                                                _djTanda.value = t
-                                            }
+                                            activeDj.noteTanda(song.id)?.let { _djTanda.value = it }
                                         }
                                     }
                                 }
@@ -2075,6 +2121,8 @@ class DesktopPlayerConnection(
         val length = action.durationMs
         val simple = action.fallback
         val old = engine
+        old.shortLead = true
+        next.deck.shortLead = true
         val originalIndex = currentIndex
         val oldGain = currentLoudnessGain
         val deck = next.deck
@@ -2136,7 +2184,7 @@ class DesktopPlayerConnection(
                 return
             }
             // B ya a su volumen final: lo que se oye lo deciden sus cambios programados (en silencio hasta su riser).
-            deck.setGain((volumeGain() * matchedIncomingGain(next.gain, plan?.incomingGainMatch ?: 1f, 1f) * transportGain).coerceIn(0f, 2f))
+            deck.setGain(volumeGain() * transportGain, matchedIncomingGain(next.gain, plan?.incomingGainMatch ?: 1f, 1f))
         } else {
             deck.setGain(0f)
         }
@@ -2204,30 +2252,14 @@ class DesktopPlayerConnection(
                 fullOnceTrackId = null
                 _djFullOnce.value = false
                 // B entró por la mezcla donde la puso el plan (hasta −8/+4 s del trozo): el trozo cuenta desde ahí.
-                val enteredAt = plan?.incomingStartMs
-                _adhdSegment.value = if (resolvedNextSeg != null && enteredAt != null && kotlin.math.abs(enteredAt - resolvedNextSeg.startMs) > 1_500L) {
-                    resolvedNextSeg.startingAt(enteredAt)
-                } else resolvedNextSeg
+                _adhdSegment.value = resolvedNextSeg?.enteredAt(plan?.incomingStartMs)
                 _djTanda.value = resolvedTanda
                 currentTrackStartOffsetMs = plan?.incomingStartMs ?: resolvedNextSeg?.startMs ?: 0L
                 finishedAdhdTrackKey = null
                 resumeAtMs = 0L; wantPlay = true
                 engine = deck
-                _currentQuality.value = next.quality
-                next.quality?.let { StreamInfo.put(song.id, it) }
-                _state.value = NowPlaying(
-                    id = song.id,
-                    title = song.title,
-                    artist = song.artists.joinToString { it.name },
-                    artists = song.artists.map { it.name to it.id },
-                    album = song.album?.name,
-                    artwork = song.thumbnail,
-                    playing = true,
-                    buffering = false,
-                    durationMs = deck.state.value.durationMs,
-                    upNext = (songQueue.size - 1 - currentIndex).coerceAtLeast(0),
-                    index = currentIndex,
-                )
+                showQuality(song.id, next.quality)
+                _state.value = playingNow(song, playing = true, buffering = false, durationMs = deck.state.value.durationMs)
                 syncQueueFlow()
                 scope.launch { prefs.addHeard(song.toHeard()) }
                 fetchLyrics(song)
@@ -2287,7 +2319,10 @@ class DesktopPlayerConnection(
                 )
             }
             while (dropCut == null) {
-                val p = ((System.nanoTime() - start) / 1_000_000.0 / safeLength).toFloat().coerceIn(0f, 1f)
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000.0
+                val p = (elapsedMs / safeLength).toFloat().coerceIn(0f, 1f)
+                // Los filtros se aplican al escribir y el volumen al sonar: va detrás para que se oigan a la vez.
+                val heardP = ((elapsedMs - deck.fadeLagMs) / safeLength).toFloat().coerceIn(0f, 1f)
                 if (phaseLock && plan != null && !phaseLocked && System.nanoTime() - lastPhaseAt >= 150_000_000L) {
                     lastPhaseAt = System.nanoTime()
                     if (p < plan.bassSwapAt - 0.06f) {
@@ -2321,27 +2356,31 @@ class DesktopPlayerConnection(
                     }
                 }
                 if (useEchoOut) {
-                    val frame = MixCurve.echoOut(p, plan.highPassStartHz, plan.highPassEndHz, plan.echoOutWet, plan.echoDelayMs.toInt(), plan.echoFeedback)
-                    fadeOut = frame.outEnvelope
-                    fadeIn = frame.inEnvelope
+                    fun at(p: Float) = MixCurve.echoOut(p, plan.highPassStartHz, plan.highPassEndHz, plan.echoOutWet, plan.echoDelayMs.toInt(), plan.echoFeedback)
+                    val frame = at(p)
+                    val heard = at(heardP)
+                    fadeOut = heard.outEnvelope
+                    fadeIn = heard.inEnvelope
                     old.setMixBands(frame.outBands)
                     deck.setMixBands(frame.inBands)
                 } else if (plan?.style == DjTransitionStyle.BeatMatchLongMix) {
                     val width = ((plan.incomingAudio?.beatPeriodMs ?: 500.0) / safeLength).toFloat().coerceIn(0.03f, 0.12f)
                     val (outBands, inBands) = MixCurve.djMatched(p, plan.bassSwapAt, width)
-                    fadeOut = outBands.overall; fadeIn = inBands.overall
+                    val (outHeard, inHeard) = MixCurve.djMatched(heardP, plan.bassSwapAt, width)
+                    fadeOut = outHeard.overall; fadeIn = inHeard.overall
                     old.setMixBands(outBands.copy(overall = 1f))
                     deck.setMixBands(inBands.copy(overall = 1f))
                 } else {
                     val useSmartBands = !simple && (smartMixEnabled || (plan?.useBassSwap == true))
                     val (outBands, inBands) = MixCurve.bands(p, useSmartBands)
-                    fadeOut = outBands.overall; fadeIn = inBands.overall
+                    val (outHeard, inHeard) = MixCurve.bands(heardP, useSmartBands)
+                    fadeOut = outHeard.overall; fadeIn = inHeard.overall
                     old.setMixBands(outBands.copy(overall = 1f))
                     deck.setMixBands(inBands.copy(overall = 1f))
                 }
                 if (engine === deck) currentLoudnessGain = matchedIncomingGain(next.gain, plan?.incomingGainMatch ?: 1f, p)
                 applyDeckGains()
-                if (p >= 1f) {
+                if (heardP >= 1f) {
                     completedCleanly = true
                     break
                 }
@@ -2354,7 +2393,7 @@ class DesktopPlayerConnection(
                 fadeIn = 1f
                 deck.resetMixBands()
                 applyDeckGains()
-                delay(160)
+                delay(160L - deck.fadeLagMs.coerceAtMost(120L))
             }
             Timber.tag("oto.mix").i(
                 "Mezcla %s -> %s finalizada: clean=%s elapsed=%d ms",
@@ -2420,7 +2459,7 @@ class DesktopPlayerConnection(
         radio = newRadio(song.id)
         originalQueue = null
         currentListId = null
-        _shuffle.value = _defaultShuffle.value
+        _shuffle.value = defaultShuffle.value
         applyLoopMode(LoopMode.Off)
         _source.value = Source("Radio", song.title)
         songQueue = mutableListOf(song)
@@ -2497,9 +2536,7 @@ class DesktopPlayerConnection(
             },
             list.name, local = list.id.takeUnless { smart },
         )
-        val n = list.songs.size
-        val age = { i: Int -> if (n == 1) 0f else (if (newestFirst) i else n - 1 - i) / (n - 1f) }
-        playList(list.id, list.songs.map { it.toSong() }, List(n) { age(it) }, start)
+        playList(list.id, list.songs.map { it.toSong() }, Shuffle.ages(list.songs.size, newestFirst), start)
     }
 
     private fun clearDjSession() {
@@ -2528,10 +2565,9 @@ class DesktopPlayerConnection(
         stopRadio()
         stopAutoplay()
         currentListId = listId
-        val mode = listId?.let { _modes.value[it] } ?: PlaylistMode(_defaultShuffle.value, defaultLoopMode())
+        val mode = listModes.start(listId)
         _shuffle.value = mode.shuffle
         applyLoopMode(mode.loop)
-        if (listId != null && listId !in _modes.value) saveMode(listId, mode)
         originalQueue = items.toList()
         ages = itemAges
         val ordered = if (!mode.shuffle) items else {
@@ -2548,10 +2584,6 @@ class DesktopPlayerConnection(
 
     private fun shuffleItems(items: List<SongItem>, itemAges: List<Float?>) =
         items.mapIndexed { i, s -> Shuffle.Item(s.id, s.artists.joinToString { it.name }, itemAges.getOrNull(i)) }
-
-    override fun playDj(onFail: () -> Unit) = playDj(DjMode.Club, onFail)
-
-    fun playDjClub(onFail: () -> Unit = {}) = playDj(DjMode.Club, onFail)
 
     fun playDj(mode: DjMode, onFail: () -> Unit) = startDjSession(mode.sessionMode, seed = null, onFail = onFail)
 
@@ -2595,9 +2627,7 @@ class DesktopPlayerConnection(
                 if (djGeneration.get() != gen) return@withLock
                 first = if (seed != null) newDj.startFrom(seed.toTrack(), playSeedFirst = true) else newDj.start()
                 if (first != null) {
-                    nextUp = withContext(Dispatchers.IO) {
-                        runCatching { newDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                    }
+                    nextUp = newDj.fillNextUp()
                 }
             }
             val startedTrack = first
@@ -2624,10 +2654,10 @@ class DesktopPlayerConnection(
                 originalQueue = null
                 currentListId = null
                 applyLoopMode(LoopMode.Off)
-                _source.value = Source("DJ", djLabel(mode))
+                _source.value = Source("DJ", mode.sessionName)
                 djTandas.clear()
-                (newDj.tandaOf(startedTrack.id) ?: newDj.tanda)?.let { djTandas[startedTrack.id] = it }
-                nextUp.forEach { info -> info.tanda?.let { djTandas[info.track.id] = it } }
+                newDj.noteTanda(startedTrack.id)
+                noteTandas(nextUp)
                 _djNextUp.value = nextUp
                 songQueue = (listOf(startedTrack.toSong()) + nextUp.map { it.track.toSong() }).toMutableList()
                 currentIndex = 0
@@ -2666,7 +2696,7 @@ class DesktopPlayerConnection(
         val gen = djGeneration.get()
         djReplenishJob?.cancel()
         djReplenishJob = scope.launch {
-            val updated = djMutex.withLock {
+            djMutex.withLock {
                 if (dj !== activeDj || djGeneration.get() != gen) return@withLock null
                 withContext(Dispatchers.IO) {
                     runCatching { activeDj.vetoNextUp(trackId, refillCount = DJ_NEXT_UP_COUNT) }.getOrNull()
@@ -2712,7 +2742,7 @@ class DesktopPlayerConnection(
         val club = activeDj?.mode == DjMode.Club
         val upcoming = activeDj?.nextUp()?.map { it.track.id }?.let { ids ->
             if (club) DjScout.withShortlist(ids, djShortlist, djDataSaver) { downloads.localFile(it) != null } else ids
-        } ?: djIndexGate.locked { songQueue.drop(currentIndex + 1).take(ListMixOrder.WINDOW + if (list) 1 else 0).map { it.id } }
+        } ?: djIndexGate.locked { songQueue.drop(currentIndex + 1).take(RadioTempoOrder.WINDOW + if (list) 1 else 0).map { it.id } }
         val target = scoutRound.next(
             upcoming = upcoming,
             skip = skip,
@@ -2751,12 +2781,16 @@ class DesktopPlayerConnection(
                         return@launch
                     }
                     temp!!.delete()
-                    downloadChunked(stream.url, stream.headers, stream.contentLength, temp)
+                    // De una sesión de horas, solo el principio.
+                    val bytes = stream.contentLength
+                    val long = LongAudio.estimateMs(songMs(target), bytes, stream.quality.bitrate)
+                    val limit = if (bytes != null && LongAudio.isLong(long)) LongAudio.bytesFor(LongAudio.EDGE_MS + 30_000L, bytes, long) else Long.MAX_VALUE
+                    downloadChunked(stream.url, stream.headers, bytes, temp, maxBytes = limit)
                     temp
                 }
                 // Como el móvil: el análisis (CPU) espera a que acabe la preparación de la mezcla; lo bajado no se tira.
                 while (isMixPrepBusy()) delay(500L)
-                val metrics = analyzeFile(file, target) ?: run {
+                val metrics = analyzeFile(file, target, songMs(target)) ?: run {
                     // analyzeFile da null si se cortó (una mezcla empezó a prepararse): se podrá volver a intentar.
                     scoutRound.interrupted(target)
                     return@launch
@@ -2792,12 +2826,12 @@ class DesktopPlayerConnection(
         if (radio == null || dj != null) return@locked
         val from = currentIndex + 2
         var end = from
-        while (end < songQueue.size && end - from < io.github.iaguito22.oto.dj.RadioTempoOrder.LOOKAHEAD + 2 && songQueue[end] !in manualQueueEntries) end++
+        while (end < songQueue.size && end - from < RadioTempoOrder.WINDOW && songQueue[end] !in manualQueueEntries) end++
         if (end - from < 2 || from - 1 !in songQueue.indices || songQueue[from - 1] in manualQueueEntries) return@locked
         val slice = songQueue.subList(from, end).toList()
         val ids = slice.map { it.id }
         if (ids.toSet().size != ids.size) return@locked
-        val order = io.github.iaguito22.oto.dj.RadioTempoOrder.reorder(analysisCache, songQueue[from - 1].id, ids)
+        val order = RadioTempoOrder.reorder(analysisCache, songQueue[from - 1].id, ids)
         if (order == ids) return@locked
         val byId = slice.associateBy { it.id }
         order.forEachIndexed { i, id -> songQueue[from + i] = byId.getValue(id) }
@@ -2816,7 +2850,7 @@ class DesktopPlayerConnection(
      * y al quitar el aleatorio la lista vuelve a su orden de siempre. Devuelve si cambió algo.
      */
     internal fun orderListForMixes(allowed: () -> Boolean = { listMixOrder }): Boolean {
-        fun upcoming() = songQueue.drop(currentIndex + 1).take(ListMixOrder.WINDOW + 1)
+        fun upcoming() = songQueue.drop(currentIndex + 1).take(RadioTempoOrder.WINDOW + 1)
         fun entries(songs: List<SongItem>) = songs.map {
             ListMixOrder.Entry(it.id, it.artists.joinToString { a -> a.name }, fixed = it in manualQueueEntries || it.id in autoIds)
         }
@@ -2834,22 +2868,25 @@ class DesktopPlayerConnection(
         }
     }
 
+    /** Lo que dura según la cola; 0 si no se sabe. */
+    private fun songMs(id: String): Long = djIndexGate.locked { songQueue.firstOrNull { it.id == id }?.duration }?.takeIf { it > 0 }?.times(1000L) ?: 0L
+
     private val inFlightAnalyses = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<io.github.iaguito22.oto.dj.AudioMetrics?>>()
 
     /** Analiza [file] entero (tempo, tono, volumen, secciones) y lo guarda en la caché del DJ (single-flight por trackId). */
     @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
-    private suspend fun analyzeFile(file: File, trackId: String): io.github.iaguito22.oto.dj.AudioMetrics? =
-        withContext(Dispatchers.IO) {
-            analysisCache.get(trackId)?.takeIf {
-                it.coversWholeSong && it.analysisVersion >= io.github.iaguito22.oto.dj.AudioMetrics.VERSION
-            }?.let { return@withContext it }
+    private suspend fun analyzeFile(file: File, trackId: String, durationMs: Long = 0L): io.github.iaguito22.oto.dj.AudioMetrics? =
+        withContext(PrepWork.dispatcher) {
+            val long = LongAudio.isLong(durationMs)
+            analysisCache.get(trackId)?.takeIf(LongAudio::analyzedEnough)?.let { return@withContext it }
             val own = CompletableDeferred<io.github.iaguito22.oto.dj.AudioMetrics?>()
             val existing = inFlightAnalyses.putIfAbsent(trackId, own)
             if (existing != null) return@withContext existing.await()
             var result: io.github.iaguito22.oto.dj.AudioMetrics? = null
             try {
                 val session = AudioAnalyzer.Session(trackId, 48_000, 2)
-                DesktopBeat.analyze(file = file, cancelled = { !isActive }, onChunk = { samples, count -> session.feedSamples(samples, count) })
+                DesktopBeat.analyze(file = file, cancelled = { !isActive }, lengthMs = if (long) LongAudio.EDGE_MS else 0L,
+                    onChunk = { samples, count -> session.feedSamples(samples, count) })
                 if (!isActive) return@withContext null
                 val job = coroutineContext[Job]
                 val cancelHandle = io.github.iaguito22.oto.dj.beat.BeatCancelHandle()
@@ -2862,7 +2899,7 @@ class DesktopPlayerConnection(
                     cancelHook?.dispose()
                 }
                 if (!isActive) return@withContext null
-                result = finished.also { analysisCache.put(it, persist = true) }
+                result = (if (long) finished.asPartOf(durationMs) else finished).also { analysisCache.put(it, persist = true) }
                 analysisRevision.incrementAndGet()
                 result
             } finally {
@@ -2989,7 +3026,7 @@ class DesktopPlayerConnection(
         val manual = songQueue.drop(split).takeWhile { it in manualQueueEntries }
         val manualIds = manual.mapTo(HashSet(), SongItem::id)
         val tail = djTailAfter(kept.map { it.id }, nextUp).filter { it.track.id !in manualIds }
-        tail.forEach { info -> info.tanda?.let { djTandas[info.track.id] = it } }
+        noteTandas(tail)
         songQueue = (kept + manual + tail.map { it.track.toSong() }).toMutableList()
         _djNextUp.value = tail
         syncQueueFlow()
@@ -3020,7 +3057,7 @@ class DesktopPlayerConnection(
     private fun commitDjQueueAdvanceLocked(activeDj: Dj, targetId: String) {
         // Only consume the staged queue here: committing audio must never wait for network/planning.
         activeDj.consumeUpcomingThrough(targetId)?.let { picked ->
-            (activeDj.tandaOf(picked.id) ?: activeDj.tanda)?.let { djTandas[picked.id] = it }
+            activeDj.noteTanda(picked.id)
         }
         _djNextUp.value = activeDj.nextUp()
     }
@@ -3039,8 +3076,7 @@ class DesktopPlayerConnection(
 
     /** El género tuyo con ese nombre, de los ya conocidos (null: todo, o aún no se sabe). */
     private fun resolveGenre(name: String?): DjGenre? {
-        val p = djProfile ?: return null
-        return name?.let { n -> genres.top(p, max = 20).firstOrNull { it.name == n } }
+        return genres.named(name, djProfile ?: return null)
     }
 
     /** Se ciñe a un género tuyo (null: todo). Si el DJ ya suena, lo que venía detrás se cambia por lo de ese género. */
@@ -3064,13 +3100,11 @@ class DesktopPlayerConnection(
         _djNextUp.value = emptyList()
         syncQueueFlow()
         djReplenishJob = scope.launch {
-            val nextUp = djMutex.withLock {
+            djMutex.withLock {
                 if (dj !== activeDj || djGeneration.get() != gen) return@withLock null
                 activeDj.lockBridge(bridged)
                 activeDj.setGenre(resolveGenre(name))
-                withContext(Dispatchers.IO) {
-                    runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                }
+                activeDj.fillNextUp()
             } ?: return@launch
             if (dj !== activeDj || djGeneration.get() != gen) return@launch
             publishDjTail(activeDj, gen)
@@ -3090,6 +3124,11 @@ class DesktopPlayerConnection(
         runCatching { withContext(Dispatchers.IO) { g.fill(p) { onUpdate(g.top(p)) } } }
         onUpdate(g.top(p))
     }
+
+    /** Si hay algo tuyo con lo que pinchar: listas, Me gusta o algo escuchado. */
+    val hasOwnMusic: Flow<Boolean> = combine(prefs.playlists, prefs.liked, prefs.history) { lists, liked, history ->
+        history.isNotEmpty() || liked.isNotEmpty() || lists.any { it.songs.isNotEmpty() }
+    }.map { it || withContext(Dispatchers.IO) { plays.all().isNotEmpty() } }.distinctUntilChanged()
 
     /** Carátulas de tus canciones por [io.github.iaguito22.oto.dj.Track.key], primero las que más gustan: una por género en la pestaña del DJ. */
     suspend fun djArtwork(): Map<String, String> = withContext(Dispatchers.Default) {
@@ -3114,18 +3153,14 @@ class DesktopPlayerConnection(
         djReplenishJob = scope.launch {
             var pickedSong: SongItem? = null
             var pickedTanda: String? = null
-            var nextUp: List<DjPickInfo> = emptyList()
             djMutex.withLock {
                 if (dj !== activeDj || djGeneration.get() != gen) return@withLock
                 activeDj.skipTanda()
                 val t = withContext(Dispatchers.IO) { runCatching { activeDj.next() }.getOrNull() } ?: return@withLock
                 if (dj !== activeDj || djGeneration.get() != gen) return@withLock
-                pickedTanda = activeDj.tandaOf(t.id) ?: activeDj.tanda
-                pickedTanda?.let { djTandas[t.id] = it }
+                pickedTanda = activeDj.noteTanda(t.id)
                 pickedSong = t.toSong()
-                nextUp = withContext(Dispatchers.IO) {
-                    runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                }
+                activeDj.fillNextUp()
             }
             djMutex.withLock {
                 val song = pickedSong ?: return@withLock
@@ -3134,7 +3169,7 @@ class DesktopPlayerConnection(
                 val base = songQueue.take((currentIndex + 1).coerceIn(0, songQueue.size)).toMutableList()
                 val newIndex = base.size
                 base.add(song)
-                liveNextUp.forEach { info -> info.tanda?.let { djTandas[info.track.id] = it } }
+                noteTandas(liveNextUp)
                 base.addAll(liveNextUp.map { it.track.toSong() })
                 songQueue = base
                 _djNextUp.value = liveNextUp
@@ -3150,14 +3185,12 @@ class DesktopPlayerConnection(
         val activeDj = dj ?: return
         val gen = djGeneration.get()
         scope.launch {
-            val nextUp = djMutex.withLock {
+            djMutex.withLock {
                 if (dj !== activeDj || djGeneration.get() != gen) return@withLock null
                 // La siguiente con su puente en marcha se queda: el mood nuevo empieza detrás de ella.
                 activeDj.lockBridge(preparedNext?.next?.id ?: preparingKey?.second)
                 activeDj.setMood(mood)
-                withContext(Dispatchers.IO) {
-                    runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                }
+                activeDj.fillNextUp()
             } ?: return@launch
             if (dj === activeDj && djGeneration.get() == gen) publishDjTail(activeDj, gen)
         }
@@ -3173,7 +3206,7 @@ class DesktopPlayerConnection(
         val activeDj = dj ?: return
         if (activeDj.mode == mode) return
         cancelCrossfade()
-        _source.value = Source("DJ", djLabel(mode))
+        _source.value = Source("DJ", mode.sessionName)
         // `Dj.setMode` vacía su cola: lo de la cola del reproductor era del otro modo. Como el móvil (`topUpDj` tras el
         // cambio), se quita y se repone. Antes se quedaba y al avanzar el DJ no la reconocía (20/12, 23:42:55: «Mezcla …
         // cancelada al empezar … cambió la cola»).
@@ -3230,6 +3263,50 @@ class DesktopPlayerConnection(
         }
     }
 
+    /** Prepara lo siguiente del DJ; si falla, nada. Con [djMutex]. */
+    private suspend fun Dj.fillNextUp(): List<DjPickInfo> =
+        withContext(Dispatchers.IO) { runCatching { prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList()) }
+
+    /** El DJ avanza hasta [id], si la tenía preparada. Con [djMutex]. */
+    private suspend fun Dj.advanceTo(id: String) {
+        repeat(nextUp().indexOfFirst { it.track.id == id } + 1) {
+            runCatching { next() }.getOrNull()?.let { noteTanda(it.id) }
+        }
+    }
+
+    /** Apunta la tanda de [id]: la suya o, si no tiene, la de ahora. */
+    private fun Dj.noteTanda(id: String): String? = (tandaOf(id) ?: tanda)?.also { djTandas[id] = it }
+
+    private fun noteTandas(picks: List<DjPickInfo>) = picks.forEach { info -> info.tanda?.let { djTandas[info.track.id] = it } }
+
+    /** Quita de «lo siguiente» hasta [id], incluida. */
+    private fun dropNextUpTo(id: String) {
+        val at = _djNextUp.value.indexOfFirst { it.track.id == id }
+        if (at >= 0) _djNextUp.value = _djNextUp.value.drop(at + 1)
+    }
+
+    private fun showTandaOf(activeDj: Dj, id: String) {
+        (activeDj.tandaOf(id) ?: djTandas[id])?.let {
+            djTandas[id] = it
+            if (_state.value.id == id) _djTanda.value = it
+        }
+    }
+
+    /** El estado con [song] sonando en el puesto actual de la cola. */
+    private fun playingNow(song: SongItem, playing: Boolean, buffering: Boolean, durationMs: Long) = NowPlaying(
+        id = song.id, title = song.title, artist = song.artists.joinToString { it.name }, artists = song.artists.map { it.name to it.id },
+        album = song.album?.name, artwork = song.thumbnail, playing = playing, buffering = buffering, durationMs = durationMs,
+        upNext = (songQueue.size - 1 - currentIndex).coerceAtLeast(0), index = currentIndex,
+    )
+
+    private fun showQuality(id: String, quality: Quality?) {
+        quality?.let { StreamInfo.put(id, it) }
+        _currentQuality.value = quality
+    }
+
+    /** El trozo del DJ rápido, contado desde donde de verdad entró la canción. */
+    private fun AdhdSegment.enteredAt(ms: Long?) = if (ms != null && abs(ms - startMs) > 1_500L) startingAt(ms) else this
+
     override fun skipTo(index: Int) = djIndexGate.locked {
         if (index !in songQueue.indices) return@locked
         advanceAfterRadioFill = false
@@ -3238,32 +3315,16 @@ class DesktopPlayerConnection(
         val target = songQueue[index]
         val activeDj = dj
         if (activeDj != null) {
-            val stagedIdxSync = _djNextUp.value.indexOfFirst { it.track.id == target.id }
-            if (stagedIdxSync >= 0) {
-                _djNextUp.value = _djNextUp.value.drop(stagedIdxSync + 1)
-            }
+            dropNextUpTo(target.id)
             val gen = djGeneration.get()
             scope.launch {
-                val nextUp = djMutex.withLock {
+                djMutex.withLock {
                     if (dj !== activeDj || djGeneration.get() != gen) return@withLock null
-                    val stagedIdx = activeDj.nextUp().indexOfFirst { it.track.id == target.id }
-                    if (stagedIdx >= 0) {
-                        repeat(stagedIdx + 1) {
-                            val picked = runCatching { activeDj.next() }.getOrNull()
-                            if (picked != null) {
-                                (activeDj.tandaOf(picked.id) ?: activeDj.tanda)?.let { djTandas[picked.id] = it }
-                            }
-                        }
-                    }
-                    withContext(Dispatchers.IO) {
-                        runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                    }
+                    activeDj.advanceTo(target.id)
+                    activeDj.fillNextUp()
                 } ?: return@launch
                 if (dj === activeDj && djGeneration.get() == gen) {
-                    (activeDj.tandaOf(target.id) ?: djTandas[target.id])?.let {
-                        djTandas[target.id] = it
-                        if (_state.value.id == target.id) _djTanda.value = it
-                    }
+                    showTandaOf(activeDj, target.id)
                     publishDjTail(activeDj, gen)
                 }
             }
@@ -3329,8 +3390,54 @@ class DesktopPlayerConnection(
         topUpRadio()
     }
 
+    /** La cola tal como estaba al vaciarla, para el «Deshacer» del aviso. */
+    private class ClearedQueue(
+        val songs: List<SongItem>, val index: Int, val manual: List<SongItem>, val original: List<SongItem>?, val ages: List<Float?>,
+        val orderTouched: Boolean, val shuffle: Boolean, val radio: RadioQueue<SongItem>?, val auto: Autoplay?, val autoIds: Set<String>,
+        val generation: Long,
+    )
+
+    private var clearedQueue: ClearedQueue? = null
+    private val _canUndoClear = MutableStateFlow(false)
+    /** La cola se acaba de vaciar y aún puede volver. Se pierde al poner otra cosa o al cambiar de sesión del DJ. */
+    val canUndoClear = _canUndoClear.asStateFlow()
+
+    private fun forgetClearedQueue() = djIndexGate.locked { clearedQueue = null; _canUndoClear.value = false }
+
+    /**
+     * Devuelve la cola vaciada sin tocar lo que suena: delante lo de antes, luego lo que haya sonado o añadido desde
+     * entonces y detrás lo que quedaba.
+     */
+    fun undoClearQueue(): Boolean = djIndexGate.locked {
+        val saved = clearedQueue ?: return@locked false
+        forgetClearedQueue()
+        cancelCrossfade()
+        val since = songQueue.filterIndexed { i, s -> i <= currentIndex || s.id !in autoIds }
+        val added = since.filter { it !== saved.songs[saved.index] }.mapTo(HashSet()) { it.id }
+        stopRadio()
+        stopAutoplay()
+        songQueue = (saved.songs.take(saved.index) + since + saved.songs.drop(saved.index + 1).filter { it.id !in added }).toMutableList()
+        currentIndex += saved.index
+        manualQueueEntries += saved.manual
+        originalQueue = saved.original
+        ages = saved.ages
+        listOrderTouched = saved.orderTouched
+        _shuffle.value = saved.shuffle
+        radio = saved.radio
+        auto = saved.auto
+        autoIds += saved.autoIds
+        syncQueueFlow()
+        topUpRadio()
+        true
+    }
+
     fun clearQueue() = djIndexGate.locked {
         cancelCrossfade()
+        clearedQueue = if (songQueue.size < 2 || currentIndex !in songQueue.indices) null else ClearedQueue(
+            songQueue.toList(), currentIndex, songQueue.filter { it in manualQueueEntries }, originalQueue, ages, listOrderTouched,
+            _shuffle.value, radio, auto, autoIds.toSet(), djGeneration.get(),
+        )
+        _canUndoClear.value = clearedQueue != null
         manualQueueEntries.clear()
         val cur = currentIndex
         if (cur in songQueue.indices) {
@@ -3373,8 +3480,7 @@ class DesktopPlayerConnection(
         val id = listId ?: currentListId
         if (!temporary && id != null) {
             // No guardar indirectamente una repetición que solo se eligió en la cola.
-            val loop = _modes.value[id]?.loop ?: defaultLoopMode()
-            saveMode(id, PlaylistMode(on, loop))
+            listModes.save(id, listModes.of(id).copy(shuffle = on))
         }
         if (listId != null && listId != currentListId) return@locked
         cancelCrossfade()
@@ -3411,22 +3517,15 @@ class DesktopPlayerConnection(
         retuneListTempo()
     }
 
-    override fun setLoop(on: Boolean) = setLoop(if (on) LoopMode.All else LoopMode.Off)
+    fun setLoop(on: Boolean) = setLoop(if (on) LoopMode.All else LoopMode.Off)
 
     /** Pasa al siguiente estado del bucle: apagado → lista entera → una canción → apagado. */
-    fun cycleLoop(temporary: Boolean = false) = setLoop(when (_loopMode.value) {
-        LoopMode.Off -> LoopMode.All
-        LoopMode.All -> LoopMode.One
-        LoopMode.One -> LoopMode.Off
-    }, temporary)
+    fun cycleLoop(temporary: Boolean = false) = setLoop(_loopMode.value.next, temporary)
 
     /** Pone el bucle de lo que suena y lo recuerda para esa lista. */
     fun setLoop(mode: LoopMode, temporary: Boolean = false) {
         applyLoopMode(mode)
-        if (!temporary) currentListId?.let { id ->
-            val shuffle = _modes.value[id]?.shuffle ?: _defaultShuffle.value
-            saveMode(id, PlaylistMode(shuffle, mode))
-        }
+        if (!temporary) currentListId?.let { listModes.save(it, listModes.of(it).copy(loop = mode)) }
         if (mode != LoopMode.Off) dropAutoplay() else maybeAutoplay()
     }
 
@@ -3435,16 +3534,16 @@ class DesktopPlayerConnection(
         _loop.value = mode != LoopMode.Off
     }
 
-    private fun defaultLoopMode() = if (_defaultLoop.value) LoopMode.All else LoopMode.Off
-
-    private fun saveMode(id: String, mode: PlaylistMode) {
-        _modes.value = _modes.value + (id to mode)
-        scope.launch { prefs.setPlaylistMode(id, mode) }
-    }
-
     internal fun wantsPlayback(): Boolean = transportFade.requestedPlaying ?: _state.value.playing
 
     override fun toggle() = setPlaying(!wantsPlayback())
+
+    /** Reintenta la canción que no cargó, por donde iba. No es [toggle]: con «Sin conexión» se quiere sonar, y pausaría. */
+    internal fun retryCurrent() = djIndexGate.locked {
+        if (_state.value.error == null) return@locked
+        recoveringId = null
+        startCurrentTrack(initialPositionMs = resumeAtMs)
+    }
 
     internal fun setPlaying(playing: Boolean) = djIndexGate.locked {
         val st = _state.value
@@ -3478,8 +3577,8 @@ class DesktopPlayerConnection(
                     engine.pause()
                 },
                 beforePause = {
-                    // El último bloque atenuado tiene que llegar a la línea antes de que pause la vacíe.
-                    delay(maxOf(engine.pendingOutputMs(), outgoing?.pendingOutputMs() ?: 0L))
+                    // El último paso del fundido tiene que oírse antes de que la pausa corte la salida.
+                    delay(maxOf(engine.volumeLagMs(), outgoing?.volumeLagMs() ?: 0L))
                 },
                 awaitAudio = { engine.state.first { !it.playing || !it.buffering } },
             )
@@ -3502,7 +3601,8 @@ class DesktopPlayerConnection(
         val next = songQueue.getOrNull(nextMixIndex())
         val spec = armedBridgeInfo?.second?.spec ?: preparedNext?.plan?.bridgeSpec
         val ms = if (current != null && next != null && preparingKey == (current.id to next.id)) {
-            spec?.seekKeepingMix(requestedMs) ?: requestedMs
+            val markMs = _nextMix.value?.takeIf { it.ready && it.nextId == next.id }?.markMs
+            spec?.seekKeepingMix(requestedMs, markMs ?: engine.bridgeMarkMs(spec)) ?: requestedMs
         } else requestedMs
         val keep = current != null && next != null && preparingKey == (current.id to next.id) &&
             (!engine.isPlayingBridge || engine.canKeepBridgeOnSeek(ms)) &&
@@ -3551,10 +3651,10 @@ class DesktopPlayerConnection(
         topUpRadio()
     }
 
-    private fun onTrackFinished(completedNaturally: Boolean) = djIndexGate.locked {
+    private fun onTrackFinished() = djIndexGate.locked {
         val pauseRequested = transportFade.requestedPlaying == false
-        recordPlayProgress(completed = completedNaturally)
-        if (completedNaturally && _loopMode.value == LoopMode.One && currentIndex in songQueue.indices) {
+        recordPlayProgress(completed = true)
+        if (_loopMode.value == LoopMode.One && currentIndex in songQueue.indices) {
             startCurrentTrack(playWhenReady = !pauseRequested)
             return@locked
         }
@@ -3574,27 +3674,13 @@ class DesktopPlayerConnection(
             val nextSong = songQueue[currentIndex]
             val activeDj = dj
             if (activeDj != null) {
-                val stagedIdxSync = _djNextUp.value.indexOfFirst { it.track.id == nextSong.id }
-                if (stagedIdxSync >= 0) {
-                    _djNextUp.value = _djNextUp.value.drop(stagedIdxSync + 1)
-                }
+                dropNextUpTo(nextSong.id)
                 val gen = djGeneration.get()
                 scope.launch {
                     djMutex.withLock {
                         if (dj === activeDj && djGeneration.get() == gen) {
-                            val pos = activeDj.nextUp().indexOfFirst { it.track.id == nextSong.id }
-                            if (pos >= 0) {
-                                repeat(pos + 1) {
-                                    val picked = runCatching { activeDj.next() }.getOrNull()
-                                    if (picked != null) {
-                                        (activeDj.tandaOf(picked.id) ?: activeDj.tanda)?.let { djTandas[picked.id] = it }
-                                    }
-                                }
-                            }
-                            (activeDj.tandaOf(nextSong.id) ?: djTandas[nextSong.id])?.let {
-                                djTandas[nextSong.id] = it
-                                if (_state.value.id == nextSong.id) _djTanda.value = it
-                            }
+                            activeDj.advanceTo(nextSong.id)
+                            showTandaOf(activeDj, nextSong.id)
                         }
                     }
                     maybeReplenishQueue()
@@ -3613,17 +3699,13 @@ class DesktopPlayerConnection(
                 if (activeDj != null) {
                     var pickedSong: SongItem? = null
                     var pickedTanda: String? = null
-                    var nextUp: List<DjPickInfo> = emptyList()
                     djMutex.withLock {
                         if (dj !== activeDj || djGeneration.get() != gen) return@withLock
                         val nextTrack = withContext(Dispatchers.IO) { runCatching { activeDj.next() }.getOrNull() }
                         if (nextTrack != null && dj === activeDj && djGeneration.get() == gen) {
-                            pickedTanda = activeDj.tandaOf(nextTrack.id) ?: activeDj.tanda
-                            pickedTanda?.let { djTandas[nextTrack.id] = it }
+                            pickedTanda = activeDj.noteTanda(nextTrack.id)
                             pickedSong = nextTrack.toSong()
-                            nextUp = withContext(Dispatchers.IO) {
-                                runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                            }
+                            activeDj.fillNextUp()
                         }
                     }
                     val song = pickedSong
@@ -3724,9 +3806,7 @@ class DesktopPlayerConnection(
             djReplenishJob = scope.launch {
                 val nextUp = djMutex.withLock {
                     if (dj !== activeDj || djGeneration.get() != gen) return@withLock null
-                    withContext(Dispatchers.IO) {
-                        runCatching { activeDj.prepareNextUp(DJ_NEXT_UP_COUNT) }.getOrDefault(emptyList())
-                    }
+                    activeDj.fillNextUp()
                 } ?: return@launch
                 if (dj === activeDj && djGeneration.get() == gen) {
                     publishDjTail(activeDj, gen)
@@ -3926,7 +4006,7 @@ class DesktopPlayerConnection(
         val resolveAdhdStart: ((Long) -> Long)? = if (initialPositionMs == 0L && initialAdhdSeg == null && activeDj?.mode == DjMode.Adhd) {
             { actualDurMs ->
                 val targetFile = engine.cachedAudioFile()
-                if (sectionsOf(song.id).size < 3 && analysisCache.get(song.id) == null && targetFile != null) {
+                if (sectionsOf(song.id).size < 3 && analysisCache.get(song.id) == null && targetFile != null && !LongAudio.isLong(actualDurMs)) {
                     kotlinx.coroutines.runBlocking { engine.analyzeSync(targetFile, song.id) }
                 }
                 val seg = kotlinx.coroutines.runBlocking {
@@ -3950,19 +4030,7 @@ class DesktopPlayerConnection(
             val qualityMode = prefs.quality.first()
             val tier = if (dataSaver && qualityMode != QualityMode.Max) Tier.Low else Tier.High
 
-            _state.value = NowPlaying(
-                id = song.id,
-                title = song.title,
-                artist = song.artists.joinToString { it.name },
-                artists = song.artists.map { it.name to it.id },
-                album = song.album?.name,
-                artwork = song.thumbnail,
-                playing = playWhenReady,
-                buffering = true,
-                durationMs = durGuess,
-                upNext = (songQueue.size - 1 - currentIndex).coerceAtLeast(0),
-                index = currentIndex,
-            )
+            _state.value = playingNow(song, playing = playWhenReady, buffering = true, durationMs = durGuess)
             prefs.addHeard(song.toHeard())
             fetchLyrics(song)
 
@@ -3971,12 +4039,9 @@ class DesktopPlayerConnection(
             val resolved = audioSource(song.id, tier, fresh)
             val local = resolved.getOrNull() as? AudioSource.Local
             if (local != null) {
-                local.quality?.let { quality ->
-                    StreamInfo.put(song.id, quality)
-                    _currentQuality.value = quality
-                }
+                showQuality(song.id, local.quality)
                 currentLoudnessGain = gainForTrack(song.id, local.loudnessDb)
-                engine.setGain(currentLoudnessGain * volumeGain())
+                engine.setGain(volumeGain(), currentLoudnessGain)
                 resolvingTrack = false
                 engine.loadLocalFile(
                     file = local.file,
@@ -3991,11 +4056,10 @@ class DesktopPlayerConnection(
 
             resolved.onSuccess { source ->
                 val stream = (source as AudioSource.Remote).stream
-                StreamInfo.put(song.id, stream.quality)
-                _currentQuality.value = stream.quality
+                showQuality(song.id, stream.quality)
                 val gain = gainForTrack(song.id, stream.loudnessDb)
                 currentLoudnessGain = gain
-                engine.setGain(gain * volumeGain())
+                engine.setGain(volumeGain(), gain)
                 resolvingTrack = false
                 engine.loadAndPlay(
                     cacheKey = tier.key(song.id),
@@ -4008,6 +4072,7 @@ class DesktopPlayerConnection(
                     initialPositionMs = startPosMs,
                     trackId = song.id,
                     resolveInitialPositionMs = resolveAdhdStart,
+                    renew = { renewed(song.id, tier, stream) },
                 )
             }.onFailure { err ->
                 Timber.e(err, "No se pudo resolver stream para ${song.id}")
@@ -4023,9 +4088,7 @@ class DesktopPlayerConnection(
                     Timber.tag("oto.mix").i("«%s» (%s) no está disponible: se salta (%d seguidas)", song.title, song.id, failures)
                     advanceToNext(playWhenReady)
                 } else {
-                    val message = if (songUnplayable && failures > UnplayableTracks.MAX_SKIPS_IN_A_ROW) {
-                        "YouTube no da audio ahora mismo ($failures canciones seguidas). Pulsa para reintentar."
-                    } else err.message
+                    val message = playbackResolveError(err, songUnplayable, failures)
                     _state.update { it.copy(playing = false, buffering = false, error = message) }
                 }
             }
@@ -4083,11 +4146,6 @@ class DesktopPlayerConnection(
                 album = song.album?.name,
                 durationMs = durMs,
             )
-            fun rank(value: Lyrics?) = when (value) {
-                is Lyrics.Synced -> if (value.wordByWord) 3 else 2
-                is Lyrics.Plain -> 1
-                else -> 0
-            }
             try {
                 var fetched = lyricsStore.get(query)
                 if (_state.value.id == song.id) {
@@ -4100,7 +4158,7 @@ class DesktopPlayerConnection(
                     delay(wait)
                     fetched = lyricsStore.get(query)
                     if (_state.value.id != song.id) break
-                    if (rank(fetched.lyrics) > rank(_lyrics.value)) _lyrics.value = fetched.lyrics
+                    if (fetched.lyrics.rank > _lyrics.value.rank) _lyrics.value = fetched.lyrics
                 }
                 if (fetched.final && _state.value.id == song.id) _lyrics.value?.let { lyricsStore.put(song.id, it) }
                 if (fetched.lyrics is Lyrics.Plain) lyricsStore.refreshPlain(query)
@@ -4154,6 +4212,7 @@ class DesktopPlayerConnection(
     }
 
     private fun syncQueueFlow() {
+        if (clearedQueue?.let { it.generation != djGeneration.get() } == true) forgetClearedQueue()
         radio?.let { session ->
             val trim = session.trim(songQueue, currentIndex)
             if (trim.from > 0 || trim.until < songQueue.size) {
@@ -4188,27 +4247,28 @@ class DesktopPlayerConnection(
     internal fun studioDownloadedEntries(): List<DesktopDownloads.Entry> =
         downloads.entries.value.values.filter { it.state == DesktopDownloads.State.Done }
 
-    internal suspend fun studioResolveAudioFile(trackId: String): File? = withContext(Dispatchers.IO) {
+    /** Si no se puede traer, lanza la causa. */
+    internal suspend fun studioResolveAudioFile(trackId: String): File = withContext(Dispatchers.IO) {
         downloads.localFile(trackId)?.takeIf { it.isFile && it.length() > 0L }?.let { return@withContext it }
         val studioDir = File(OtoDirs.cacheDir, "mix-studio").apply { mkdirs() }
         val cached = File(studioDir, "$trackId.audio")
         if (cached.isFile && cached.length() > 32_768L) return@withContext cached
-        val stream = InnerTubeXPlayer.resolve(trackId, Tier.High).getOrElse {
-            InnerTubeXPlayer.resolve(trackId, Tier.Low).getOrNull()
-        } ?: return@withContext null
+        // Con tope: sin red, puede no contestar nunca y la pista se quedaba cargando.
+        val stream = withTimeoutOrNull(40_000) {
+            InnerTubeXPlayer.resolve(trackId, Tier.High).getOrElse {
+                InnerTubeXPlayer.resolve(trackId, Tier.Low).getOrThrow()
+            }
+        } ?: throw java.io.IOException("YouTube no contesta")
         val tmp = File(studioDir, "$trackId.part").apply { delete() }
         try {
             downloadChunked(stream.url, stream.headers, stream.contentLength, tmp)
             if (tmp.isFile && tmp.length() > 16_384L) {
                 cached.delete()
                 if (!tmp.renameTo(cached)) tmp.copyTo(cached, overwrite = true)
-                tmp.delete()
                 cached
-            } else null
-        } catch (e: Exception) {
+            } else throw IllegalStateException("Audio vacío")
+        } finally {
             tmp.delete()
-            Timber.w(e, "MixStudio: error descargando %s", trackId)
-            null
         }
     }
 
@@ -4235,6 +4295,8 @@ class DesktopPlayerConnection(
         private const val DJ_TEMPO_RETRY_MS = 300L
         /** Corte en drop: lo que tiene que faltar para el corte al empezar (si no, la mezcla va como fundido). */
         const val DROP_CUT_MARGIN_MS = 60L
+        /** Antes de un fundido en vivo, cuándo se deja de llenar la salida: más que [PcmOutput.LEAD_MS], para que dé tiempo a vaciarla. */
+        const val LIVE_FADE_LEAD_MS = 4_000L
         /** Corte en drop: margen sobre el silencio para esperar a B antes de darlo por perdido. */
         const val DROP_CUT_WAIT_EXTRA_MS = 4_000L
         /** Lo más pronto que se separan los stems de una mezcla (separar demasiado pronto arriesga un plan que cambie). */
@@ -4344,3 +4406,14 @@ internal fun nextMixState(nextId: String, prepared: Boolean, window: Pair<Long, 
     preparing -> DesktopPlayerConnection.NextMix(nextId, null, null, null, ready = false)
     else -> null
 }
+
+/**
+ * Mensaje visible cuando no se pudo resolver una canción que no es recuperable. Nunca deja `error = null` ni enseña un
+ * texto técnico en inglés cuando `err.message` falta o viene de la extracción.
+ */
+internal fun playbackResolveError(err: Throwable, songUnplayable: Boolean, failures: Int): String =
+    if (songUnplayable && failures > UnplayableTracks.MAX_SKIPS_IN_A_ROW) {
+        PlaybackNotice.noAudio(failures)
+    } else {
+        LoadProblem.of(err).text.ifBlank { PlaybackNotice.Failed }
+    }

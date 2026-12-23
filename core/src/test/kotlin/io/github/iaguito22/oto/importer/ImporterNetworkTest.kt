@@ -38,7 +38,7 @@ class ImporterNetworkTest {
         }
     })
 
-    private fun list(vararg titles: String) = SourceList("sp:1", "Lista", titles.map { SourceTrack(it, listOf("X"), null, 1000) })
+    private fun list(vararg titles: String) = SourceList("sp:1", "Lista", titles.map { SourceTrack(it, listOf("X"), 1000) })
     private suspend fun done() = withTimeout(20_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
     private suspend fun saved() = prefs.storedPlaylists().single().songs.map { it.id.removePrefix("yt-") }
 

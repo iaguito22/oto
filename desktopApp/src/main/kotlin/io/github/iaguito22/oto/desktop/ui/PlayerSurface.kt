@@ -34,7 +34,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalDensity
 import io.github.iaguito22.oto.desktop.DesktopPreferences
+import io.github.iaguito22.oto.desktop.LocalHoverEpoch
+import io.github.iaguito22.oto.desktop.playback.PlaybackNotice
 import io.github.iaguito22.oto.dj.DjMode
 import io.github.iaguito22.oto.playback.NowPlaying
 import kotlinx.coroutines.flow.StateFlow
@@ -74,8 +80,11 @@ internal fun FineSlider(value:Float, onChange:(Float)->Unit, modifier:Modifier=M
         val emph = emphasis.value
         val ma = mixAlpha.value
         val y=if(bottomAligned)size.height-(1.dp + 1.dp * emph).toPx() else size.height/2
-        drawLine(Color.White.copy(alpha=if(bottomAligned).29f else .19f),Offset(0f,y),Offset(size.width,y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
-        if(fraction>0)drawLine(activeColor,Offset(0f,y),Offset(size.width*fraction,y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
+        // Las puntas redondas acaban en los bordes, no medio grosor más allá: la barra mide lo que su columna.
+        // La pegada al borde de la ventana ([bottomAligned]) sigue de lado a lado.
+        val end=if(bottomAligned) 0f else ((1.dp + 1.dp * emph).toPx()).coerceAtMost(size.width/2f)
+        drawLine(Color.White.copy(alpha=if(bottomAligned).29f else .19f),Offset(end,y),Offset(size.width-end,y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
+        if(fraction>0)drawLine(activeColor,Offset(end,y),Offset((size.width*fraction).coerceIn(end,size.width-end),y),(2.dp + 2.dp * emph).toPx(),StrokeCap.Round)
         val m=lastMix
         if(m != null && ma>0f) {
             // Dentro de la barra y sin sobresalir: un tramo apenas más claro hasta que pasa a oírse la siguiente y
@@ -90,8 +99,8 @@ internal fun FineSlider(value:Float, onChange:(Float)->Unit, modifier:Modifier=M
         if (emph > 0f) {
             val radius = (4.5.dp * emph).toPx()
             val x = size.width * fraction
-            // La capa de la muesca recorta el dibujo. Deja el pomo dentro sin acortar la pista.
-            val inset = if (bottomAligned) 0f else min(radius, size.width / 2f)
+            // En los extremos el pomo se queda dentro, donde acaba la punta redonda de la pista, y la tapa.
+            val inset = if (bottomAligned) 0f else radius.coerceIn(0f, size.width / 2f)
             drawCircle(Color.White.copy(alpha = emph), radius, Offset(x.coerceIn(inset, size.width - inset), y))
         }
     }
@@ -117,19 +126,20 @@ internal fun VolumePercentage(volume: Float, modifier: Modifier = Modifier, alwa
 internal data class MixMark(val start:Float, val switch:Float, val ready:Boolean)
 
 @Composable
-internal fun MinimalPlayback(playing:Boolean, toggle:()->Unit, modifier:Modifier=Modifier, controlSize:Dp=42.dp) {
-    val phase = animateFloatAsState(if(playing)1f else 0f,tween(240,easing=Motion.Standard),label="playPause")
+internal fun MinimalPlayback(playing:Boolean, toggle:()->Unit, modifier:Modifier=Modifier, controlSize:Dp=42.dp, enabled:Boolean=true) {
+    val phase = animateFloatAsState(if(playing)1f else 0f,tween(150,easing=Motion.Standard),label="playPause")
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(if(hovered)1.22f else 1f,Motion.hover(),label="playHover")
+    val scale = animateFloatAsState(if(hovered && enabled)1.22f else 1f,Motion.hover(),label="playHover")
     val press = animateFloatAsState(if(pressed) .84f else 1f,if(pressed) Motion.press() else Motion.release(),label="playPress")
-    val halo = animateFloatAsState(if(pressed) .16f else if(hovered) .10f else 0f,tween(180,easing=Motion.Standard),label="playHalo")
+    val halo = animateFloatAsState(if(pressed) .16f else if(hovered && enabled) .10f else 0f,tween(110,easing=Motion.Standard),label="playHalo")
+    val ink = animateFloatAsState(if(enabled) .95f else .3f,tween(110),label="playInk")
     val playPath = remember { Path() }
     Box(modifier.size(controlSize).graphicsLayer { scaleX=press.value;scaleY=press.value }.clip(CircleShape).drawBehind {
         val h = halo.value
         if (h > 0f) drawCircle(Color.White.copy(alpha = h))
-    }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClickLabel=if(playing)"Pausar" else "Reproducir",onClick=toggle).semantics {contentDescription=if(playing)"Pausar" else "Reproducir"},contentAlignment=Alignment.Center) {
+    }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClickLabel=if(playing)"Pausar" else "Reproducir",onClick=toggle).semantics {contentDescription=if(playing)"Pausar" else "Reproducir"},contentAlignment=Alignment.Center) {
         // Escala en la capa gráfica: el hover no vuelve a medir los controles vecinos.
         Canvas(Modifier.size(19.dp).graphicsLayer { scaleX=scale.value;scaleY=scale.value }) {
             val ph = phase.value
@@ -140,10 +150,10 @@ internal fun MinimalPlayback(playing:Boolean, toggle:()->Unit, modifier:Modifier
                 playPath.lineTo(size.width*.82f,size.height*.5f)
                 playPath.lineTo(size.width*.32f,size.height*.84f)
                 playPath.close()
-                drawPath(playPath,Color.White.copy(alpha=(1-ph)*.95f),style=Stroke(sw,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                drawPath(playPath,Color.White.copy(alpha=(1-ph)*ink.value),style=Stroke(sw,cap=StrokeCap.Round,join=StrokeJoin.Round))
             }
             if(ph>0f) {
-                val c = Color.White.copy(alpha=ph*.95f)
+                val c = Color.White.copy(alpha=ph*ink.value)
                 drawLine(c,Offset(size.width*.34f,size.height*.18f),Offset(size.width*.34f,size.height*.82f),sw,StrokeCap.Round)
                 drawLine(c,Offset(size.width*.68f,size.height*.18f),Offset(size.width*.68f,size.height*.82f),sw,StrokeCap.Round)
             }
@@ -229,8 +239,8 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                     scaleOut(tween(320,easing=Motion.Standard),targetScale=.9f) + fadeOut(tween(280)))
         },label="artwork",modifier=Modifier.fillMaxSize().clipToBounds()) { image ->
             Box(Modifier.fillMaxSize(), contentAlignment=Alignment.Center) {
-            Box(Modifier.fillMaxSize(.975f).graphicsLayer { val s=1f+.022f*pulse.value;scaleX=s;scaleY=s }.clip(coverShape).background(Color.White.copy(.045f)).border(1.dp, Color.White.copy(.095f), coverShape).combinedClickable(onDoubleClick=onLike,onClick=onPlay),contentAlignment=Alignment.Center) {
-                if(image!=null)Image(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Text("音",style=OtoType.display,color=Color.White.copy(alpha=.2f))
+            Box(Modifier.fillMaxSize(.975f).graphicsLayer { val s=1f+.022f*pulse.value;scaleX=s;scaleY=s }.clip(coverShape).background(Color.White.copy(.045f)).border(1.dp, Color.White.copy(.095f), coverShape).combinedClickable(enabled=np.id!=null,onDoubleClick=onLike,onClick=onPlay),contentAlignment=Alignment.Center) {
+                if(image!=null)Image(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else LibraryArtPlaceholder(if(form==PlayerForm.Full) 56.dp else 24.dp)
             }
             }
         }
@@ -244,7 +254,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 Spacer(Modifier.width(10.dp))
             }
             HoverAction(MobileIcons.skipPrevious,"Anterior",!reveal||chrome,previous,Modifier.graphicsLayer{alpha=if(reveal)controls.value else 1f},size=if(compact)26.dp else 36.dp)
-            MinimalPlayback(np.playing,onPlay,controlSize=if(compact)28.dp else 42.dp)
+            MinimalPlayback(np.playing,onPlay,controlSize=if(compact)28.dp else 42.dp,enabled=np.id!=null)
             HoverAction(MobileIcons.skipNext,"Siguiente",!reveal||chrome,next,Modifier.graphicsLayer{alpha=if(reveal)controls.value else 1f},size=if(compact)26.dp else 36.dp)
             if(modes && onLoop!=null) {
                 Spacer(Modifier.width(10.dp))
@@ -282,7 +292,9 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     }
     @Composable fun Modules() {
         val buttonSize = if (form == PlayerForm.Horizontal) 26.dp else 36.dp
-        Row(Modifier.graphicsLayer {alpha=controls.value},horizontalArrangement=Arrangement.spacedBy(if (form == PlayerForm.Horizontal) 2.dp else 18.dp)) {
+        // En la horizontal van bajo el título: el dibujo (18 dp en un botón de 26, con su aire) empieza donde las letras.
+        val shift = if (form == PlayerForm.Horizontal) Modifier.offset(x = (-5.5).dp) else Modifier
+        Row(shift.graphicsLayer {alpha=controls.value},horizontalArrangement=Arrangement.spacedBy(if (form == PlayerForm.Horizontal) 2.dp else 18.dp)) {
             HoverAction(MobileIcons.libraryMusic,"Biblioteca",chrome,onLibrary,size=buttonSize,tint=if (libraryOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
             HoverAction(MobileIcons.lyrics,"Letra",chrome,onLyrics,size=buttonSize,tint=if (lyricsOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
             HoverAction(MobileIcons.queueMusic,"Cola",chrome,onQueue,size=buttonSize,tint=if (queueOpen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha=.65f))
@@ -297,8 +309,10 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val hasArtists = np.id != null &&
-        (np.artist.isNotBlank() || np.artists.any { it.first.isNotBlank() })
+        (np.error != null || np.artist.isNotBlank() || np.artists.any { it.first.isNotBlank() })
     val verticalArtLimit = (maxHeight - if (hasArtists) 184.dp else 150.dp).coerceAtLeast(0.dp)
+    // Alto con el que, tras la carátula, el nombre y los botones, aún cabe una línea para el estado de la mezcla.
+    val verticalRoom = maxHeight >= if (verticalPin != null) 320.dp else 290.dp
     val coverSize = minOf(maxWidth-40.dp, (maxHeight-310.dp).coerceAtLeast(0.dp))
     AnimatedContent(form, transitionSpec={ (fadeIn(tween(220))+scaleIn(tween(220),initialScale=.98f)) togetherWith fadeOut(tween(100)) },label="playerForm") { view ->
     when(view) {
@@ -308,8 +322,8 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                 val hovered by interaction.collectIsHoveredAsState()
                 val scale = animateFloatAsState(if(hovered && source.kind != "DJ") 1.08f else 1f,tween(160),label="sourceHover")
                 Column(Modifier.fillMaxWidth().height(38.dp).hoverable(interaction,source.kind != "DJ").clickable(interactionSource=interaction,indication=null,enabled=source.kind != "DJ",onClick=onSource).graphicsLayer { val s=scale.value; scaleX=s; scaleY=s },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    Text(source.kind.uppercase(),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1)
-                    Text(source.title,style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    source.shownKind?.let { Text(it.uppercase(),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1) }
+                    Text(source.title,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }
             // El DJ rápido se cambia en la cola; aquí solo el ambiente que suena (tocarlo lo salta).
@@ -331,7 +345,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                         (fadeOut(tween(150))+slideOutHorizontally(tween(200,easing=Motion.Standard)){-d*it/6})
                 },label="songInfo") { song ->
                     val d=remember { direction }
-                    Column {Text(song.title.ifBlank{"Elige tu música"},style=OtoType.title,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Column {Text(song.title.ifBlank{"Elige tu música"},Modifier.steadyLine(OtoType.title),style=OtoType.title,maxLines=1,overflow=TextOverflow.Ellipsis)
                         TrackArtists(
                             song, Color.White.copy(alpha = .5f),
                             { name, id -> onArtist(id.orEmpty(), name) },
@@ -343,13 +357,15 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                         )
                     }
                 }
-                Saved()
+                // El corazón (16 dp en una zona de 30) acaba donde la barra de progreso.
+                Saved(Modifier.offset(x = 8.dp))
             }
             // El aviso flota sobre la barra de progreso: no empuja el resto del reproductor.
             // Las cargas breves (reanudar, cambiar de canción en caché) no llegan a mostrarlo.
             var slowBuffering by remember { mutableStateOf(false) }
             LaunchedEffect(np.buffering) { if(np.buffering) { delay(600); slowBuffering=true } else slowBuffering=false }
-            val notice=if(np.error != null) "No se pudo reproducir · reintentar" else if(slowBuffering) "Preparando canción…" else null
+            // El fallo ya se dice en el sitio del artista, con su botón de reintentar.
+            val notice=if(slowBuffering && np.error == null) "Preparando canción…" else null
             Box {
                 androidx.compose.animation.AnimatedVisibility(
                     visible=(mixUiState is MixPrepUiState.Mixing || mixUiState is MixPrepUiState.Preparing) && notice==null,
@@ -357,7 +373,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
                     enter=fadeIn(tween(200)),
                     exit=fadeOut(tween(180)),
                 ) {
-                    MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary, compact = true)
+                    MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary)
                 }
                 PlayerProgress(np.id,position,np.durationMs,showRemaining,onSeek,mix=mix)
                 androidx.compose.animation.AnimatedVisibility(notice!=null,Modifier.align(Alignment.BottomCenter),enter=fadeIn(tween(200)),exit=fadeOut(tween(160))) {
@@ -377,7 +393,7 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             Row(Modifier.fillMaxSize().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 Cover(Modifier.size(if (narrow) 54.dp else 60.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(np.title.ifBlank{"Oto"},Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
                     TrackArtists(np, Color.White.copy(alpha = .66f), { name, id -> onArtist(id.orEmpty(), name) })
                     Modules()
                 }
@@ -389,21 +405,56 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
             Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
                 Cover(Modifier.sizeIn(maxWidth=verticalArtLimit,maxHeight=verticalArtLimit).fillMaxWidth().aspectRatio(1f))
             }
-            when (mixUiState) {
-                is MixPrepUiState.Preparing -> MixPrepVerticalStatus(mixUiState, MaterialTheme.colorScheme.primary)
-                is MixPrepUiState.Mixing -> Text("Mezclando",style=OtoType.rowTitle.copy(fontSize=13.sp),color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
-                else -> Text(np.title.ifBlank{"Oto"},style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            // El título no se quita nunca. El estado de la mezcla va abajo del todo o, si no cabe, en el sitio del artista.
+            @Composable fun MixStatus() {
+                if (mixUiState is MixPrepUiState.Preparing) MixPrepVerticalStatus(mixUiState, MaterialTheme.colorScheme.primary)
+                else Text("Mezclando",style=OtoType.label.copy(fontSize=10.5.sp),color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
-            if (hasArtists) {
+            val mixBusy = (mixUiState is MixPrepUiState.Preparing || mixUiState is MixPrepUiState.Mixing) && np.error == null
+            Text(np.title.ifBlank{"Oto"},Modifier.steadyLine(OtoType.rowTitle.copy(fontSize=13.sp)),style=OtoType.rowTitle.copy(fontSize=13.sp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (mixBusy && !verticalRoom) MixStatus()
+            else if (hasArtists) {
                 TrackArtists(np, Color.White.copy(alpha = .66f), { name, id -> onArtist(id.orEmpty(), name) }, maxLines = 2)
             }
             Transport(reveal=true,compact=true)
             VerticalModules()
             Spacer(Modifier.weight(1f))
+            // Por encima de la chincheta, que vive en la esquina de abajo.
+            if (mixBusy && verticalRoom) Box(Modifier.padding(bottom = if (verticalPin != null) 30.dp else 2.dp)) { MixStatus() }
         }
     }
     }
     if(form==PlayerForm.Vertical && verticalPin!=null) Box(Modifier.align(Alignment.BottomStart).padding(start=3.dp,bottom=3.dp).graphicsLayer { alpha=controls.value }) { verticalPin() }
+    }
+}
+
+/** Vuelve a intentar lo que no cargó. Lo ponen los dos escritorios; sin él, el aviso solo informa. */
+internal val LocalRetryPlayback = compositionLocalOf<(() -> Unit)?> { null }
+
+private val NoticeAmber = Color(0xFFFFCF7A)
+
+/** Aviso de que algo no carga, en el sitio del artista: el texto que quepa, entero al pasar el ratón, y al pulsarlo reintenta. */
+@Composable
+internal fun PlaybackErrorNotice(error: String, modifier: Modifier = Modifier) {
+    val notice = remember(error) { PlaybackNotice.of(error) }
+    val retry = LocalRetryPlayback.current
+    val source = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer(4)
+    Box(modifier) {
+        BoxWithConstraints {
+            val room = constraints.maxWidth - with(LocalDensity.current) { 18.dp.roundToPx() }
+            val text = remember(notice, room) {
+                if (measurer.measure(notice.short, OtoType.rowSub, maxLines = 1, softWrap = false).size.width <= room) notice.short else notice.tiny
+            }
+            Row(Modifier.hoverable(source).then(if (retry == null) Modifier else Modifier.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+                .clickable(source, null, onClickLabel = "Reintentar", role = androidx.compose.ui.semantics.Role.Button, onClick = retry)),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(14.dp), tint = NoticeAmber)
+                Text(text, style = OtoType.rowSub, color = if (hovered) Color.White else NoticeAmber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        ButtonTip(notice.full, hovered)
     }
 }
 
@@ -416,7 +467,7 @@ internal fun TrackArtists(
     maxLines: Int = 1,
 ) {
     val songId = now.id ?: return
-    now.error?.let { Text(it, modifier = modifier, style = OtoType.rowSub, color = Color.White, maxLines = maxLines, overflow = TextOverflow.Ellipsis); return }
+    now.error?.let { PlaybackErrorNotice(it, modifier); return }
     val saved = now.artists.ifEmpty { listOf(now.artist to null) }.filter { it.first.isNotBlank() }
     if (saved.isEmpty()) return
     var looked by remember(songId, saved) { mutableStateOf(SongArtists.known(songId)) }
@@ -437,7 +488,7 @@ internal fun TrackArtists(
             }
         }
     }
-    Text(links, modifier = modifier, style = OtoType.rowSub, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    Text(links, modifier = if (maxLines == 1) modifier.steadyLine(OtoType.rowSub) else modifier, style = OtoType.rowSub, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 /** Solo el progreso observa el reloj de audio; portada y controles conservan su composición. */
@@ -465,7 +516,7 @@ private fun PlayerProgress(id:String?,position:StateFlow<Long>,duration:Long,sho
                 enter=fadeIn(tween(200)),
                 exit=fadeOut(tween(160)),
             ) {
-                MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary, compact = true)
+                MixPrepCompactStrip(mixUiState, MaterialTheme.colorScheme.primary)
             }
             ProgressTimes((if(seek!=null) (fraction*duration).toLong() else elapsed)/1000*1000,duration,false,
                 Modifier.align(Alignment.TopCenter).graphicsLayer { this.alpha=alpha },.75f)
@@ -492,7 +543,7 @@ internal fun HoverAction(icon:androidx.compose.ui.graphics.vector.ImageVector,la
     val pressed by interaction.collectIsPressedAsState()
     val scale = animateFloatAsState(if(hovered && enabled) 1.12f else 1f,Motion.hover(),label="hover")
     val press = animateFloatAsState(if(pressed && enabled) .82f else 1f,if(pressed) Motion.press() else Motion.release(),label="press")
-    val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(145), label = "actionHover")
+    val highlight = animateFloatAsState(if (enabled && hovered) .085f else 0f, tween(90), label = "actionHover")
     Box(modifier.size(size).drawBehind { val a = highlight.value; if (a > 0.001f) drawCircle(tint.copy(alpha = a)) }.hoverable(interaction,enabled).clickable(interactionSource=interaction,indication=null,enabled=enabled,onClick=onClick),contentAlignment=Alignment.Center) {
         Icon(icon,label,Modifier.size(18.dp).graphicsLayer { val s = scale.value * press.value; scaleX=s; scaleY=s },tint=tint)
         if(tip) ButtonTip(label,hovered && enabled,pressed)

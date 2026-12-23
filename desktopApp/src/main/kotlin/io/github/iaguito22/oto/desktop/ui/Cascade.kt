@@ -20,8 +20,8 @@ internal class Cascade(val startedAt: Long) { var next = 0 }
 
 internal val LocalCascade = staticCompositionLocalOf<Cascade?> { null }
 
-private const val STEP_MS = 22L
-private const val MAX_STEPS = 14
+private const val STEP_MS = 10L
+private const val MAX_STEPS = 10
 private const val WINDOW_MS = STEP_MS * MAX_STEPS + 120
 
 @Composable

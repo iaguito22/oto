@@ -130,7 +130,7 @@ class DesktopBridgePlaybackTest {
                     syncRefB12k = FloatArray(12_000),
                     syncRefBOriginMs = 9_000L,
                     volumeScale = { 1f },
-                    nextGainLinear = { 1f },
+                    nextGain = { 1f },
                     onAudibleSwitch = {},
                     onBridgeComplete = {},
                     onBridgeFailed = {},

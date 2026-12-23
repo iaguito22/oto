@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.Color
 @Stable
 class OtoColors(
     val base: Color,
-    val veil: Color,
     val text: Color,
     val textMuted: Color,
     val textFaint: Color,
@@ -43,7 +42,6 @@ private val DefaultSelectionColors = TextSelectionColors(DefaultAccent, DefaultA
 
 fun darkColors(accent: State<Color> = DefaultAccentState) = OtoColors(
     base = Color(0xFF0B0B0B),
-    veil = Color(0x800B0B0B),
     text = Color.White,
     textMuted = Color.White.copy(alpha = 0.68f),
     textFaint = Color.White.copy(alpha = 0.46f),
@@ -57,7 +55,6 @@ fun darkColors(accent: State<Color> = DefaultAccentState) = OtoColors(
 
 fun lightColors(accent: State<Color> = DefaultLightAccentState) = OtoColors(
     base = Color(0xFFF4F4F4),
-    veil = Color(0x99F7F7F7),
     text = Color(0xFF121212),
     textMuted = Color(0xFF121212).copy(alpha = 0.68f),
     textFaint = Color(0xFF121212).copy(alpha = 0.44f),

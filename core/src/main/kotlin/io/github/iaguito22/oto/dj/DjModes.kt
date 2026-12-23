@@ -21,6 +21,9 @@ enum class DjMode(val label: String) {
     /** Normal se conserva para las mezclas fuera del DJ y las preferencias de versiones anteriores. */
     val sessionMode: DjMode get() = if (this == Normal) Club else this
 
+    /** Cómo se llama lo que suena con él. */
+    val sessionName: String get() = if (this == Normal) "Mezcla para ti" else label
+
     companion object {
         fun fromSessionName(name: String?): DjMode? = entries.firstOrNull { it.name == name }?.sessionMode
     }

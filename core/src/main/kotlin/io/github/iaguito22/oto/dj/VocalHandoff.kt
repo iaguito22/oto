@@ -345,6 +345,20 @@ internal fun vocalHandoff(
             }
         }
     }
+    // Si aun así A se va en plena frase o B se abre dentro de una suya, otra pareja «final de frase de A, principio de
+    // frase de B» según las voces separadas ([phraseRelay]). Con el corte fijado por quien llama (bucle de la intro), no.
+    if (earliestP < latestP && aVoc.isNotEmpty() && bVoc.isNotEmpty()) {
+        phraseRelay(
+            envA, peakA, envB, peakB, aLines.ifEmpty { rawALines }, bLines, fadeStart, fadeEnd, start,
+            lo, hiExt, bFloor, lastStart, beat, minFadeA, block, sr,
+        )?.let { p ->
+            fadeStart = p.fadeStart
+            fadeEnd = p.fadeEnd
+            cut = p.fadeStart
+            start = p.start
+            slow = false
+        }
+    }
     val a = FloatArray(n) { i ->
         when {
             i < fadeStart -> 1f
@@ -382,6 +396,101 @@ internal fun vocalHandoff(
         }
     }
     return VocalHandoff(a, b, cut, bOpen, echoEnd)
+}
+
+/** Dónde se va la voz de A ([fadeStart]..[fadeEnd]) y dónde se abre la de B ([start]), en tramas del cruce. */
+private class PhraseRelay(val fadeStart: Int, val fadeEnd: Int, val start: Int)
+
+/**
+ * Issue #18, Iago, 23/12 (Señorita → Break My Heart, California Gurls → Sweet but Psycho): «siguen cortando la letra muy
+ * brusco». La letra acababa un segundo antes que la nota, o el corte caía en un valle de 100 ms con A cantando a los dos
+ * lados, y B se abría en la última palabra de su verso. Solo si el relevo parte una frase, busca cerca la pareja que
+ * menos cuesta: A hasta donde calla de verdad (o el final de un verso de su letra con una caída de la voz) y B desde
+ * donde empieza a cantar (o un verso de su letra tras una respiración). Null si no hace falta o si no la hay.
+ */
+private fun phraseRelay(
+    envA: DoubleArray, peakA: Double, envB: DoubleArray, peakB: Double, aLines: List<IntRange>, bLines: List<IntRange>,
+    fadeStart: Int, fadeEnd: Int, start: Int, lo: Int, hi: Int, bFloor: Int, lastStart: Int, beat: Double, minFade: Int,
+    block: Int, sr: Int,
+): PhraseRelay? {
+    val blocks = envA.size
+    fun ms(v: Int) = (v / 1000.0 * sr).roundToInt()
+    fun a(k: Int) = if (k in 0 until blocks) envA[k] / peakA else 0.0
+    fun b(k: Int) = if (k in 0 until blocks) envB[k] / peakB else 0.0
+    fun mean(v: (Int) -> Double, from: Int, to: Int) = (from..to).sumOf(v) / (to - from + 1)
+    val rest = ms(200) / block
+    fun aEndFrom(k: Int) = (k until blocks).firstOrNull { q -> (q until q + rest).all { a(it) < A_TAIL_LEVEL } } ?: blocks
+    val mid = (fadeStart + fadeEnd) / 2 / block
+    val cutsA = mean(::a, mid - rest, mid) >= PHRASE_SUNG_LEVEL && aEndFrom(mid) - mid > ms(150) / block
+    val open = start / block
+    val opensLine = bLines.any { it.first in (start - ms(40))..(start + ms(250)) }
+    val halfB = !opensLine && mean(::b, open - rest - 2, open - 3) >= PHRASE_SUNG_LEVEL &&
+        (open - rest - 2..open - 6).none { q -> (q until q + 4).all { b(it) < A_TAIL_LEVEL } }
+    // Finales de frase de A: bloque y lo que cuesta no tener un silencio de verdad.
+    val bar = beat * 4
+    val from = ((min(lo, fadeStart) - bar) / block).roundToInt().coerceAtLeast(rest)
+    val to = ((max(hi, fadeEnd) + bar) / block).roundToInt().coerceAtMost(blocks - 1)
+    val ends = HashMap<Int, Double>()
+    fun insideA(k: Int) = aLines.any { k * block > it.first + ms(150) && k * block < it.last - ms(250) }
+    for (k in from..to) {
+        if (a(k) < A_TAIL_LEVEL && a(k - 1) >= A_TAIL_LEVEL && aEndFrom(k) == k) {
+            // Una respiración en medio de un verso no es su final.
+            ends[k] = if (insideA(k)) PHRASE_BREATH_COST else 0.0
+        }
+    }
+    for (l in aLines) {
+        val k = l.last / block
+        if (k !in from..to) continue
+        val dip = (k - ms(200) / block..k + ms(120) / block).minByOrNull { a(it) + a(it + 1) } ?: continue
+        if (mean(::a, dip, dip + 1) <= PHRASE_DIP * mean(::a, dip - rest, dip - 3)) {
+            ends.merge(dip, PHRASE_LINE_COST) { x, y -> min(x, y) }
+        }
+    }
+    // Ya se iba al acabar un verso, con su caída: no hay nada que arreglar en A.
+    val done = ends.any { (k, cost) -> cost <= PHRASE_LINE_COST && abs(k * block - fadeEnd) <= ms(140) }
+    if ((!cutsA || done) && !halfB) return null
+    // El final de una nota sostenida: la voz baja a [PHRASE_FALL] de lo que sonaba y no vuelve en 200 ms (le queda la reverb).
+    for (k in from..to) {
+        val level = PHRASE_FALL * mean(::a, k - 2 * rest, k - 5)
+        if (k !in ends && level >= A_TAIL_LEVEL * 0.6 && a(k) < level && a(k - 1) >= level &&
+            (k until k + rest).all { a(it) < 1.2 * level }
+        ) {
+            ends[k] = if (insideA(k)) PHRASE_BREATH_COST else 0.05
+        }
+    }
+    // Principios de frase de B: el bloque en que arranca su voz.
+    val starts = HashMap<Int, Double>()
+    for (k in rest until lastStart / block) {
+        if (b(k) >= A_TAIL_LEVEL && (k - rest until k).all { b(it) < A_TAIL_LEVEL }) {
+            starts[k] = if (bLines.any { k * block > it.first + ms(200) && k * block < it.last }) PHRASE_INSIDE_COST else 0.0
+        }
+    }
+    for (l in bLines) {
+        val near = l.first / block
+        val k = (near - ms(120) / block..near + ms(200) / block).firstOrNull { q ->
+            q >= 4 && q < lastStart / block && b(q) >= A_TAIL_LEVEL && (q - 3 until q).all { b(it) < A_TAIL_LEVEL }
+        } ?: continue
+        starts.merge(k, PHRASE_LINE_COST) { x, y -> min(x, y) }
+    }
+    var best: PhraseRelay? = null
+    var bestCost = Double.POSITIVE_INFINITY
+    for ((e, eCost) in ends) for ((s, sCost) in starts) {
+        val gap = (s - e) * block
+        // La cola de la última nota puede dejar de oírse un poco antes ([PHRASE_TAIL_MS]) si B empieza ahí.
+        if (gap < -ms(PHRASE_TAIL_MS) || gap > 3 * bar) continue
+        val early = max(0, ms(100) - gap).toDouble() / ms(PHRASE_TAIL_MS)
+        val cost = eCost + sCost + 0.6 * early + 0.12 * max(0.0, gap / beat - 1.5) + 0.07 * abs(e * block - fadeEnd) / beat +
+            B_EARLY_COST * max(0, bFloor - s * block) / beat
+        if (cost >= bestCost) continue
+        val opens = (s * block - ms(20)).coerceAtLeast(1)
+        val limit = opens - ms(60)
+        val end = if (aEndFrom(e) == e) min(e * block + ms(150), limit) else min(e * block + block, limit)
+        val begin = max(0, min(e * block - ms(100), end - minFade))
+        if (end - begin < ms(200)) continue
+        bestCost = cost
+        best = PhraseRelay(begin, end, opens)
+    }
+    return best
 }
 
 private fun voiceBlock(sr: Int) = (0.020 * sr).roundToInt().coerceAtLeast(1)
@@ -511,6 +620,27 @@ internal fun echoGate(h: VocalHandoff, frames: Int): FloatArray {
         }
     }
 }
+
+/** [phraseRelay]: parte de su máximo desde la que una voz está cantando. */
+private const val PHRASE_SUNG_LEVEL = 0.2
+
+/** [phraseRelay]: lo que cuesta un final o un principio de verso que solo dice la letra, con una caída corta de la voz. */
+private const val PHRASE_LINE_COST = 0.3
+
+/** [phraseRelay]: lo que cuesta que A acabe en una respiración dentro de un verso de su letra. */
+private const val PHRASE_BREATH_COST = 0.35
+
+/** [phraseRelay]: lo mismo si es B quien empieza a cantar dentro de un verso suyo. */
+private const val PHRASE_INSIDE_COST = 0.6
+
+/** [phraseRelay]: parte de lo que sonaba por debajo de la que una nota sostenida ha acabado. */
+private const val PHRASE_FALL = 0.45
+
+/** [phraseRelay]: al acabar un verso de la letra, la voz baja al menos hasta esta parte de lo que sonaba. */
+private const val PHRASE_DIP = 0.6
+
+/** [phraseRelay]: lo que se puede perder de la cola de la última nota de A si B empieza su frase ahí. */
+private const val PHRASE_TAIL_MS = 300
 
 /** Relevo de voces: lo que dura como poco el fundido de A, en pulsos (antes podía quedarse en 60 ms). */
 private const val A_MIN_FADE_BEATS = 0.6

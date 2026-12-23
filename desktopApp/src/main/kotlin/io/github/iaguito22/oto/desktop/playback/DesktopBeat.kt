@@ -81,7 +81,7 @@ internal object DesktopBeat {
 
         private companion object {
             const val CHUNK = 512
-            const val SIZE = 128 // ~1,4 s: el búfer de la línea y la ventana de lectura, de sobra
+            const val SIZE = 256 // ~2,7 s: lo que hay por delante (`PcmOutput.LEAD_MS`) y la ventana de lectura
             const val GAP_FRAMES = 4_800L
         }
     }
@@ -101,7 +101,37 @@ internal object DesktopBeat {
     fun analyze(
         file: File,
         cancelled: () -> Boolean,
+        /** Desde dónde y cuánto (0: hasta el final). */
+        fromMs: Long = 0L,
+        lengthMs: Long = 0L,
         onChunk: ((samples: FloatArray, count: Int) -> Unit)? = null,
+    ): FloatArray {
+        val stream = StreamedAudio.of(file)?.takeIf { !it.complete }
+        val reader = stream?.reader()
+        return analyzeWithReader(reader, cancelled, onChunk) {
+            with(StreamedAudio) {
+                ProcessBuilder(buildList {
+                    addAll(listOf(DesktopTools.require("ffmpeg"), "-v", "error", "-threads", "1"))
+                    if (fromMs > 0L) addAll(listOf("-ss", String.format(java.util.Locale.US, "%.3f", fromMs / 1000.0)))
+                    addAll(listOf("-i", reader?.url ?: file.absolutePath))
+                    if (lengthMs > 0L) addAll(listOf("-t", String.format(java.util.Locale.US, "%.3f", lengthMs / 1000.0)))
+                    addAll(listOf(
+                        "-vn",
+                        "-ac", "2",
+                        "-ar", "48000",
+                        "-f", "s16le",
+                        "pipe:1",
+                    ))
+                }).redirectError(ProcessBuilder.Redirect.DISCARD).withoutProxy().start()
+            }
+        }
+    }
+
+    internal fun analyzeWithReader(
+        reader: StreamedAudio.Reader?,
+        cancelled: () -> Boolean,
+        onChunk: ((samples: FloatArray, count: Int) -> Unit)? = null,
+        startProcess: () -> Process,
     ): FloatArray {
         var values = FloatArray(4096)
         var valueCount = 0
@@ -109,18 +139,9 @@ internal object DesktopBeat {
             if (valueCount == values.size) values = values.copyOf(values.size * 2)
             values[valueCount++] = v
         }
-        val process = ProcessBuilder(
-            DesktopTools.require("ffmpeg"),
-            "-v", "error",
-            "-threads", "1",
-            "-i", file.absolutePath,
-            "-vn",
-            "-ac", "2",
-            "-ar", "48000",
-            "-f", "s16le",
-            "pipe:1",
-        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        var process: Process? = null
         try {
+            process = startProcess()
             val raw = ByteArray(8192)
             val floats = FloatArray(4096)
             var carry = 0
@@ -147,7 +168,8 @@ internal object DesktopBeat {
                 }
             }
         } finally {
-            process.destroyForcibly()
+            process?.destroyForcibly()
+            reader?.close()
         }
         return values.copyOf(valueCount)
     }

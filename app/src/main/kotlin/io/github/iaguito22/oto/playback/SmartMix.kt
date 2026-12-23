@@ -6,7 +6,9 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import io.github.iaguito22.oto.dj.AdhdSegment
+import io.github.iaguito22.oto.dj.DjDsp
 import io.github.iaguito22.oto.dj.DjGains
+import io.github.iaguito22.oto.dj.TpdfDither
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -141,7 +143,7 @@ class BassSwapFilter(private val cutoffHz: Double = DEFAULT_CUTOFF_HZ) {
     private val lp2 = FloatArray(MAX_CHANNELS)
     private var channels = 0
     private var alpha = 0f
-    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
+    private val dither = TpdfDither()
 
     @Volatile
     var targetCut: Float = 0f
@@ -177,44 +179,19 @@ class BassSwapFilter(private val cutoffHz: Double = DEFAULT_CUTOFF_HZ) {
         lp2.fill(0f)
     }
 
-    /** Procesa un búfer PCM de 16 bits con signo in-place/out-buffer; devuelve el número de bytes escritos. */
-    fun processPcm16(src: ByteBuffer, dst: ByteBuffer) {
+    /** Pasa el PCM ([float] o de 16 bits) de [src] a [dst] con los graves atenuados. */
+    fun process(src: ByteBuffer, dst: ByteBuffer, float: Boolean) {
         val chCount = channels.coerceAtLeast(1)
-        val frameBytes = chCount * 2
-        val frames = src.remaining() / frameBytes
-        var srcPos = src.position()
+        val frames = src.remaining() / (chCount * if (float) 4 else 2)
         for (f in 0 until frames) {
             smoothedCut += SMOOTH_RATE * (targetCut - smoothedCut)
             val g = MAX_BASS_ATTENUATION * smoothedCut
             for (c in 0 until chCount) {
-                val sample = src.getShort(srcPos) / 32768f
-                srcPos += 2
+                val sample = src.nextSample(float)
                 val out = sample * (1f - g) + highs(sample, c) * g
-                val pcm = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(out, 0.98f, 0.9995f)).toShort()
-                dst.putShort(pcm)
+                if (float) dst.putFloat(out.coerceIn(-1f, 1f)) else dst.putPcm16(out, dither)
             }
         }
-        src.position(srcPos)
-    }
-
-    /** Procesa un búfer PCM float de 32 bits; devuelve el número de bytes escritos. */
-    fun processPcmFloat(src: ByteBuffer, dst: ByteBuffer) {
-        val chCount = channels.coerceAtLeast(1)
-        val frameBytes = chCount * 4
-        val frames = src.remaining() / frameBytes
-        var srcPos = src.position()
-        for (f in 0 until frames) {
-            smoothedCut += SMOOTH_RATE * (targetCut - smoothedCut)
-            val g = MAX_BASS_ATTENUATION * smoothedCut
-            for (c in 0 until chCount) {
-                val raw = src.getFloat(srcPos)
-                val sample = if (raw.isFinite()) raw else 0f
-                srcPos += 4
-                val out = (sample * (1f - g) + highs(sample, c) * g).coerceIn(-1f, 1f)
-                dst.putFloat(out)
-            }
-        }
-        src.position(srcPos)
     }
 
     /**
@@ -239,28 +216,43 @@ class BassSwapFilter(private val cutoffHz: Double = DEFAULT_CUTOFF_HZ) {
     }
 }
 
+/** La muestra siguiente, en [-1, 1]; una que no sea un número cuenta como silencio. */
+private fun ByteBuffer.nextSample(float: Boolean): Float =
+    if (float) getFloat().let { if (it.isFinite()) it else 0f } else getShort() / 32768f
+
+private fun ByteBuffer.putPcm16(sample: Float, dither: TpdfDither) {
+    putShort(dither.quantize16(DjDsp.softClipAbove(sample, 0.98f, 0.9995f)).toShort())
+}
+
 /**
- * [AudioProcessor] de Media3 para aplicar el cruce de graves solo durante el fundido sin tocar el formato de salida
- * ni reiniciar el AudioSink, preservando la reproducción gapless y la caché de audio.
+ * [AudioProcessor] de Media3 que solo actúa durante el fundido: sin efecto copia el PCM tal cual, así que ni cambia el
+ * formato ni reinicia el AudioSink, y se conservan la reproducción gapless y la caché de audio.
  */
 @OptIn(UnstableApi::class)
-class BassSwapAudioProcessor : BaseAudioProcessor() {
-    private val filter = BassSwapFilter()
+abstract class FadeAudioProcessor : BaseAudioProcessor() {
     private var wasBypassed = true
 
-    var cutAmount: Float
-        get() = filter.targetCut
-        set(value) {
-            filter.targetCut = value
-        }
+    protected abstract fun configureFilter(sampleRate: Int, channels: Int)
+    protected abstract fun bypassed(): Boolean
+    protected abstract fun process(src: ByteBuffer, dst: ByteBuffer, float: Boolean)
+
+    /** Olvida lo último que sonó (al dejar de actuar). */
+    protected abstract fun clearMemory()
+    protected abstract fun resetState()
+    protected abstract fun resetAll()
+
+    fun resetEffect() {
+        resetAll()
+        wasBypassed = true
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val okEncoding = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
         if (!okEncoding || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount !in 1..8) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        filter.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
-        wasBypassed = filter.isBypassed()
+        configureFilter(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+        wasBypassed = bypassed()
         return inputAudioFormat
     }
 
@@ -268,9 +260,9 @@ class BassSwapAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         val out = replaceOutputBuffer(remaining)
-        if (filter.isBypassed()) {
+        if (bypassed()) {
             if (!wasBypassed) {
-                filter.clearFilterMemory()
+                clearMemory()
                 wasBypassed = true
             }
             out.put(inputBuffer)
@@ -281,24 +273,36 @@ class BassSwapAudioProcessor : BaseAudioProcessor() {
         val order = ByteOrder.nativeOrder()
         val src = inputBuffer.duplicate().order(order)
         out.order(order)
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> filter.processPcm16(src, out)
-            C.ENCODING_PCM_FLOAT -> filter.processPcmFloat(src, out)
-            else -> out.put(src)
-        }
+        // onConfigure solo deja pasar 16 bits y float.
+        process(src, out, float = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT)
         inputBuffer.position(src.position())
         out.flip()
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        filter.resetState()
-        wasBypassed = filter.isBypassed()
+        resetState()
+        wasBypassed = bypassed()
     }
 
-    override fun onReset() {
-        filter.resetAll()
-        wasBypassed = true
-    }
+    override fun onReset() = resetEffect()
+}
+
+/** El cruce de graves. */
+class BassSwapAudioProcessor : FadeAudioProcessor() {
+    private val filter = BassSwapFilter()
+
+    var cutAmount: Float
+        get() = filter.targetCut
+        set(value) {
+            filter.targetCut = value
+        }
+
+    override fun configureFilter(sampleRate: Int, channels: Int) = filter.configure(sampleRate, channels)
+    override fun bypassed() = filter.isBypassed()
+    override fun process(src: ByteBuffer, dst: ByteBuffer, float: Boolean) = filter.process(src, dst, float)
+    override fun clearMemory() = filter.clearFilterMemory()
+    override fun resetState() = filter.resetState()
+    override fun resetAll() = filter.resetAll()
 }
 
 /**
@@ -369,7 +373,7 @@ class EchoOutFilterSweepFilter {
         resetState()
     }
 
-    private val dither = io.github.iaguito22.oto.dj.TpdfDither()
+    private val dither = TpdfDither()
 
     private fun updateDelayFrames() {
         val maxFrames = (delayBuffer.size / channels.coerceAtLeast(1)).coerceAtLeast(1)
@@ -407,12 +411,11 @@ class EchoOutFilterSweepFilter {
             targetDry >= 1f - BYPASS_EPS &&
             smoothedDry >= 1f - BYPASS_EPS
 
-    fun processPcm16(src: ByteBuffer, dst: ByteBuffer) {
+    /** Pasa el PCM ([float] o de 16 bits) de [src] a [dst] con el barrido y el eco. */
+    fun process(src: ByteBuffer, dst: ByteBuffer, float: Boolean) {
         updateDelayFrames()
         val chCount = channels.coerceAtLeast(1)
-        val frameBytes = chCount * 2
-        val frames = src.remaining() / frameBytes
-        var srcPos = src.position()
+        val frames = src.remaining() / (chCount * if (float) 4 else 2)
         val ringFrames = (delayBuffer.size / chCount).coerceAtLeast(1)
         val delayNeeded = delayBuffer.isNotEmpty() &&
             (smoothedWet >= 1e-5f || targetWet >= 1e-5f || smoothedFeed >= 1e-5f || targetFeed >= 1e-5f)
@@ -427,46 +430,11 @@ class EchoOutFilterSweepFilter {
             var readFrame = delayWritePos - delayFrames
             if (readFrame < 0) readFrame += ringFrames
             for (c in 0 until chCount) {
-                val sample = src.getShort(srcPos) * (1f / 32768f)
-                srcPos += 2
-                val out = processSample(sample, c, chCount, a, gain, readFrame, delayNeeded)
-                val pcm = dither.quantize16(io.github.iaguito22.oto.dj.DjDsp.softClipAbove(out, 0.98f, 0.9995f)).toShort()
-                dst.putShort(pcm)
+                val out = processSample(src.nextSample(float), c, chCount, a, gain, readFrame, delayNeeded)
+                if (float) dst.putFloat(out) else dst.putPcm16(out, dither)
             }
             if (++delayWritePos >= ringFrames) delayWritePos = 0
         }
-        src.position(srcPos)
-    }
-
-    fun processPcmFloat(src: ByteBuffer, dst: ByteBuffer) {
-        updateDelayFrames()
-        val chCount = channels.coerceAtLeast(1)
-        val frameBytes = chCount * 4
-        val frames = src.remaining() / frameBytes
-        var srcPos = src.position()
-        val ringFrames = (delayBuffer.size / chCount).coerceAtLeast(1)
-        val delayNeeded = delayBuffer.isNotEmpty() &&
-            (smoothedWet >= 1e-5f || targetWet >= 1e-5f || smoothedFeed >= 1e-5f || targetFeed >= 1e-5f)
-        var a = hpAlpha(smoothedCutoffHz)
-        var gain = (1f + a) * 0.5f
-        for (f in 0 until frames) {
-            stepSmoothers()
-            if ((f and COEFF_STRIDE_MASK) == 0) {
-                a = hpAlpha(smoothedCutoffHz)
-                gain = (1f + a) * 0.5f
-            }
-            var readFrame = delayWritePos - delayFrames
-            if (readFrame < 0) readFrame += ringFrames
-            for (c in 0 until chCount) {
-                val raw = src.getFloat(srcPos)
-                val sample = if (raw.isFinite()) raw else 0f
-                srcPos += 4
-                val out = processSample(sample, c, chCount, a, gain, readFrame, delayNeeded)
-                dst.putFloat(out)
-            }
-            if (++delayWritePos >= ringFrames) delayWritePos = 0
-        }
-        src.position(srcPos)
     }
 
     private fun stepSmoothers() {
@@ -525,14 +493,9 @@ class EchoOutFilterSweepFilter {
     }
 }
 
-/**
- * [AudioProcessor] de Media3 para aplicar Echo-Out + High-Pass Filter Sweep en la pista saliente (`tail`)
- * sin cambiar el formato PCM ni reiniciar el AudioSink.
- */
-@OptIn(UnstableApi::class)
-class EchoOutFilterSweepAudioProcessor : BaseAudioProcessor() {
+/** El eco con barrido de la pista que se va (`tail`). */
+class EchoOutFilterSweepAudioProcessor : FadeAudioProcessor() {
     private val filter = EchoOutFilterSweepFilter()
-    private var wasBypassed = true
 
     fun configureEffect(delayMs: Int, feedback: Float) {
         filter.delayMs = delayMs
@@ -546,56 +509,12 @@ class EchoOutFilterSweepAudioProcessor : BaseAudioProcessor() {
         filter.targetFeed = feed
     }
 
-    fun resetEffect() {
-        filter.resetAll()
-        wasBypassed = true
-    }
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        val okEncoding = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        if (!okEncoding || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount !in 1..8) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        filter.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
-        wasBypassed = filter.isBypassed()
-        return inputAudioFormat
-    }
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        val remaining = inputBuffer.remaining()
-        if (remaining == 0) return
-        val out = replaceOutputBuffer(remaining)
-        if (filter.isBypassed()) {
-            if (!wasBypassed) {
-                filter.resetState()
-                wasBypassed = true
-            }
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
-        wasBypassed = false
-        val order = ByteOrder.nativeOrder()
-        val src = inputBuffer.duplicate().order(order)
-        out.order(order)
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> filter.processPcm16(src, out)
-            C.ENCODING_PCM_FLOAT -> filter.processPcmFloat(src, out)
-            else -> out.put(src)
-        }
-        inputBuffer.position(src.position())
-        out.flip()
-    }
-
-    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        filter.resetState()
-        wasBypassed = filter.isBypassed()
-    }
-
-    override fun onReset() {
-        filter.resetAll()
-        wasBypassed = true
-    }
+    override fun configureFilter(sampleRate: Int, channels: Int) = filter.configure(sampleRate, channels)
+    override fun bypassed() = filter.isBypassed()
+    override fun process(src: ByteBuffer, dst: ByteBuffer, float: Boolean) = filter.process(src, dst, float)
+    override fun clearMemory() = filter.resetState()
+    override fun resetState() = filter.resetState()
+    override fun resetAll() = filter.resetAll()
 }
 
 /** Lógica pura para integrar los segmentos ADHD en el reproductor y medir la escucha real. */

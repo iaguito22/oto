@@ -30,7 +30,7 @@ class BeatFrontEndTest {
     private fun resample(x: FloatArray, inRate: Int, outRate: Int): FloatArray {
         val out = ArrayList<Float>()
         val r = BeatResampler(inRate, outRate) { out.add(it) }
-        for (v in x) r.push(v)
+        r.pushBlock(x, x.size)
         r.finish()
         return out.toFloatArray()
     }

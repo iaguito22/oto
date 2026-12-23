@@ -2,7 +2,10 @@ package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -39,11 +42,22 @@ class GenresTest {
         now = { now },
     )
 
-    @Test
-    fun genresComeFromSongsAndRankByWhatYouListen() = runBlocking {
-        val p = profile()
+    /** Con todo consultado. En tiempo virtual: los 3,2 s entre consultas se comprueban sin esperarlos (eran 80 s por test). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun filled(p: Profile): GenreStore {
         val g = store()
-        g.fill(p, max = 100)
+        runTest {
+            val lookups = g.fill(p, max = 100)
+            assertEquals(26, lookups)
+            assertEquals((lookups - 1) * 3_200L, currentTime)
+        }
+        return g
+    }
+
+    @Test
+    fun genresComeFromSongsAndRankByWhatYouListen() {
+        val p = profile()
+        val g = filled(p)
         val top = g.top(p)
         assertEquals(setOf("Urbano latino", "Rock"), top.map { it.name }.toSet())
         val rock = top.first { it.name == "Rock" }
@@ -65,8 +79,7 @@ class GenresTest {
     @Test
     fun djSticksToTheChosenGenre() = runBlocking {
         val p = profile()
-        val g = store()
-        g.fill(p, max = 100)
+        val g = filled(p)
         val rock = g.top(p).first { it.name == "Rock" }
         val catalog = object : Catalog {
             override suspend fun artist(id: String) = null

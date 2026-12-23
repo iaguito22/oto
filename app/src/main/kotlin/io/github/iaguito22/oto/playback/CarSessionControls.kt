@@ -154,7 +154,7 @@ internal object CarSessionControls {
 
     fun queueTitle(inDj: Boolean, djMode: DjMode, djTanda: String?, isRadio: Boolean): String = when {
         inDj -> {
-            val base = if (djMode == DjMode.Adhd) "DJ rápido" else "DJ"
+            val base = djMode.sessionMode.label
             if (!djTanda.isNullOrBlank()) "$base · $djTanda" else base
         }
         isRadio -> "Radio"

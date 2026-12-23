@@ -11,7 +11,7 @@ Solo con petición explícita de Iago. Una autorización anterior no vale para e
 
 1. `main` limpio y actualizado (`git status -sb`) y ningún otro hilo cambiándolo. La release sale de un commit de `main`.
 2. Subir **siempre** la versión: `packageVersion` en `desktopApp/build.gradle.kts`; `versionName` y `versionCode` en `app/build.gradle.kts`. Es la única fuente del número que enseña Ajustes: no escribirlo a mano en la interfaz.
-3. Todos los tests: `tools/check.sh --all` (o `tools\check.ps1 -All`). Apuntar pasan / omitidos / fallos.
+3. Todos los tests: `tools/check.sh --all` (o `tools\check.ps1 -All`), con turno como los paquetes (`python tools/turno.py compilar …`, ver `AGENTS.md`). Apuntar pasan / omitidos / fallos.
 4. Si cambió el DJ desde la última: guarda de La Favorita (`docs/agents/dj-escuchas.md`).
 
 ## 2. Paquetes

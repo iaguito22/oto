@@ -97,6 +97,14 @@ data class Recent(val kind: Kind, val id: String, val title: String, val sub: St
 
     val key get() = if (kind == Kind.Query) "q:" + title.trim().lowercase() else id
 
+    /** Qué es, para la línea de abajo (null: una búsqueda). */
+    val label: String? get() = when (kind) {
+        Kind.Query -> null
+        Kind.Artist -> "Artista"
+        Kind.Album -> listOfNotNull("Álbum", sub).joinToString(" · ")
+        Kind.Playlist -> listOfNotNull("Lista", sub).joinToString(" · ")
+    }
+
     /** Lo abierto, como YouTube lo dio (con lo justo para volver a abrirlo). */
     fun item(): YTItem? = when (kind) {
         Kind.Query -> null

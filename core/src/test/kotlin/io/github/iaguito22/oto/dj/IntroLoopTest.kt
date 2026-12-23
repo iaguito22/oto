@@ -53,7 +53,7 @@ class IntroLoopTest {
      * B: intro con golpes desde el principio; voz desde [VERSE_B], que sube 30 Hz por compás. Con [backing], un coro de
      * [BACKING_HZ] a media voz en [BACKING_MS], dentro de la celda.
      */
-    private fun trackB(backing: Boolean = false): Pair<FloatArray, SeparatedStems> {
+    private fun trackB(backing: Boolean = false, sweep: Boolean = false): Pair<FloatArray, SeparatedStems> {
         val frames = 60 * sr
         val inst = FloatArray(frames * 2)
         val voc = FloatArray(frames * 2)
@@ -72,6 +72,7 @@ class IntroLoopTest {
             inst[f * 2] = i; inst[f * 2 + 1] = i
             voc[f * 2] = v; voc[f * 2 + 1] = v
         }
+        if (sweep) SweepProbe.track(SweepProbe.B_HZ, ORIGIN_B, 60, amp = 0.2).let { s -> for (k in s.indices) inst[k] += s[k] }
         return FloatArray(frames * 2) { inst[it] + voc[it] } to SeparatedStems(voc, inst, sr)
     }
 
@@ -140,9 +141,10 @@ class IntroLoopTest {
         backing: Boolean = false,
         cell: Long = 4_000L,
         bpmA: Double = bpm,
+        sweep: Boolean = false,
     ): RenderedDjBridge {
         val (mixA, stA) = trackA(lines)
-        val (mixB, stB) = trackB(backing)
+        val (mixB, stB) = trackB(backing, sweep)
         return DjBridgeRenderer.renderSliceBridge(
             spec(loop, entry, lines, dur, cell, bpmA), mixA, ORIGIN_A, mixB, ORIGIN_B, stemsA = stA, stemsB = stB,
         )
@@ -297,6 +299,27 @@ class IntroLoopTest {
         val hats = perBeat(r.stereoPcm, r.preRollFrames, 36, 9_000.0)
         val back = (20 until 36).first { hats[it] >= hats.max() - 6.0 }
         assertEquals("los golpes de B vuelven en el pulso $back (${r.note})", 24, back)
+    }
+
+    @Test
+    fun theClockOfBFollowsTheLoop() {
+        // La letra de B vuelve atrás con la intro repetida y sigue donde se oye (issue de la letra desfasada en la mezcla).
+        val r = render(loop = true, sweep = true)
+        assertTrue("el bucle se aplica: ${r.note}", r.note.startsWith("bucle de la intro de B"))
+        var worst = 0.0
+        var before = 0.0
+        var measured = 0
+        for (f in (r.audibleSwitchMs * 48).toInt() until r.totalFrames - 4_096 step 2_400) {
+            val straight = r.songMsAt(f + 3_100, true) - r.songMsAt(f - 3_100, true)
+            if (kotlin.math.abs(straight - 6_200 / 48.0) > 30.0) continue
+            val real = SweepProbe.songMsAt(r.stereoPcm, f, SweepProbe.B_HZ, 40_000.0) ?: continue
+            measured++
+            worst = maxOf(worst, kotlin.math.abs(r.songMsAt(f, true) - real))
+            before = maxOf(before, kotlin.math.abs(r.endBTrackMs - (r.totalFrames - f) / 48.0 - real))
+        }
+        println("LETRA\tbucle de la intro de B\tantes=${before.toInt()} ms\tahora=${worst.toInt()} ms\t($measured medidas)")
+        assertTrue("solo $measured medidas", measured > 60)
+        assertTrue("$worst ms de error", worst < 50.0)
     }
 
     private fun planned(

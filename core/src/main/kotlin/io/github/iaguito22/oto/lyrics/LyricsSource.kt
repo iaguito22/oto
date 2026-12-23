@@ -393,9 +393,9 @@ object LyricsSource {
         if (synced.isEmpty()) return exact ?: all.firstOrNull()
         fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
         val preferred = exact?.takeIf { it.syncedOrNull() != null } ?: synced.first()
-        val firstText = firstNormalizedStamp(preferred.syncedOrNull()!!, ::norm)?.second
+        val firstText = firstStamp(preferred.syncedOrNull()!!, ::norm) { it.isNotEmpty() }?.second
         val timed = if (firstText == null) emptyList() else synced.mapNotNull { item ->
-            findStampTimeForText(item.syncedOrNull()!!, firstText, ::norm)?.let { item to it }
+            firstStamp(item.syncedOrNull()!!, ::norm) { it == firstText }?.let { item to it.first }
         }
         if (timed.size < 3) return preferred
         val median = timed.map { it.second }.sorted()[timed.size / 2]
@@ -405,32 +405,14 @@ object LyricsSource {
             .thenBy { if (secs > 0) abs(it.first.optDouble("duration") - secs) else 0.0 }).first
     }
 
-    /** Lee perezosamente solo las primeras líneas hasta encontrar la primera frase con texto, sin parsear ni ordenar toda la canción. */
-    private inline fun firstNormalizedStamp(src: String, norm: (String) -> String): Pair<Long, String>? {
+    /** La primera línea cuya frase normalizada cumple [match], con su sello. Perezoso: sin leer ni ordenar toda la canción. */
+    private inline fun firstStamp(src: String, norm: (String) -> String, match: (String) -> Boolean): Pair<Long, String>? {
         for (raw in src.lineSequence()) {
             val firstMatch = LRC_TIME.find(raw) ?: continue
             var lastMatch = firstMatch
             while (true) { lastMatch = lastMatch.next() ?: break }
-            val text = raw.substring(lastMatch.range.last + 1).trim()
-            val n = norm(text)
-            if (n.isNotEmpty()) {
-                val ms = firstMatch.groupValues[1].toLong() * 60_000 + (firstMatch.groupValues[2].replace(':', '.').toDouble() * 1000).toLong()
-                return ms to n
-            }
-        }
-        return null
-    }
-
-    /** Busca perezosamente el primer sello temporal cuya frase normalizada coincide con [target]. */
-    private inline fun findStampTimeForText(src: String, target: String, norm: (String) -> String): Long? {
-        for (raw in src.lineSequence()) {
-            val firstMatch = LRC_TIME.find(raw) ?: continue
-            var lastMatch = firstMatch
-            while (true) { lastMatch = lastMatch.next() ?: break }
-            val text = raw.substring(lastMatch.range.last + 1).trim()
-            if (norm(text) == target) {
-                return firstMatch.groupValues[1].toLong() * 60_000 + (firstMatch.groupValues[2].replace(':', '.').toDouble() * 1000).toLong()
-            }
+            val n = norm(raw.substring(lastMatch.range.last + 1).trim())
+            if (match(n)) return firstMatch.groupValues[1].toLong() * 60_000 + (firstMatch.groupValues[2].replace(':', '.').toDouble() * 1000).toLong() to n
         }
         return null
     }
@@ -490,8 +472,8 @@ object LyricsSource {
         val bodyU = units.sum()
         val span = (next - start).toDouble()
         val room = max(300.0, span - min(450.0, span * 0.12))
-        var k = u
-        var hold = lastU * u
+        val k: Double
+        val hold: Double
         if ((bodyU + lastU) * u >= room) {
             k = room / (bodyU + lastU); hold = lastU * k
         } else {
@@ -659,7 +641,7 @@ object LyricsSource {
                                 return
                             }
                             // lyricsplus manda gzip sin Content-Encoding: se mira la firma.
-                            val bytes = res.body?.bytes() ?: ByteArray(0)
+                            val bytes = res.body.bytes()
                             val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
                                 GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
                             } else bytes

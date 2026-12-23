@@ -11,10 +11,6 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -92,7 +88,6 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             append('[').append(JSONObject.quote(a)).append(',').append(JSONObject.quote(b)).append(',').append(JSONObject.quote(c)).append(']')
         }
 
-    private fun song(h: Heard) = JSONObject().put("id", h.id).put("title", h.title).put("artist", h.artist).put("artwork", h.artwork).put("artistId", h.artistId)
     private lateinit var observed: LinkedLibraryState
 
     private suspend fun read(): JSONObject {
@@ -106,11 +101,11 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             val ord = JSONArray()
             for (s in l.songs) {
                 ord.put(s.id)
-                out.put(key("song", l.id, s.id), song(s))
+                out.put(key("song", l.id, s.id), s.toJson())
             }
             out.put(key("order", l.id), ord)
         }
-        observed.likes.forEach { out.put(key("liked", it.id), song(it)) }
+        observed.likes.forEach { out.put(key("liked", it.id), it.toJson()) }
         observed.folders.forEach { out.put(key("folders", it), true) }
         observed.pinned.forEach { out.put(key("pinned", it), true) }
         observed.flipped.forEach { out.put(key("flipped", it), true) }
@@ -257,12 +252,12 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         before.keys().forEach { k ->
             if (now.has(k)) return@forEach
             if (k.startsWith("[\"list\",")) keyPart(k, 1).let { if (it !in observed.deletedLists) listIds += it }
-            else if (k.startsWith("[\"liked\",") && observed.likeChanges[keyPart(k, 1)]?.on != false) likes += heard(before.getJSONObject(k))
+            else if (k.startsWith("[\"liked\",") && observed.likeChanges[keyPart(k, 1)]?.on != false) likes += before.getJSONObject(k).toHeard()
         }
         if (listIds.isEmpty() && likes.isEmpty()) return false
         val songs = HashMap<String, MutableList<Heard>>()
         listIds.forEach { songs[it] = ArrayList() }
-        before.keys().forEach { k -> if (k.startsWith("[\"song\",")) songs[keyPart(k, 1)]?.add(heard(before.getJSONObject(k))) }
+        before.keys().forEach { k -> if (k.startsWith("[\"song\",")) songs[keyPart(k, 1)]?.add(before.getJSONObject(k).toHeard()) }
         val lists = listIds.map { id ->
             val order = before.optJSONArray(key("order", id))
             val at = HashMap<String, Int>()
@@ -276,14 +271,6 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         noticeMutable.value = note; records.put("notice", note); needsPersist = true
         return true
     }
-
-    private fun heard(o: JSONObject) = Heard(
-        o.getString("id"),
-        o.getString("title"),
-        o.getString("artist"),
-        o.optString("artwork").takeUnless { it.isBlank() || it == "null" },
-        o.optString("artistId").takeUnless { it.isBlank() || it == "null" },
-    )
 
     private fun materialize(): JSONObject = JSONObject().also { out ->
         val ent = entries
@@ -328,16 +315,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private fun persist() {
         if (!needsPersist) return
         val text = records.toString()
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(text)
-        // renameTo no reemplaza un destino existente en Windows. Conservar la copia
-        // anterior hasta que la nueva esté escrita y sustituirla en una sola operación.
-        try {
-            Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), file.toPath(), REPLACE_EXISTING)
-        }
+        writeAtomically(file) { it.writeText(text) }
         needsPersist = false
     }
 
@@ -413,7 +391,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                     val rawKey = resKeys.next()
                     when (keyPart(rawKey, 0)) {
                         "list" -> listIds.add(keyPart(rawKey, 1))
-                        "song" -> songsByList.getOrPut(keyPart(rawKey, 1)) { ArrayList() }.add(heard(result.getJSONObject(rawKey)))
+                        "song" -> songsByList.getOrPut(keyPart(rawKey, 1)) { ArrayList() }.add(result.getJSONObject(rawKey).toHeard())
                         "folders" -> folders.add(keyPart(rawKey, 1))
                         "pinned" -> pinned.add(keyPart(rawKey, 1))
                         "flipped" -> flipped.add(keyPart(rawKey, 1))
@@ -442,7 +420,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                     if (present) activeLikes.add(k to e)
                 }
                 activeLikes.sortWith(compareByDescending<Pair<String, JSONObject>> { it.second.getLong("t") }.thenBy { it.first })
-                val likes = activeLikes.map { heard(it.second.getJSONObject("v")) }
+                val likes = activeLikes.map { it.second.getJSONObject("v").toHeard() }
                 if (prefs.applyLinkedLibrary(expected, lists, likes, folders, pinned, flipped, likeChanges)) {
                     previous = read(); persist(); return@withLock
                 }

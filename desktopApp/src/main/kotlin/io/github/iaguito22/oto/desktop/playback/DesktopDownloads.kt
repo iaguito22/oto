@@ -1,7 +1,9 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.ExplainedException
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LIKED_ID
+import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.playback.InnerTubeXPlayer
@@ -15,17 +17,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +39,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 
 /** El id con el que suena «todo lo descargado» (y se vuelve a abrir desde lo que suena). */
 const val DOWNLOADS_ID = "downloads"
@@ -44,11 +51,16 @@ const val DOWNLOADS_ID = "downloads"
  * - Se mantiene igual a lo pedido en `Prefs`: listas enteras (también «Me gusta», con lo que añadas después) y
  *   canciones sueltas. Lo que quites de Prefs se borra del disco.
  * - Descarga en alta, por trozos de 1 MB, con reanudación (`.part`) y hasta [RETRIES] intentos por canción.
+ * - Sus carátulas van en `downloads/art` ([SavedArtwork]): se piden al acabar cada canción, y las que falten, cuando haya red.
+ * - Si algo falla, el motivo queda en [Entry.error] desde el primer intento aunque se siga probando.
  * - Índice `index.json` para saber qué hay y con qué calidad sin volver a preguntar a YouTube.
  */
 class DesktopDownloads(
     private val prefs: Prefs,
     private val scope: CoroutineScope,
+    fetchCover: suspend (String) -> ByteArray? = { null },
+    /** Cada cuánto se mira si YouTube sigue sin contestar: a la primera se dice, y a la [SILENT_ROUNDS] se corta. */
+    private val silentMs: Long = 8_000L,
     private val resolve: suspend (String, Tier) -> Result<InnerTubeXPlayer.Stream> = InnerTubeXPlayer::resolve,
 ) {
     enum class State { Queued, Downloading, Done, Failed }
@@ -65,17 +77,14 @@ class DesktopDownloads(
         val loudnessDb: Double? = null,
         val state: State = State.Queued,
         val progress: Float = 0f,
-        val error: String? = null,
+        /** Por qué no baja. Sigue puesto mientras se reintenta solo, hasta que entra algún dato. */
+        val error: LoadProblem? = null,
     )
 
     private val dir = File(OtoDirs.filesDir, "downloads")
-    /** Abre la carpeta que contiene los archivos de audio descargados. */
-    fun openFolder() {
-        check(dir.isDirectory || dir.mkdirs()) { "No se pudo crear la carpeta de descargas" }
-        java.awt.Desktop.getDesktop().open(dir)
-    }
     private val indexFile = File(dir, "index.json")
     private val indexLock = Mutex()
+    val covers = SavedArtwork(File(dir, "art"), fetchCover)
 
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     /** Lo descargado y lo que se está bajando, por id de canción. */
@@ -91,6 +100,11 @@ class DesktopDownloads(
     private var started = false
     private var syncJob: Job? = null
     private var retryJob: Job? = null
+    private var coverJob: Job? = null
+    /** Cambió lo descargado: repasar sus carátulas. */
+    private val coverCheck = Channel<Unit>(Channel.CONFLATED)
+    /** «Reintentar» en una canción que está esperando para el siguiente intento. */
+    private val hurry = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val workers = mutableListOf<Job>()
     private val active = ConcurrentHashMap<String, Job>()
 
@@ -156,6 +170,15 @@ class DesktopDownloads(
                     .forEach { enqueue(it.id, _wanted.value[it.id] ?: return@forEach) }
             }
         }
+
+        coverJob = scope.launch(Dispatchers.IO) {
+            coverCheck.receive() // La primera, cuando ya se sabe lo que hay y lo que se quiere.
+            while (isActive) {
+                val urls = _entries.value.values.filter { it.state == State.Done }.mapNotNull { _wanted.value[it.id]?.artwork ?: it.artwork }
+                val complete = runCatching { covers.keep(urls) }.getOrElse { if (it is CancellationException) throw it; true }
+                if (complete) coverCheck.receive() else withTimeoutOrNull(RETRY_EVERY_MS) { coverCheck.receive() }
+            }
+        }
     }
 
     fun stop() {
@@ -164,6 +187,8 @@ class DesktopDownloads(
         syncJob = null
         retryJob?.cancel()
         retryJob = null
+        coverJob?.cancel()
+        coverJob = null
         workers.forEach { it.cancel() }
         workers.clear()
         active.values.forEach { it.cancel() }
@@ -184,6 +209,7 @@ class DesktopDownloads(
                 entry.state == State.Done && localFile(id) == null -> enqueue(id, heard)
             }
         }
+        coverCheck.trySend(Unit)
     }
 
     private fun enqueue(id: String, heard: Heard) {
@@ -196,13 +222,16 @@ class DesktopDownloads(
             artwork = heard.artwork,
             file = current?.file.orEmpty(),
             state = State.Queued,
+            error = current?.error,
         )
         _entries.update { it + (id to entry) }
         queue.trySend(id)
     }
 
     fun retry(id: String) {
+        update(id) { it.copy(error = null) }
         if (_entries.value[id]?.state == State.Failed) _wanted.value[id]?.let { enqueue(id, it) }
+        else hurry.tryEmit(id)
     }
 
     private suspend fun download(id: String, heard: Heard) {
@@ -214,7 +243,6 @@ class DesktopDownloads(
                 artwork = heard.artwork,
                 state = State.Downloading,
                 progress = 0f,
-                error = null,
             )
         }
 
@@ -222,7 +250,7 @@ class DesktopDownloads(
         while (currentCoroutineContext().isActive) {
             attempt++
             try {
-                val stream = resolve(id, Tier.High).getOrElse { throw it }
+                val stream = askStream(id)
                 val ext = if (
                     stream.quality.codec.contains("opus", ignoreCase = true) ||
                     stream.quality.codec.contains("webm", ignoreCase = true)
@@ -248,7 +276,7 @@ class DesktopDownloads(
                     if (pct != lastPct && (pct >= 100 || pct == 0 || nowNs - lastEmitNs >= 250_000_000L)) {
                         lastPct = pct
                         lastEmitNs = nowNs
-                        update(id) { it.copy(progress = (pct / 100f).coerceIn(0f, 1f), bytes = done) }
+                        update(id) { it.copy(progress = (pct / 100f).coerceIn(0f, 1f), bytes = done, error = null) }
                     }
                 }
                 if (bytes <= 0L) throw IllegalStateException("La descarga quedó vacía")
@@ -263,15 +291,30 @@ class DesktopDownloads(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
+                val full = dir.usableSpace < MIN_FREE_BYTES
+                val problem = LoadProblem.of(if (full) ExplainedException("No queda espacio en el disco", retry = true, cause = t) else t)
+                // Al registro solo cuando cambia: sin red se vuelve a probar cada minuto.
+                if (_entries.value[id]?.error != problem) LoadProblem.noted("Descarga", t)
+                update(id) { it.copy(error = problem) }
                 if (attempt >= RETRIES) {
-                    Timber.w(t, "descarga %s falló tras %d intentos", id, attempt)
-                    update(id) { it.copy(state = State.Failed, error = t.message ?: "Error de descarga") }
+                    update(id) { it.copy(state = State.Failed) }
                     saveIndex()
                     return
                 }
-                delay(1_000L * attempt)
+                withTimeoutOrNull(1_000L * attempt) { hurry.first { it == id } }
             }
         }
+    }
+
+    /** Sin red, InnerTubeX puede no contestar nunca, ni con un error: sin tope, la descarga se quedaba muda en «0 %». */
+    private suspend fun askStream(id: String): InnerTubeXPlayer.Stream = coroutineScope {
+        val ask = async { resolve(id, Tier.High) }
+        repeat(SILENT_ROUNDS) {
+            withTimeoutOrNull(silentMs) { ask.await() }?.let { return@coroutineScope it.getOrThrow() }
+            update(id) { if (it.error == null) it.copy(error = SILENT) else it }
+        }
+        ask.cancel()
+        throw IOException("YouTube no contesta")
     }
 
     private suspend fun markDone(id: String, file: File, quality: Quality, itag: Int, loudnessDb: Double?) {
@@ -289,14 +332,12 @@ class DesktopDownloads(
             ))
         }
         saveIndex()
+        coverCheck.trySend(Unit)
     }
 
     private fun update(id: String, block: (Entry) -> Entry) {
         _entries.update { map -> map[id]?.let { map + (id to block(it)) } ?: map }
     }
-
-    /** Entera en las descargas: suena desde el archivo, sin red. */
-    fun has(id: String): Boolean = localFile(id) != null
 
     fun localFile(id: String): File? {
         val entry = _entries.value[id] ?: return null
@@ -308,10 +349,6 @@ class DesktopDownloads(
     fun quality(id: String): Quality? = _entries.value[id]?.quality?.let(Quality::decode)
 
     fun loudness(id: String): Double? = _entries.value[id]?.loudnessDb?.takeIf { it.isFinite() }
-
-    /** Lo que ocupan todas las descargas, en bytes. */
-    fun bytes(): Long =
-        dir.listFiles()?.filter { it.isFile && it.name != indexFile.name }?.sumOf { it.length() } ?: 0L
 
     suspend fun remove(id: String) = withContext(Dispatchers.IO) {
         active.remove(id)?.cancelAndJoin()
@@ -327,8 +364,10 @@ class DesktopDownloads(
         prefs.clearDownloads()
         _wanted.value = emptyMap()
         active.values.toList().forEach { it.cancelAndJoin() }
-        dir.listFiles()?.forEach { it.delete() }
         _entries.value = emptyMap()
+        covers.clear()
+        dir.listFiles()?.forEach { it.delete() }
+        coverCheck.trySend(Unit)
         saveIndex()
     }
 
@@ -394,5 +433,8 @@ class DesktopDownloads(
         const val RETRIES = 6
         const val SYNC_DEBOUNCE_MS = 400L
         const val RETRY_EVERY_MS = 60_000L
+        const val SILENT_ROUNDS = 5
+        val SILENT = LoadProblem("YouTube no contesta", "Comprueba tu internet.")
+        const val MIN_FREE_BYTES = 8L shl 20
     }
 }

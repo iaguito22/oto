@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.LoadProblem
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -316,6 +317,24 @@ fun Empty(icon: Int, title: String, body: String, modifier: Modifier = Modifier,
             Spacer(Modifier.height(Space.lg))
             action()
         }
+    }
+}
+
+/** Lo que no se pudo traer de internet («Sin conexión»…), con «Reintentar» si sirve de algo. */
+@Composable
+fun LoadNotice(problem: LoadProblem, icon: Int, modifier: Modifier = Modifier, onRetry: () -> Unit) =
+    Empty(icon, problem.title, problem.hint, modifier, if (problem.retry) ({ Pill("Reintentar", onRetry, filled = false) }) else null)
+
+/** Lo mismo en una fila, cuando debajo o encima sí hay algo que enseñar. */
+@Composable
+fun LoadRow(problem: LoadProblem, onRetry: () -> Unit) {
+    val c = Oto.colors
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.sm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+        Column(Modifier.weight(1f)) {
+            Text(problem.title, style = OtoType.rowTitle, color = c.text)
+            if (problem.hint.isNotEmpty()) Text(problem.hint, style = OtoType.rowSub, color = c.textMuted)
+        }
+        if (problem.retry) Pill("Reintentar", onRetry, filled = false)
     }
 }
 

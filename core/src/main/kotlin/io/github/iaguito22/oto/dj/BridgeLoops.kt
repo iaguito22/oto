@@ -16,17 +16,8 @@ import kotlin.math.sqrt
 // Mezclas con bucles: de la letra, del final de A, de la voz de A sobre B y de la intro de B.
 
 /** 1. `lyric_loop`: repetición rítmica 1.0x fiel al pulso (sin chipmunk) + filtro progresivo + cola ping-pong sobre B. */
-internal fun renderLyricLoop(
-    spec: DjBridgeSpec,
-    sliceA: FloatArray,
-    originA: Long,
-    sliceB: FloatArray,
-    originB: Long,
-    gainA: Float,
-    gainB: Float,
-    sr: Int,
-): Pair<FloatArray, Long> {
-    val lp = spec.lyricLoop ?: return renderFilterEcho(spec, sliceA, originA, sliceB, originB, gainA, gainB, sr)
+internal fun BridgeCross.renderLyricLoop(): Pair<FloatArray, Long> {
+    val lp = spec.lyricLoop ?: return renderFilterEcho()
     val unitStart = (((lp.outLoopStartMs - originA) / 1000.0) * sr).roundToInt().coerceAtLeast(0)
     val beatMs = if (spec.bpmA > 20.0) 60_000.0 / spec.bpmA else 545.0
     val beatFrames = ((beatMs / 1000.0) * sr).roundToInt().coerceIn((0.30 * sr).roundToInt(), sr)
@@ -58,13 +49,11 @@ internal fun renderLyricLoop(
     val crossFrames = minOf((0.010 * sr).roundToInt(), unitFrames / 6, halfFrames / 5).coerceAtLeast(32)
     var cursor = 0
     slices.forEachIndexed { idx, (srcStart, nominal) ->
-        val block = DjDsp.sliceStereo(sliceA, srcStart, nominal)
-        scaleStereoInPlace(block, gainA)
+        val block = scaledSlice(sliceA, srcStart, nominal, gainA)
         if (idx > 0) {
             val cfPre = min(crossFrames, min(srcStart, cursor))
             if (cfPre > 16) {
-                val preLead = DjDsp.sliceStereo(sliceA, srcStart - cfPre, cfPre)
-                scaleStereoInPlace(preLead, gainA)
+                val preLead = scaledSlice(sliceA, srcStart - cfPre, cfPre, gainA)
                 for (k in 0 until cfPre) {
                     val u = k.toFloat() / cfPre
                     val gOut = cos(u * PI * 0.5).toFloat()
@@ -86,6 +75,7 @@ internal fun renderLyricLoop(
             }
         }
         System.arraycopy(block, 0, loopBuf, cursor * 2, nominal * 2)
+        traceA.play(cursor, srcStart, nominal)
         cursor += nominal
     }
 
@@ -93,8 +83,7 @@ internal fun renderLyricLoop(
     val warmFrames = min((0.18 * sr).roundToInt(), unitStart)
     val warmBuf = FloatArray((warmFrames + loopFrames) * 2)
     if (warmFrames > 0) {
-        val preA = DjDsp.sliceStereo(sliceA, unitStart - warmFrames, warmFrames)
-        scaleStereoInPlace(preA, gainA)
+        val preA = scaledSlice(sliceA, unitStart - warmFrames, warmFrames, gainA)
         System.arraycopy(preA, 0, warmBuf, 0, warmFrames * 2)
     }
     System.arraycopy(loopBuf, 0, warmBuf, warmFrames * 2, loopFrames * 2)
@@ -111,32 +100,24 @@ internal fun renderLyricLoop(
             (13_800.0 * (8_400.0 / 13_800.0).pow(p.toDouble())).toFloat()
         }
     }
-    val hpWarm = DjEffects.svfSweepStereo(warmBuf, sr, hpfHz, highpass = true, resonance = 0.78f, steep24Db = false)
-    val lpWarm = DjEffects.svfSweepStereo(hpWarm, sr, lpfHz, highpass = false, resonance = 0.72f, steep24Db = false)
+    val hpWarm = DjEffects.svfSweepStereo(warmBuf, sr, hpfHz, highpass = true, resonance = 0.78f)
+    val lpWarm = DjEffects.svfSweepStereo(hpWarm, sr, lpfHz, highpass = false, resonance = 0.72f)
     val loopFiltered = DjDsp.sliceStereo(lpWarm, warmFrames, loopFrames)
 
     // Entrada de B con la frase compartida sincronizada a tempo (`tempoMatchRatio`) y relevo suave al tramo seco final.
-    val ratio = beatMatchRatio(spec)
     val inStartFrame = (((lp.inEntryMs - originB) / 1000.0) * sr).roundToInt().coerceAtLeast(0)
     val phraseLeadFrames = max(((lp.inPhraseEndMs - lp.inEntryMs) / 1000.0 * sr).roundToInt(), (1.1 * sr).roundToInt())
     // Tras la frase compartida B ya suena sola: vuelve a 1× en beats (ver `DjTempoMatch.returnGlideMs`).
     val tailLeadFrames = max(
         (1.6 * sr).roundToInt(),
-        ((DjTempoMatch.returnGlideSourceMs(spec.bpmA, ratio) / 1000.0) * sr).roundToInt(),
+        ((DjTempoMatch.returnGlideSourceMs(spec.bpmA, ratioB) / 1000.0) * sr).roundToInt(),
     )
     val rawNeededB = phraseLeadFrames + tailLeadFrames
-    val rawB = DjDsp.sliceStereo(sliceB, inStartFrame, rawNeededB)
-    scaleStereoInPlace(rawB, gainB)
-    val stretchedB = if (DjTempoMatch.isStretched(ratio)) {
-        val speedB = FloatArray(rawB.size / 2) { i ->
-            if (i < phraseLeadFrames) {
-                ratio.toFloat()
-            } else {
-                val u = ((i - phraseLeadFrames).toFloat() / max(1, tailLeadFrames - 1)).coerceIn(0f, 1f)
-                (ratio + (1.0 - ratio) * smoothStep(u)).toFloat()
-            }
-        }
-        DjTimeStretch.timeStretchStereo(rawB, sr, speedB)
+    val rawB = scaledSlice(sliceB, inStartFrame, rawNeededB, gainB)
+    val stretchedB = if (DjTempoMatch.isStretched(ratioB)) {
+        val speed = glideSpeed(rawB.size / 2, phraseLeadFrames, tailLeadFrames, ratioB)
+        traceB.play(0, inStartFrame, speed.size, speed)
+        DjTimeStretch.timeStretchStereo(rawB, sr, speed)
     } else {
         rawB
     }
@@ -144,6 +125,7 @@ internal fun renderLyricLoop(
 
     val seamOverlap = minOf((0.012 * sr).roundToInt(), loopFrames / 10, bFrames / 10).coerceAtLeast(32)
     val bStartInOut = loopFrames - seamOverlap
+    traceB.shift(bStartInOut)
     val total = max(loopFrames, bStartInOut + bFrames)
     val paddedLoop = FloatArray(total * 2)
     System.arraycopy(loopFiltered, 0, paddedLoop, 0, loopFrames * 2)
@@ -169,7 +151,7 @@ internal fun renderLyricLoop(
         when {
             i < seedStart -> 0f
             i < loopFrames -> 0.34f * smoothStep((i - seedStart).toFloat() / max(1, seedFrames))
-            else -> 0.34f * (1f - smoothStep(((i - loopFrames).toFloat() / tailDecayFrames).coerceIn(0f, 1f)))
+            else -> 0.34f * (1f - smoothStep((i - loopFrames).toFloat() / tailDecayFrames))
         }
     }
     val echoDelay = (beatMs * 0.5).coerceIn(180.0, 480.0)
@@ -186,7 +168,7 @@ internal fun renderLyricLoop(
         when {
             i < revSendStart -> 0f
             i < loopFrames -> 0.14f * smoothStep((i - revSendStart).toFloat() / max(1, loopFrames - revSendStart))
-            else -> 0.14f * (1f - smoothStep(((i - loopFrames).toFloat() / revDecayFrames).coerceIn(0f, 1f)))
+            else -> 0.14f * (1f - smoothStep((i - loopFrames).toFloat() / revDecayFrames))
         }
     }
     val rev = DjEffects.stereoReverb(paddedLoop, sr, sendRev, wetRev, roomSize = 0.42f)
@@ -197,33 +179,18 @@ internal fun renderLyricLoop(
             val u = (i - bStartInOut).toFloat() / seamOverlap
             cos(u * PI * 0.5).toFloat()
         } else 1f
-        out[i * 2] = loopFiltered[i * 2] * tailFade
-        out[i * 2 + 1] = loopFiltered[i * 2 + 1] * tailFade
+        for (k in i * 2..i * 2 + 1) out[k] = loopFiltered[k] * tailFade
     }
-    for (i in 0 until total) {
-        out[i * 2] += echo[i * 2] + rev[i * 2]
-        out[i * 2 + 1] += echo[i * 2 + 1] + rev[i * 2 + 1]
-    }
+    for (k in out.indices) out[k] += echo[k] + rev[k]
     for (i in 0 until bFrames) {
         val gIn = if (i < seamOverlap) sin((i.toFloat() / seamOverlap) * PI * 0.5).toFloat() else 1f
         val dst = bStartInOut + i
         if (dst < total) {
-            out[dst * 2] += stretchedB[i * 2] * gIn
-            out[dst * 2 + 1] += stretchedB[i * 2 + 1] * gIn
+            for (ch in 0..1) out[dst * 2 + ch] += stretchedB[i * 2 + ch] * gIn
         }
     }
-    val handoffBMs = if (DjTempoMatch.isStretched(ratio)) {
-        blendContinuityHandoffB(
-            out = out,
-            total = total,
-            bFrames = bFrames,
-            sliceB = sliceB,
-            approxEndFrameB = inStartFrame + rawB.size / 2,
-            originB = originB,
-            gainB = gainB,
-            minHandoffMs = lp.inEntryMs,
-            sr = sr,
-        )
+    val handoffBMs = if (DjTempoMatch.isStretched(ratioB)) {
+        handoffToDryB(out, bFrames, inStartFrame + rawB.size / 2, lp.inEntryMs)
     } else {
         val bConsumedMs = ((bFrames * 1000.0) / sr).roundToLong()
         lp.inEntryMs + bConsumedMs
@@ -232,36 +199,26 @@ internal fun renderLyricLoop(
 }
 
 /** `OutroLoopMix`: repite 1 compás limpio de A (o bucle vocal IA re-cuadrado al pulso de B) mientras entra B. */
-internal fun renderOutroLoopMix(
-    spec: DjBridgeSpec,
-    sliceA: FloatArray,
-    originA: Long,
-    sliceB: FloatArray,
-    originB: Long,
-    gainA: Float,
-    gainB: Float,
-    sr: Int,
-    stemsA: SeparatedStems? = null,
-): Pair<FloatArray, Long> {
+internal fun BridgeCross.renderOutroLoopMix(): Pair<FloatArray, Long> {
     if (spec.stemRole == StemTransitionRole.VocalLoopAOverB) {
-        return renderVocalLoopOverB(spec, sliceA, originA, sliceB, originB, gainA, gainB, sr, stemsA)
+        return renderVocalLoopOverB()
     }
     val durFrames = (((spec.transitionDurationMs / 1000.0) * sr).roundToInt()).coerceIn(sr * 2, sr * 20)
-    val ratioA = outgoingRatio(spec)
-    val ratioB = beatMatchRatio(spec)
-    val targetBpm = if (spec.bpmA > 20.0) spec.bpmA * ratioA else spec.bpmA
     val cellStartMs = spec.loopCellStartMs.takeIf { it >= 0L } ?: spec.cueOutStartMs
     val cellDurMs = spec.loopCellMs.takeIf { it > 300L } ?: (spec.cueOutEndMs - spec.cueOutStartMs).coerceAtLeast(1_400L)
     val cellStartFrame = (((cellStartMs - originA) / 1000.0) * sr).roundToInt().coerceAtLeast(0)
     val cellRawFrames = ((cellDurMs / 1000.0) * sr).roundToInt().coerceIn(sr / 2, sr * 5)
-    val rawCell = DjDsp.sliceStereo(sliceA, cellStartFrame, cellRawFrames)
-    scaleStereoInPlace(rawCell, gainA)
+    val rawCell = scaledSlice(sliceA, cellStartFrame, cellRawFrames, gainA)
     val stretchedCell = if (DjTempoMatch.isStretched(ratioA)) {
         DjTimeStretch.timeStretchStereo(rawCell, sr, FloatArray(rawCell.size / 2) { ratioA.toFloat() })
     } else rawCell
     val cellFrames = (stretchedCell.size / 2).coerceAtLeast(64)
     val xfadeFrames = min(cellFrames / 6, (0.036 * sr).roundToInt().coerceAtLeast(16))
     val loopedA = FloatArray(durFrames * 2)
+    for (from in 0 until durFrames step cellFrames) {
+        val speed = if (DjTempoMatch.isStretched(ratioA)) FloatArray(1) { ratioA.toFloat() } else null
+        traceA.play(from, cellStartFrame, rawCell.size / 2, speed)
+    }
     for (i in 0 until durFrames) {
         val pos = i % cellFrames
         var l = stretchedCell[pos * 2]
@@ -280,55 +237,33 @@ internal fun renderOutroLoopMix(
     // Sin doble filtrado HPF agresivo contra el crossover de 3 bandas: solo EQ de 3 bandas limpio con bass swap.
     val bandsA = DjDsp.linearPhaseThreeBandStereo(loopedA, sr, lowHz = 160.0, highHz = 2_500.0)
 
-    val shiftBMs = spec.kickShiftMs.coerceIn(-420.0, 800.0)
-    val entryBFrame = (((spec.entryInMs + shiftBMs - originB).coerceAtLeast(0.0) / 1000.0) * sr).roundToInt()
-    val (stretchedB, rawBFrames) = prepareStretchedB(sliceB, entryBFrame, durFrames, ratioB, targetBpm, gainB, sr)
+    val (stretchedB, rawBFrames) = prepareStretchedB(durFrames)
     val bFrames = stretchedB.size / 2
-    val (lowB, midB, highB) = threeBandOfStretchedB(sliceB, entryBFrame, rawBFrames, stretchedB, gainB, sr, 160.0, 2_500.0)
+    val (lowB, midB, highB) = threeBandOfStretchedB(rawBFrames, stretchedB, 160.0, 2_500.0)
 
-    val total = max(durFrames, bFrames)
-    val out = FloatArray(total * 2)
+    val out = withTailB(durFrames, bFrames) { lowB[it] + midB[it] + highB[it] }
     val swapAt = spec.bassSwapFrac.coerceIn(0.12f, 0.70f)
-    for (i in 0 until total) {
-        if (i < durFrames) {
-            val p = i.toFloat() / max(1, durFrames - 1)
-            val thetaBass = smoothStep(((p - (swapAt - 0.04f)) / 0.08f).coerceIn(0f, 1f)) * (PI.toFloat() * 0.5f)
-            val outG = cos(smoothStep(((p - 0.18f) / 0.80f).coerceIn(0f, 1f)) * PI * 0.5).toFloat()
-            val inLowG = sin(thetaBass)
-            val inMidG = sin(smoothStep(((p - 0.05f) / 0.55f).coerceIn(0f, 1f)) * PI * 0.5).toFloat()
-            val inHighG = sin(smoothStep((p / 0.42f).coerceIn(0f, 1f)) * PI * 0.5).toFloat()
-            var l = bandsA.low[i * 2] * cos(thetaBass) + (bandsA.mid[i * 2] + bandsA.high[i * 2]) * outG
-            var r = bandsA.low[i * 2 + 1] * cos(thetaBass) + (bandsA.mid[i * 2 + 1] + bandsA.high[i * 2 + 1]) * outG
-            if (i < bFrames) {
-                l += lowB[i * 2] * inLowG + midB[i * 2] * inMidG + highB[i * 2] * inHighG
-                r += lowB[i * 2 + 1] * inLowG + midB[i * 2 + 1] * inMidG + highB[i * 2 + 1] * inHighG
-            }
-            out[i * 2] = l
-            out[i * 2 + 1] = r
-        } else if (i < bFrames) {
-            out[i * 2] = lowB[i * 2] + midB[i * 2] + highB[i * 2]
-            out[i * 2 + 1] = lowB[i * 2 + 1] + midB[i * 2 + 1] + highB[i * 2 + 1]
+    for (i in 0 until durFrames) {
+        val p = i.toFloat() / max(1, durFrames - 1)
+        val thetaBass = smoothStep((p - (swapAt - 0.04f)) / 0.08f) * (PI.toFloat() * 0.5f)
+        val outG = fadeOut((p - 0.18f) / 0.80f)
+        val inLowG = sin(thetaBass)
+        val inMidG = fadeIn((p - 0.05f) / 0.55f)
+        val inHighG = fadeIn(p / 0.42f)
+        for (k in i * 2..i * 2 + 1) {
+            var v = bandsA.low[k] * cos(thetaBass) + (bandsA.mid[k] + bandsA.high[k]) * outG
+            if (i < bFrames) v += lowB[k] * inLowG + midB[k] * inMidG + highB[k] * inHighG
+            out[k] = v
         }
     }
-    val handoffMsExact = blendContinuityHandoffB(out, total, bFrames, sliceB, entryBFrame + rawBFrames, originB, gainB, spec.entryInMs, sr)
-    return out to handoffMsExact
+    return out to handoffToDryB(out, bFrames, entryBFrame + rawBFrames)
 }
 
 /**
  * `VocalLoopAOverB`: bucle vocal/gancho IA de A re-disparado exactamente al compás de B (para que no se descuadre
  * con saltos de tempo grandes) mientras B abre con barrido LPF `900 → 16500 Hz` hasta tomar el mando limpio.
  */
-private fun renderVocalLoopOverB(
-    spec: DjBridgeSpec,
-    sliceA: FloatArray,
-    originA: Long,
-    sliceB: FloatArray,
-    originB: Long,
-    gainA: Float,
-    gainB: Float,
-    sr: Int,
-    stemsA: SeparatedStems?,
-): Pair<FloatArray, Long> {
+private fun BridgeCross.renderVocalLoopOverB(): Pair<FloatArray, Long> {
     val durFrames = (((spec.transitionDurationMs / 1000.0) * sr).roundToInt()).coerceIn(sr * 3, sr * 16)
     val cellStartMs = spec.loopCellStartMs.takeIf { it >= 0L } ?: spec.cueOutStartMs
     val cellDurMs = spec.loopCellMs.takeIf { it > 300L } ?: (spec.cueOutEndMs - spec.cueOutStartMs).coerceAtLeast(1_100L)
@@ -341,13 +276,13 @@ private fun renderVocalLoopOverB(
         DjDsp.sliceStereo(vocSrcA, cellStartFrame, cellRawFrames)
     } else {
         val s = DjDsp.sliceStereo(sliceA, cellStartFrame, cellRawFrames)
-        DjEffects.svfSweepStereo(s, sr, FloatArray(s.size / 2) { 280f }, highpass = true, resonance = 0.72f, steep24Db = false)
+        DjEffects.svfSweepStereo(s, sr, FloatArray(s.size / 2) { 280f }, highpass = true, resonance = 0.72f)
     }
     scaleStereoInPlace(rawCell, gainA)
     // Salida suave (~700 ms) del instrumental de A al arrancar el bucle para evitar corte seco desde el preRoll completo.
     val instTailFrames = min(durFrames / 3, (0.70 * sr).roundToInt()).coerceAtLeast(64)
     val instTailA = if (instSrcA != null) {
-        DjDsp.sliceStereo(instSrcA, cellStartFrame, instTailFrames).also { scaleStereoInPlace(it, gainA) }
+        scaledSlice(instSrcA, cellStartFrame, instTailFrames, gainA)
     } else {
         FloatArray(0)
     }
@@ -365,13 +300,17 @@ private fun renderVocalLoopOverB(
     }
     val playLen = min(cellOnGrid.size / 2, periodFrames).coerceAtLeast(64)
     val edgeFade = min(playLen / 8, (0.032 * sr).roundToInt()).coerceAtLeast(16)
+    for (from in 0 until durFrames step periodFrames) {
+        traceA.play(from, cellStartFrame, min(rawLen, (periodFrames * (if (cellOnGrid === rawCell) 1.0 else stretchRatio)).roundToInt()),
+            if (cellOnGrid === rawCell) null else FloatArray(1) { stretchRatio.toFloat() })
+    }
     val loopedVoc = FloatArray(durFrames * 2)
     for (i in 0 until durFrames) {
         val pos = i % periodFrames
         if (pos < playLen) {
             var env = 1f
             if (pos < edgeFade) env *= smoothStep(pos.toFloat() / edgeFade)
-            if (pos >= playLen - edgeFade) env *= cos(smoothStep((pos - (playLen - edgeFade)).toFloat() / edgeFade) * PI * 0.5).toFloat()
+            if (pos >= playLen - edgeFade) env *= fadeOut((pos - (playLen - edgeFade)).toFloat() / edgeFade)
             loopedVoc[i * 2] = cellOnGrid[pos * 2] * env
             loopedVoc[i * 2 + 1] = cellOnGrid[pos * 2 + 1] * env
         }
@@ -379,14 +318,12 @@ private fun renderVocalLoopOverB(
     val echoDelayMs = (beatBMs * 0.5).coerceIn(200.0, 520.0)
     val sendEnv = FloatArray(durFrames) { i ->
         val p = i.toFloat() / max(1, durFrames - 1)
-        if (p < 0.72f) 0.35f + 0.35f * p else (1f - smoothStep(((p - 0.72f) / 0.14f).coerceIn(0f, 1f))) * 0.60f
+        if (p < 0.72f) 0.35f + 0.35f * p else (1f - smoothStep((p - 0.72f) / 0.14f)) * 0.60f
     }
     val vocEcho = DjEffects.pingPongDelayStereo(loopedVoc, sr, echoDelayMs, FloatArray(durFrames) { 0.44f }, sendEnv, FloatArray(durFrames) { 0.42f })
     val vocRev = DjEffects.stereoReverb(loopedVoc, sr, sendEnv, FloatArray(durFrames) { 0.18f }, roomSize = 0.54f, damping = 0.45f)
 
-    val entryBFrame = (((spec.entryInMs - originB).coerceAtLeast(0L) / 1000.0) * sr).roundToInt()
-    val rawB = DjDsp.sliceStereo(sliceB, entryBFrame, durFrames)
-    scaleStereoInPlace(rawB, gainB)
+    val rawB = scaledSlice(sliceB, entryBFrame, durFrames, gainB)
     val openFrames = (durFrames * 0.70f).roundToInt().coerceAtLeast(64)
     val lpfHz = FloatArray(durFrames) { i ->
         if (i < openFrames) {
@@ -394,29 +331,23 @@ private fun renderVocalLoopOverB(
             (900f * (16_500f / 900f).pow(u)).coerceIn(850f, 16_500f)
         } else 16_500f
     }
-    val bSwept = DjEffects.svfSweepStereo(rawB, sr, lpfHz, highpass = false, resonance = 0.76f, steep24Db = false)
+    val bSwept = DjEffects.svfSweepStereo(rawB, sr, lpfHz, highpass = false, resonance = 0.76f)
     val out = FloatArray(durFrames * 2)
     val bFadeIn = (durFrames * 0.25f).roundToInt().coerceAtLeast(64)
     for (i in 0 until durFrames) {
         val p = i.toFloat() / max(1, durFrames - 1)
-        val aDryG = cos(smoothStep(((p - 0.48f) / 0.34f).coerceIn(0f, 1f)) * PI * 0.5).toFloat()
-        val aFxG = 1f - smoothStep(((p - 0.78f) / 0.22f).coerceIn(0f, 1f))
-        val bInG = if (i < bFadeIn) sin(smoothStep(i.toFloat() / bFadeIn) * PI * 0.5).toFloat() else 1f
-        val rawMix = if (i >= openFrames) 1f else smoothStep(((i - openFrames * 0.80f) / max(1f, openFrames * 0.20f)).coerceIn(0f, 1f))
-        val bL = bSwept[i * 2] * (1f - rawMix) + rawB[i * 2] * rawMix
-        val bR = bSwept[i * 2 + 1] * (1f - rawMix) + rawB[i * 2 + 1] * rawMix
-        var aInstL = 0f
-        var aInstR = 0f
-        if (i < instTailA.size / 2) {
-            val tailG = cos(smoothStep(i.toFloat() / max(1, instTailFrames)) * PI * 0.5).toFloat()
-            aInstL = instTailA[i * 2] * tailG
-            aInstR = instTailA[i * 2 + 1] * tailG
+        val aDryG = fadeOut((p - 0.48f) / 0.34f)
+        val aFxG = 1f - smoothStep((p - 0.78f) / 0.22f)
+        val bInG = if (i < bFadeIn) fadeIn(i.toFloat() / bFadeIn) else 1f
+        val rawMix = if (i >= openFrames) 1f else smoothStep((i - openFrames * 0.80f) / max(1f, openFrames * 0.20f))
+        val tailG = if (i < instTailA.size / 2) fadeOut(i.toFloat() / max(1, instTailFrames)) else 0f
+        for (k in i * 2..i * 2 + 1) {
+            val b = bSwept[k] * (1f - rawMix) + rawB[k] * rawMix
+            val aInst = if (k < instTailA.size) instTailA[k] * tailG else 0f
+            out[k] = aInst + loopedVoc[k] * aDryG + (vocEcho[k] + vocRev[k]) * aFxG + b * bInG
         }
-        out[i * 2] = aInstL + loopedVoc[i * 2] * aDryG + (vocEcho[i * 2] + vocRev[i * 2]) * aFxG + bL * bInG
-        out[i * 2 + 1] = aInstR + loopedVoc[i * 2 + 1] * aDryG + (vocEcho[i * 2 + 1] + vocRev[i * 2 + 1]) * aFxG + bR * bInG
     }
-    val handoffMs = originB + (((entryBFrame + durFrames) * 1000.0) / sr).roundToLong()
-    return out to handoffMs
+    return out to msInB(entryBFrame + durFrames)
 }
 
 /**
@@ -457,21 +388,7 @@ internal class IntroLoopPlan(val loop: IntroLoop, val cutFrame: Int, val drumsBa
  * desfasada; coros o restos de voz más flojos se quitan, [muteVoiceBeforeVerse]) o si A acaba antes de que la intro
  * de B tenga un compás para ella sola. Lo decidido, con el porqué, va a [notes] (`RenderedDjBridge.note`).
  */
-internal fun introLoopPlan(
-    spec: DjBridgeSpec,
-    aVoc: FloatArray,
-    aFrames: Int,
-    stB: SeparatedStems,
-    entryBFrame: Int,
-    originB: Long,
-    ratioA: Double,
-    ratioB: Double,
-    shiftBMs: Double,
-    beatMs: Double,
-    gapMs: Double,
-    sr: Int,
-    notes: MutableList<String>? = null,
-): IntroLoopPlan? {
+internal fun BridgeCross.introLoopPlan(aVoc: FloatArray, aFrames: Int, stB: SeparatedStems, gapMs: Double): IntroLoopPlan? {
     if (spec.introLoopAtBMs < 0L || spec.introLoopCellMs <= 0L || aFrames <= 0) return null
     fun none(why: String): IntroLoopPlan? {
         notes?.add("sin bucle de la intro de B: $why")
@@ -543,7 +460,7 @@ internal fun openLoopFilter(inst: FloatArray, from: Int, to: Int, beat: Int, sr:
         val u = ((i - from).toFloat() / (until - from)).coerceIn(0f, 1f)
         (LOOP_FILTER_FROM_HZ * (LOOP_FILTER_TO_HZ / LOOP_FILTER_FROM_HZ).pow(u.toDouble())).toFloat()
     }
-    val wet = DjEffects.svfSweepStereo(inst.copyOf(until * 2), sr, hz, highpass = false, resonance = 0.8f, steep24Db = false)
+    val wet = DjEffects.svfSweepStereo(inst.copyOf(until * 2), sr, hz, highpass = false, resonance = 0.8f)
     for (i in 0 until until) {
         val u = ((until - i).toFloat() / beat).coerceIn(0f, 1f)
         for (ch in 0..1) inst[i * 2 + ch] = wet[i * 2 + ch] * u + inst[i * 2 + ch] * (1f - u)
@@ -597,7 +514,7 @@ internal fun sliceLooped(src: FloatArray, startFrame: Int, lengthFrames: Int, lo
 }
 
 /** Mashup con la voz de B: hueco de la música de A (sin graves ni golpes) para esa voz, según la parte [p] del cruce. */
-internal fun reverseAPocket(p: Float): Float = 1f - 0.24f * smoothStep((p / 0.10f).coerceIn(0f, 1f))
+internal fun reverseAPocket(p: Float): Float = 1f - 0.24f * smoothStep(p / 0.10f)
 
 /**
  * Pulso continuo ([DjBridgeSpec.pulseLoopFromMs]) en tramas: la costura ([seamFrame]) y la celda ([cellStartFrame],
@@ -626,21 +543,7 @@ internal class PulseLoop(
  * cabe: la celda tiene que estar en el tramo de A antes de la costura, la costura dentro del cruce y B decodificado
  * hasta su vuelta a 1× después del bucle.
  */
-internal fun pulseLoopOf(
-    spec: DjBridgeSpec,
-    originA: Long,
-    originB: Long,
-    startAFrame: Int,
-    rawAFrames: Int,
-    entryBFrame: Int,
-    ratioA: Double,
-    ratioB: Double,
-    targetBpm: Double,
-    sliceAFrames: Int,
-    sliceBFrames: Int,
-    sr: Int,
-    notes: MutableList<String>?,
-): PulseLoop? {
+internal fun BridgeCross.pulseLoop(): PulseLoop? {
     if (spec.pulseLoopFromMs < 0L || spec.pulseLoopUntilBMs < 0L || spec.loopCellStartMs < 0L || spec.loopCellMs <= 0L) return null
     fun none(why: String): PulseLoop? {
         notes?.add("sin pulso continuo: $why")
@@ -653,13 +556,13 @@ internal fun pulseLoopOf(
     val cellStart = frameA(spec.loopCellStartMs)
     val cellFrames = ((spec.loopCellMs / 1000.0) * sr).roundToInt()
     val seamXf = (LOOP_SEAM_SEC * sr).roundToInt().coerceAtLeast(1)
-    if (cellFrames <= 0 || cellStart - seamXf < 0 || cellStart + cellFrames > min(seam, sliceAFrames)) return none("la celda no está en A antes de la costura")
+    if (cellFrames <= 0 || cellStart - seamXf < 0 || cellStart + cellFrames > min(seam, sliceA.size / 2)) return none("la celda no está en A antes de la costura")
     if (seam <= startAFrame || seam > startAFrame + rawAFrames) return none("la costura cae fuera del cruce")
     val until = ((((spec.pulseLoopUntilBMs - originB) / 1000.0) * sr - entryBFrame) / ratioB).roundToInt()
     val seamOut = (seam - startAFrame) / ratioA
     if (until - seamOut < cellFrames / ratioA * 0.9) return none("el pulso de B llega antes de una vuelta")
     val glideRawB = DjTempoMatch.renderedGlideMs(targetBpm, ratioB) / 1000.0 * sr * (ratioB + 1.0) * 0.5
-    if (entryBFrame + until * ratioB + glideRawB + 0.2 * sr > sliceBFrames) return none("B no está decodificado hasta su pulso")
+    if (entryBFrame + until * ratioB + glideRawB + 0.2 * sr > sliceB.size / 2) return none("B no está decodificado hasta su pulso")
     val compas = ((240.0 / (if (targetBpm > 150.0) targetBpm / 2.0 else targetBpm)) * sr).roundToInt()
     val fade = min(compas, (until - seamOut).toInt())
     val raw = max(rawAFrames, ceil(until * ratioA).toInt() + sr / 4)
@@ -674,25 +577,19 @@ internal fun pulseLoopOf(
  * con la misma trayectoria que el cruce sin bucle; hasta la costura, A es la misma. Devuelve la voz y el instrumental del
  * cruce (las tramas de siempre) y el instrumental largo, hasta el pulso de B.
  */
-internal fun stretchOutStemsLooped(
-    stemsA: SeparatedStems,
-    startFrame: Int,
-    rawFrames: Int,
-    ratioA: Double,
-    gainA: Float,
-    sr: Int,
-    loop: PulseLoop,
-): Triple<FloatArray, FloatArray, FloatArray> {
+internal fun BridgeCross.stretchOutStemsLooped(stA: SeparatedStems, loop: PulseLoop): Triple<FloatArray, FloatArray, FloatArray> {
     val n = loop.rawFrames
-    val inst = sliceTailLooped(stemsA.instrumental, startFrame, n, loop, sr)
-    val voc = DjDsp.sliceStereo(stemsA.vocals, startFrame, rawFrames).copyOf(n * 2)
-    scaleStereoInPlace(voc, gainA)
+    val inst = sliceTailLooped(stA.instrumental, startAFrame, n, loop, sr)
+    val voc = scaledSlice(stA.vocals, startAFrame, rawAFrames, gainA).copyOf(n * 2)
     scaleStereoInPlace(inst, gainA)
-    if (!DjTempoMatch.isStretched(ratioA)) return Triple(voc.copyOf(rawFrames * 2), inst.copyOf(rawFrames * 2), inst)
-    val curve = outRampCurve(n, ratioA, outRampFrames(rawFrames, OUT_RAMP_STEMS_SEC, sr))
+    if (!DjTempoMatch.isStretched(ratioA)) return Triple(voc.copyOf(rawAFrames * 2), inst.copyOf(rawAFrames * 2), inst)
+    val curve = outRampCurve(n, ratioA, outRampFrames(rawAFrames, OUT_RAMP_STEMS_SEC, sr))
+    // La letra sigue a la voz, que no se repite.
+    traceA.clear()
+    traceA.play(0, startAFrame, rawAFrames, curve)
     // Las tramas del cruce, como las cuenta el estirado sin bucle (la suma de 1/velocidad de su tramo).
     var est = 0.0
-    for (i in 0 until rawFrames) est += 1.0 / curve[i].coerceIn(0.55f, 1.85f)
+    for (i in 0 until rawAFrames) est += 1.0 / curve[i].coerceIn(0.55f, 1.85f)
     val crossFrames = est.roundToInt()
     val (sVoc, sInst) = DjTimeStretch.timeStretchTwoStemsStereo(voc, inst, sr, curve)
     return Triple(sVoc.copyOf(crossFrames * 2), sInst.copyOf(crossFrames * 2), sInst)

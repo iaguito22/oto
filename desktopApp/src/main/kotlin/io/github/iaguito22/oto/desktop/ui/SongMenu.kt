@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
@@ -32,9 +34,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.WindowPosition
@@ -47,6 +47,7 @@ import io.github.iaguito22.oto.toSong
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import kotlin.math.roundToInt
 
 /**
  * Las opciones de una canción, las mismas en todas partes (como en el móvil): reproducir a continuación, guardar,
@@ -78,9 +79,7 @@ internal fun rememberSongActions(
                 val go = artist
                 val id = h.artistId
                 if (go != null && id != null && id != here) add(ContextMenuItem("Ir a ${h.artist}") { go(id, h.artist) })
-                add(ContextMenuItem("Copiar enlace") {
-                    runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection("https://music.youtube.com/watch?v=${h.id}"), null) }
-                })
+                add(ContextMenuItem("Copiar enlace") { copySongLink(h.id) })
                 if (listId != null) add(ContextMenuItem(if (listId == LIKED_ID) "Quitar de Me gusta" else "Quitar de esta lista") {
                     scope.launch { if (listId == LIKED_ID) prefs.setLiked(h, false) else prefs.removeFromPlaylist(listId, h.id) }
                 })
@@ -91,8 +90,10 @@ internal fun rememberSongActions(
 
 internal fun songLink(id: String) = "https://music.youtube.com/watch?v=$id"
 
-private fun copySongLink(id: String) {
-    runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(songLink(id)), null) }
+private fun copySongLink(id: String) = copyText(songLink(id))
+
+internal fun copyText(text: String) {
+    runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }
 }
 
 /** Lo que vale para cualquier canción, suene donde suene: guardar, descargar, ir al artista y copiar el enlace. */
@@ -240,10 +241,8 @@ internal fun SongContextMenu(
     var shown by remember { mutableStateOf<List<ContextMenuItem>?>(null) }
     var at by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var screen by remember { mutableStateOf<java.awt.Point?>(null) }
-    var height by remember { mutableIntStateOf(0) }
     val current by rememberUpdatedState(items)
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    Box(modifier.onSizeChanged { height = it.height }.onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+    Box(modifier.onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
         if (event.buttons.isSecondaryPressed) {
             val list = current()
             if (list.isNotEmpty()) {
@@ -258,16 +257,29 @@ internal fun SongContextMenu(
         val list = shown
         if (list != null) {
             if (floating) FloatingSongMenu(list, screen) { shown = null }
-            else LibraryDropdownMenu(true, { shown = null }, modifier = Modifier.width(236.dp),
-                offset = with(density) { DpOffset(at.x.toDp(), (at.y - height).toDp()) }) {
-                list.forEach { item ->
-                    DropdownMenuItem(
-                        text = { Text(item.label, style = OtoType.rowSub, color = color(item.label)) },
-                        onClick = { shown = null; item.onClick() },
-                    )
-                }
-            }
+            else PointerMenu(list, at, color) { shown = null }
         }
+    }
+}
+
+/**
+ * Menú de clic derecho pegado al punto [at] del ratón. Se ancla a una caja sin tamaño puesta ahí: si no cabe debajo o a la
+ * derecha, Material lo abre hacia arriba o a la izquierda desde ese mismo punto (con un desplazamiento quedaba lejos).
+ */
+@Composable
+internal fun PointerMenu(items: List<ContextMenuItem>, at: androidx.compose.ui.geometry.Offset, color: (String) -> Color, width: androidx.compose.ui.unit.Dp = 236.dp, onDismiss: () -> Unit) {
+    Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(0.dp)) {
+        LibraryDropdownMenu(true, onDismiss, modifier = Modifier.width(width)) { MenuEntries(items, color, onDismiss) }
+    }
+}
+
+@Composable
+internal fun MenuEntries(items: List<ContextMenuItem>, color: (String) -> Color, onDismiss: () -> Unit) {
+    items.forEach { item ->
+        DropdownMenuItem(
+            text = { Text(item.label, style = OtoType.rowSub, color = color(item.label)) },
+            onClick = { onDismiss(); item.onClick() },
+        )
     }
 }
 

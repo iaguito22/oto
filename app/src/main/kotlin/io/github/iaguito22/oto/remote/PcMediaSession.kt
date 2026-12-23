@@ -98,7 +98,6 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
 
     override fun getState(): State {
         val s = remote ?: return State.Builder().setAvailableCommands(COMMANDS).setPlaybackState(STATE_IDLE).build()
-        fun JSONObject.text(key: String) = optString(key).takeUnless { it == "null" }.orEmpty()
         val queue = s.optJSONArray("queue")
         val index = s.optInt("index").coerceAtLeast(0)
         val size = queue?.length() ?: 0
@@ -109,14 +108,14 @@ internal class PcPlayer(private val send: (JSONObject) -> Unit) : SimpleBasePlay
         val items = window.map { i ->
             val e = queue?.optJSONObject(i)
             val now = i == index || e == null
-            val title = if (now) s.text("title") else e!!.text("title")
-            val artist = if (now) s.text("artist") else e!!.text("artist")
-            val art = (if (now) s.text("artwork") else e!!.text("artwork")).ifBlank { null }
+            val title = if (now) s.text("title") else e.text("title")
+            val artist = if (now) s.text("artist") else e.text("artist")
+            val art = (if (now) s.text("artwork") else e.text("artwork")).ifBlank { null }
             val meta = MediaMetadata.Builder().setTitle(title)
                 // La pantalla de bloqueo solo enseña título y artista: ahí se dice dónde suena.
                 .setArtist(if (artist.isNotBlank()) "$artist · en el ordenador" else "en el ordenador")
                 .setArtworkUri(art?.resize(ARTWORK_PX)?.toUri()).build()
-            val id = if (now) s.text("id") else e!!.text("id")
+            val id = if (now) s.text("id") else e.text("id")
             MediaItemData.Builder("$i:$id").setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(meta).build())
                 .setMediaMetadata(meta).setIsSeekable(true)
                 .setDurationUs(if (now) s.optLong("duration").takeIf { it > 0 }?.let { it * 1000 } ?: C.TIME_UNSET else C.TIME_UNSET).build()

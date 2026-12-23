@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.desktop.isWindowsDesktop
+import io.github.iaguito22.oto.desktop.JavaMode
 import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
@@ -93,6 +95,33 @@ class LongBridgeWorkerTest {
             assertTrue(dev.env.isEmpty())
             assertNull("sin classpath no se puede", LongBridgeWorker.launch(java.path, ""))
             assertNull("sin ejecutable no se puede", LongBridgeWorker.launch(File(dir, "no-existe").path, "x"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** Un Java de verdad con el entorno que recibe el Club largo desde un Oto relanzado por «Ahorro de RAM». */
+    @Test
+    fun theOtherProcessDoesNotInheritTheRamSaverOptions() {
+        val dir = File("build/tmp/long_bridge_env_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val exe = File(dir, "Oto.exe").apply { writeText("") }
+            val launch = LongBridgeWorker.launch(exe.path, null)!!
+            val java = File(System.getProperty("java.home"), if (isWindowsDesktop) "bin/java.exe" else "bin/java").path
+            val pb = ProcessBuilder(java, "-Xmx512m", "-XX:+UseG1GC", "-XX:+PrintFlagsFinal", "-version").redirectErrorStream(true)
+            pb.environment()[JavaMode.ENV] = "-Dsuya=1 -Xmx300m " + JavaMode.SAVER
+            pb.environment()[JavaMode.RELAUNCHED] = "1"
+            launch.prepare(pb.environment(), dir)
+            assertEquals("-Dsuya=1 -Xmx300m " + LongBridgeWorker.HEAP_OPTION, pb.environment()[JavaMode.ENV])
+            assertEquals(dir.absolutePath, pb.environment()[LongBridgeWorker.ENV_JOB])
+            assertNull(pb.environment()[JavaMode.RELAUNCHED])
+
+            val process = pb.start()
+            val text = process.inputStream.bufferedReader().readText()
+            assertEquals(text.take(400), 0, process.waitFor())
+            fun flag(name: String) = Regex("\\s$name\\s+=\\s+(\\S+)").find(text)?.groupValues?.get(1)
+            assertEquals("true", flag("UseG1GC"))
+            assertEquals((1_536L shl 20).toString(), flag("MaxHeapSize"))
         } finally {
             dir.deleteRecursively()
         }

@@ -69,10 +69,10 @@ class KeyClashMashTest {
         assertTrue("3A → 11B (6 pasos)", clash("11B"))
         assertFalse("tonalidad dudosa", clash("7A", conf = 0.30))
         // B trae su subida y su drop dentro del cruce (de 10 a 30 s): como La Favorita → Feel This Moment, vale.
-        assertFalse("con el drop de B", clash("7A", listOf(BuildupDrop(14_000L, 22_000L, 22_000L, 0.8, false))))
+        assertFalse("con el drop de B", clash("7A", listOf(BuildupDrop(14_000L, 22_000L, 0.8))))
         // Un drop flojo, uno que ya ha pasado al entrar o uno que llega después del cruce no cuentan.
-        assertTrue("drop flojo", clash("7A", listOf(BuildupDrop(14_000L, 22_000L, 22_000L, 0.3, false))))
-        assertTrue("drop pasado", clash("7A", listOf(BuildupDrop(2_000L, 8_000L, 8_000L, 0.8, false))))
-        assertTrue("drop tras el cruce", clash("7A", listOf(BuildupDrop(26_000L, 34_000L, 34_000L, 0.8, false))))
+        assertTrue("drop flojo", clash("7A", listOf(BuildupDrop(14_000L, 22_000L, 0.3))))
+        assertTrue("drop pasado", clash("7A", listOf(BuildupDrop(2_000L, 8_000L, 0.8))))
+        assertTrue("drop tras el cruce", clash("7A", listOf(BuildupDrop(26_000L, 34_000L, 0.8))))
     }
 }

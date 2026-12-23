@@ -86,18 +86,23 @@ object NeuralBeatTracker {
         val down = FloatArray(n) { -1000f }
         onProgress?.invoke(0, total)
 
+        // Solo el centro de cada trozo: en los bordes le falta contexto.
+        fun keep(start: Int, out: BeatLogits) {
+            for (i in BORDER until CHUNK - BORDER) {
+                val f = start + i
+                if (f < 0 || f >= n) continue
+                beat[f] = out.beat[i]
+                down[f] = out.downbeat[i]
+            }
+        }
+
         if (model is ParallelBeatModel && total > 1) {
             val chunkOuts = runChunks(spec, model, starts, cancelled, onProgress) ?: return null
             // Mezcla en el mismo orden exacto (`starts.asReversed()`) para garantizar resultado bit a bit idéntico.
             for (idx in total - 1 downTo 0) {
                 val start = starts[idx]
                 val out = chunkOuts[idx] ?: return null
-                for (i in BORDER until CHUNK - BORDER) {
-                    val f = start + i
-                    if (f < 0 || f >= n) continue
-                    beat[f] = out.beat[i]
-                    down[f] = out.downbeat[i]
-                }
+                keep(start, out)
             }
             return BeatLogits(beat, down)
         }
@@ -109,12 +114,7 @@ object NeuralBeatTracker {
             spec.copyFrames(start, CHUNK, input)
             val isLast = done + 1 == total
             val out = if (isLast && model is ShrinkableBeatModel) model.run(input, shrinkArena = true) else model.run(input)
-            for (i in BORDER until CHUNK - BORDER) {
-                val f = start + i
-                if (f < 0 || f >= n) continue
-                beat[f] = out.beat[i]
-                down[f] = out.downbeat[i]
-            }
+            keep(start, out)
             done++
             onProgress?.invoke(done, total)
         }
@@ -174,7 +174,7 @@ object NeuralBeatTracker {
                         }
                     }, "oto-beat-w${spawned++}").apply {
                         isDaemon = true
-                        priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+                        priority = io.github.iaguito22.oto.dj.DjDsp.threadPriority
                         start()
                     }
                 }

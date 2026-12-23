@@ -63,8 +63,9 @@ internal fun Mp3ExportControls(downloads: DesktopDownloads, playback: (@Composab
         } else false
     }) {
         if (playback != null && !busy) {
-            val exportButton: @Composable () -> Unit = {
-                TextButton(enabled = enabled, onClick = { expanded = !expanded }) {
+            // El texto del botón acaba (o empieza) en el borde de la página; su resaltado sobresale.
+            val exportButton: @Composable (Modifier) -> Unit = { place ->
+                TextButton(enabled = enabled, onClick = { expanded = !expanded }, modifier = place) {
                     Icon(MobileIcons.download, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (expanded) "Cerrar selección" else "Exportar como MP3", style = OtoType.rowTitle)
@@ -74,17 +75,18 @@ internal fun Mp3ExportControls(downloads: DesktopDownloads, playback: (@Composab
                 if (maxWidth >= 450.dp) Row(verticalAlignment = Alignment.CenterVertically) {
                     playback()
                     Spacer(Modifier.weight(1f))
-                    exportButton()
-                } else Column { playback(); exportButton() }
+                    exportButton(Modifier.offset(x = 12.dp))
+                } else Column { playback(); exportButton(Modifier.offset(x = (-12).dp)) }
             }
         } else {
             playback?.invoke()
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            Row(Modifier.bleed().fillMaxWidth().clip(RowShape)
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .clickable(enabled = enabled, onClickLabel = if (expanded) "Cerrar selección" else "Elegir canciones") { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                // Como una fila de descarga: el icono cae en la columna y solo el resaltado sobresale.
+                .padding(horizontal = 8.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(40.dp).background(colors.field, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).background(colors.field, rowArtShape(8.dp)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.AudioFile, null, Modifier.size(21.dp), tint = if (enabled || busy) colors.accent else colors.textMuted)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -111,21 +113,21 @@ internal fun Mp3ExportControls(downloads: DesktopDownloads, playback: (@Composab
                 }
             }
         }
-        if (progress.running) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+        if (progress.running) Box(Modifier.padding(bottom = 14.dp)) {
             DownloadProgress(progress.completed.toFloat() / progress.total.coerceAtLeast(1))
         }
         AnimatedVisibility(expanded && enabled) { Mp3Selection(ready, ::export) }
         if (!busy && !expanded && status.isNotEmpty()) {
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.border)
-            Text(status, Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            HorizontalDivider(color = colors.border)
+            Text(status, Modifier.padding(vertical = 10.dp),
                 color = if (selectionError.isNotEmpty()) MaterialTheme.colorScheme.error else colors.textMuted, style = OtoType.rowSub)
         }
         if (!expanded && progress.failures.isNotEmpty()) {
             var showFailures by remember { mutableStateOf(false) }
-            TextButton(onClick = { showFailures = !showFailures }, modifier = Modifier.padding(horizontal = 8.dp)) {
+            TextButton(onClick = { showFailures = !showFailures }, modifier = Modifier.offset(x = (-12).dp)) {
                 Text(if (showFailures) "Ocultar errores" else "Ver errores (${progress.failures.size})", color = MaterialTheme.colorScheme.error, style = OtoType.rowSub)
             }
-            if (showFailures) Text(progress.failures.joinToString("\n"), Modifier.padding(16.dp), style = OtoType.rowSub)
+            if (showFailures) Text(progress.failures.joinToString("\n"), Modifier.padding(vertical = 16.dp), style = OtoType.rowSub)
         }
     }
 }
@@ -138,7 +140,7 @@ private fun Mp3Selection(ready: List<DesktopDownloads.Entry>, export: (List<Desk
         val term = query.trim()
         if (ready.size <= 1 || term.isEmpty()) ready else ready.filter { it.title.contains(term, true) || it.artist.contains(term, true) }
     }
-    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (ready.size > 1) {
             @Composable fun ExportAll() {
@@ -184,14 +186,14 @@ private fun Mp3Selection(ready: List<DesktopDownloads.Entry>, export: (List<Desk
                 items(results, key = { it.id }) { song ->
                     val interaction = remember { MutableInteractionSource() }
                     val hovered by interaction.collectIsHoveredAsState()
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pointerHoverIcon(PointerIcon.Hand)
+                    Row(Modifier.bleed().fillMaxWidth().clip(RowShape).pointerHoverIcon(PointerIcon.Hand)
                         .background(if (hovered) colors.bgCardHover else androidx.compose.ui.graphics.Color.Transparent)
                         .clickable(interaction, null, onClickLabel = "Exportar ${song.title}") { export(listOf(song)) }.padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LibraryArt(song.artwork, Modifier.size(38.dp))
+                        LibraryArt(song.artwork, Modifier.size(38.dp).clip(rowArtShape(8.dp)), rounded = false)
                         Column(Modifier.weight(1f)) {
-                            Text(song.title, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, style = OtoType.rowSub, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Icon(MobileIcons.chevronRight, null, Modifier.size(17.dp), tint = colors.textMuted)
                     }

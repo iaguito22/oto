@@ -71,7 +71,7 @@ class LibraryCopies(private val prefs: Prefs, private val vault: LibraryVault) {
         val copy = prefs.libraryCopy()
         if (copy.isEmpty) { mutable.update { it.copy(message = "Aún no hay nada que guardar.") }; return@work }
         write(copy.encode())
-        mutable.update { it.copy(message = "Guardado: ${summary(copy.lists.size, copy.songs, copy.liked.size)}.") }
+        mutable.update { it.copy(message = "Guardado: ${summary(copy.lists.size, copy.songs, copy.liked.size)}${followed(copy.followed.size)}.") }
     }
 
     companion object {
@@ -85,6 +85,8 @@ class LibraryCopies(private val prefs: Prefs, private val vault: LibraryVault) {
 
         fun title(e: LibraryVault.Entry, today: LocalDate = LocalDate.now()): String =
             (if (e.before) "Antes de recuperar, " else "") + label(e.date, today).let { if (e.before) it.removePrefix("de ").removePrefix("del ") else it.removePrefix("de ").removePrefix("del ").replaceFirstChar(Char::uppercase) }
+
+        private fun followed(n: Int) = when (n) { 0 -> ""; 1 -> ", y 1 artista que sigues"; else -> ", y $n artistas que sigues" }
 
         fun summary(lists: Int, songs: Int, liked: Int) =
             "$lists ${if (lists == 1) "lista" else "listas"}, $songs ${if (songs == 1) "canción" else "canciones"} y $liked Me gusta"

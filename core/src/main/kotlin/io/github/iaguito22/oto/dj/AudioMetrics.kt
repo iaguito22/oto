@@ -512,7 +512,7 @@ class AudioAnalysisCache(
         if (inMem != null) {
             return DjSelectionSummary.fromMetrics(inMem).also { selectionIndex.offer(it) }
         }
-        val dir = entryDir ?: return null
+        if (entryDir == null) return null
         ensureDiskIndex()
         val fileName = "${trackId.replace(SAFE_ID_REGEX, "_")}.json"
         if (fileName !in knownDiskFiles) return null
@@ -525,6 +525,16 @@ class AudioAnalysisCache(
         migrateLegacyIfNeeded()
         return tempoIndex.get(trackId) ?: synchronized(lock) { cache[trackId] ?: dirty[trackId] }?.let(DjTempoMatch::profileOf)
     }
+
+    /** Finales de audios largos ([LongAudio.tail]): solo de la que suena y la anterior, y nunca en disco. */
+    private val tails = object : LinkedHashMap<String, AudioMetrics>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioMetrics>?): Boolean = size > 2
+    }
+
+    fun putTail(metrics: AudioMetrics) { synchronized(lock) { tails[metrics.trackId] = metrics } }
+
+    /** El análisis para salir de [trackId]: si es larga, el de su final. */
+    fun outgoing(trackId: String): AudioMetrics? = synchronized(lock) { tails[trackId] } ?: get(trackId)
 
     fun put(metrics: AudioMetrics, persist: Boolean = false) {
         migrateLegacyIfNeeded()

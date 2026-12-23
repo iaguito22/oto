@@ -66,12 +66,12 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Lo más escuchado", style = OtoType.section, modifier = Modifier.padding(bottom = 8.dp))
                 recap.topSongs.forEachIndexed { i, s ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPlay(s) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(Modifier.bleed().fillMaxWidth().clip(RowShape).clickable { onPlay(s) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("${i + 1}", style = OtoType.section, color = if (i == 0) palette.primary else Color.White.copy(alpha = .4f), modifier = Modifier.width(22.dp))
-                        LibraryArt(artwork(s.id), Modifier.size(48.dp))
+                        LibraryArt(artwork(s.id), Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false)
                         Column(Modifier.weight(1f)) {
-                            Text(s.title, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(s.artist, style = OtoType.rowSub, color = Color.White.copy(alpha = .45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = Color.White.copy(alpha = .45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(if (s.times == 1) "1 vez" else "${s.times} veces", style = OtoType.rowSub, color = Color.White.copy(alpha = .45f))
                     }
@@ -84,9 +84,9 @@ internal fun RecapSpace(recap: Recap, palette: ArtworkPalette, artwork: (String)
                 val most = recap.topArtists.maxOfOrNull { it.minutes }?.coerceAtLeast(1) ?: 1
                 recap.topArtists.forEachIndexed { i, a ->
                     val open = a.id?.let { id -> Modifier.clickable { onArtist(id, a.name) } } ?: Modifier
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.bleed().fillMaxWidth().clip(RowShape).then(open).padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${i + 1}  ${a.name}", style = OtoType.rowTitle, fontWeight = if (i == 0) FontWeight.Bold else null, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${i + 1}  ${a.name}", style = OtoType.rowTitle, fontWeight = if (i == 0) FontWeight.Bold else null, modifier = Modifier.weight(1f).steadyLine(OtoType.rowTitle), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(recapHours(a.minutes), style = OtoType.rowSub, color = Color.White.copy(alpha = .45f))
                         }
                         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color.White.copy(alpha = .06f))) {

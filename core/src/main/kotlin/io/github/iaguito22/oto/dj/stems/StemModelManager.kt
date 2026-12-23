@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.dj.stems
 
+import io.github.iaguito22.oto.LoadProblem
+import io.github.iaguito22.oto.openDownload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,9 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -77,12 +79,12 @@ class StemModelManager(
         }
         modelsDir.mkdirs()
         if (partFile.exists()) runCatching { partFile.delete() }
-        _state.value = StemModelState.Downloading(0f, 0L, 0L)
+        _state.value = StemModelState.Downloading(0f)
         var conn: HttpURLConnection? = null
         try {
             val blocked = "Ahorro de datos activo. Reintenta en una red sin límite de datos."
             check(allowDownload()) { blocked }
-            conn = openWithRedirects(modelUrl)
+            conn = openDownload(modelUrl, "el modelo IA")
             val total = conn.contentLengthLong.coerceAtLeast(0L)
             val buf = ByteArray(64 * 1024)
             var bytesRead = 0L
@@ -102,7 +104,7 @@ class StemModelManager(
                             check(allowDownload()) { blocked }
                             lastUiMs = now
                             val prog = if (total > 0L) (bytesRead.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
-                            _state.value = StemModelState.Downloading(prog, bytesRead, total)
+                            _state.value = StemModelState.Downloading(prog)
                         }
                     }
                     output.flush()
@@ -127,7 +129,8 @@ class StemModelManager(
             throw cancel
         } catch (err: Exception) {
             runCatching { partFile.delete() }
-            _state.value = StemModelState.Error(err.message ?: "No se pudo descargar el modelo IA")
+            Timber.tag(LoadProblem.TAG).w("Modelo IA: %s", LoadProblem.cause(err))
+            _state.value = StemModelState.Error(if (LoadProblem.isOffline(err)) LoadProblem.Offline.title else err.message ?: "No se pudo descargar el modelo IA")
             false
         } finally {
             runCatching { conn?.disconnect() }
@@ -164,36 +167,10 @@ class StemModelManager(
         return if (bytes >= MIN_VALID_BYTES) StemModelState.Ready(bytes) else StemModelState.NotInstalled
     }
 
-    private fun openWithRedirects(initialUrl: String): HttpURLConnection {
-        var current = initialUrl
-        repeat(MAX_REDIRECTS) {
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", "Oto/3.0")
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                check(!loc.isNullOrBlank()) { "Redirección sin destino ($code)" }
-                current = URL(URL(current), loc).toString()
-            } else {
-                check(code in 200..299) { "Error HTTP $code al descargar el modelo IA" }
-                return conn
-            }
-        }
-        error("Demasiadas redirecciones al descargar el modelo IA")
-    }
-
     companion object {
         const val MODEL_FILE_NAME = "UVR-MDX-NET-Inst_HQ_3.onnx"
         const val MODEL_URL = "https://huggingface.co/seanghay/uvr_models/resolve/main/UVR-MDX-NET-Inst_HQ_3.onnx"
         const val MIN_VALID_BYTES = 50_000_000L
         const val APPROX_SIZE_MB = 64
-        private const val MAX_REDIRECTS = 6
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
     }
 }

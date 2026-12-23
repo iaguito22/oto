@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.dj.beat
 
 import io.github.iaguito22.oto.dj.AudioAnalyzer
+import io.github.iaguito22.oto.dj.analyzePcm16
 import io.github.iaguito22.oto.dj.AudioMetrics
 import io.github.iaguito22.oto.dj.PhraseMap
 import org.junit.After

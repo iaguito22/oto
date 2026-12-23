@@ -4,6 +4,7 @@ import io.github.iaguito22.oto.dj.DjTransitionPlan
 import io.github.iaguito22.oto.dj.ChorusSafety
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
+import io.github.iaguito22.oto.dj.LongAudio
 import io.github.iaguito22.oto.dj.SongSection
 import io.github.iaguito22.oto.dj.liveLabel
 
@@ -22,6 +23,12 @@ internal fun liveMixUi(pair: Pair<String, String>, startMs: Long, fadeMs: Long, 
 /** Aviso de un puente: con su nombre (el corte al acabar la frase usa el estilo del corte en drop, pero no lo es). */
 internal fun DjBridgeSpec.mixUi(startMs: Long, switchMs: Long, state: MixUiState, pair: Pair<String, String>?): MixUi =
     MixUi(startMs, switchMs, style, state, pair, label)
+
+/**
+ * Dónde entra «Mezclando» con un puente, y va la marca de la barra: donde arranca su WAV, el pre-roll o, si se ha saltado
+ * dentro de él, el punto desde el que se carga ([loadedFromMs]). El cruce llega hasta 7 s después.
+ */
+internal fun DjBridgeSpec.mixMarkMs(loadedFromMs: Long? = null): Long = maxOf(preRollStartMs, loadedFromMs ?: 0L)
 
 internal fun DjBridgeSpec.fitsSource(
     outgoingDurationMs: Long,
@@ -122,7 +129,7 @@ internal class MixAttemptRecovery {
  * se anuncia como «Preparando» en vez de enseñar un nombre provisional.
  */
 internal fun provisionalLivePlan(plan: DjTransitionPlan?, smart: Boolean): Boolean =
-    smart && plan != null && !(plan.outgoingAudio?.coversWholeSong == true && plan.incomingAudio?.coversWholeSong == true)
+    smart && plan != null && !(plan.outgoingAudio?.coversWholeSong == true && LongAudio.analyzedEnough(plan.incomingAudio))
 
 /** Once a deck is loaded, a late render must not replace the notice of the selected audio path. */
 internal fun selectedMixUi(

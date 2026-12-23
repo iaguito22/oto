@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.playback
 
+import com.metrolist.innertube.InnerTube
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertubex.InnerTubeLogEvent
 import com.metrolist.innertubex.InnerTubeLogLevel
@@ -26,6 +27,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -64,6 +67,14 @@ object InnerTubeXPlayer {
     @Volatile
     var tokenProvider: TokenProvider = defaultTokenProvider
 
+    /** La identidad sin cuenta; la pone cada aplicación al arrancar. Sin ella no se cambia nunca. */
+    @Volatile var visitor: VisitorIdentity? = null
+    private val rejections = PlayerRejections()
+
+    /** Las pruebas ponen aquí un YouTube simulado. */
+    internal var transport: () -> InnerTube.ExtractionTransport = YouTube::extractionTransport
+        set(value) { field = value; currentBundle = null }
+
     @Synchronized
     fun initialize(customCallback: PoTokenCallback? = null) {
         if (customCallback != null) {
@@ -93,6 +104,34 @@ object InnerTubeXPlayer {
         val existing = inFlight.putIfAbsent(key, own)
         if (existing != null) return existing.await()
         val result = try {
+            var seen = rejections.count
+            var answer = extract(videoId, tier)
+            // Sin cuenta, la identidad puede ser de las que YouTube rechaza: se pide otra y se repite, con tope.
+            for (again in 1..VisitorIdentity.MAX_REPLACEMENTS) {
+                val error = answer.exceptionOrNull() ?: break
+                if (error !is SessionChanged) {
+                    val rejected = rejections.identitySince(seen) ?: break
+                    if (visitor?.replace(rejected) != true) break
+                }
+                seen = rejections.count
+                answer = extract(videoId, tier)
+            }
+            answer
+        } catch (e: CancellationException) {
+            inFlight.remove(key, own)
+            own.cancel(e)
+            throw e
+        }
+        inFlight.remove(key, own)
+        own.complete(result)
+        return result
+    }
+
+    /** Al cambiar de identidad o de cuenta, InnerTubeX cancela lo que estaba en curso. Nadie ha parado esta canción: se repite. */
+    private class SessionChanged(cause: CancellationException) : IllegalStateException("La sesión de YouTube cambió", cause)
+
+    private suspend fun extract(videoId: String, tier: Tier): Result<Stream> =
+        try {
             val hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
             val stream = requireNotNull(
                 bundle().extractor.extract(
@@ -107,19 +146,14 @@ object InnerTubeXPlayer {
             check(stream.sabrBootstrap == null) { "SABR no está soportado" }
             Result.success(stream.toStream())
         } catch (e: CancellationException) {
-            inFlight.remove(key, own)
-            own.cancel(e)
-            throw e
+            currentCoroutineContext().ensureActive()
+            Result.failure(SessionChanged(e))
         } catch (e: StreamResolveException) {
             // Sin red no es un fallo de la canción: que se distinga siempre, también si InnerTubeX no dice la causa.
             Result.failure(if (e.reason == StreamResolveException.Reason.NETWORK) e.cause ?: java.io.IOException(e.message, e) else e)
         } catch (e: Exception) {
             Result.failure(e)
         }
-        inFlight.remove(key, own)
-        own.complete(result)
-        return result
-    }
 
     /** El cliente que dio esta URL la vio rechazada: se salta durante unos minutos para este vídeo. */
     fun markClientFailed(videoId: String, client: String) {
@@ -147,9 +181,9 @@ object InnerTubeXPlayer {
 
     // El transporte de YouTube cambia de generación al cambiar de cuenta o de visitorData: entonces se rehace todo.
     private suspend fun bundle(): Bundle {
-        YouTube.extractionTransport().let { t -> currentBundle?.takeIf { it.generation == t.generation }?.let { return it } }
+        transport().let { t -> currentBundle?.takeIf { it.generation == t.generation }?.let { return it } }
         return bundleMutex.withLock {
-            val transport = YouTube.extractionTransport()
+            val transport = transport()
             currentBundle?.takeIf { it.generation == transport.generation }?.let { return@withLock it }
             try {
                 currentBundle?.cipher?.dispose()
@@ -158,6 +192,7 @@ object InnerTubeXPlayer {
             } catch (e: Exception) {
                 Timber.tag(TAG).w(e, "No se pudo liberar el cifrado anterior")
             }
+            rejections.watch(transport.httpClient)
             val store = RemotePlayerConfigStore(transport.httpClient, configRepository, logger)
             val cipher = YouTubeCipherService(transport.httpClient, store, logger)
             val extractor = PatientExtractor.create(

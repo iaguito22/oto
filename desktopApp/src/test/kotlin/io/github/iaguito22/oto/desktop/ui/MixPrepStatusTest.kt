@@ -227,8 +227,7 @@ class MixPrepStatusTest {
                     MixPrepQueueBadge(preparingDet, accent)
                     MixPrepQueueBadge(preparingIndet, accent)
                     MixPrepQueueBadge(ready, accent)
-                    MixPrepCompactStrip(MixPrepStateMachine.resolve(preparingDet), accent, compact = false)
-                    MixPrepCompactStrip(MixPrepStateMachine.resolve(preparingDet), accent, compact = true)
+                    MixPrepCompactStrip(MixPrepStateMachine.resolve(preparingDet), accent)
                     MixPrepVerticalStatus(
                         MixPrepStateMachine.resolve(preparingDet) as MixPrepUiState.Preparing,
                         accent,
@@ -296,7 +295,7 @@ class MixPrepStatusTest {
                 typography = OtoTypography,
             ) {
                 CompositionLocalProvider(
-                    LocalDesktopColors provides DesktopColors(accent = accent, accentWarm = accent, accentCool = accent),
+                    LocalDesktopColors provides DesktopColors(accent = accent),
                     LocalContentColor provides Color.White,
                     LocalWindowDrawing provides true,
                 ) {

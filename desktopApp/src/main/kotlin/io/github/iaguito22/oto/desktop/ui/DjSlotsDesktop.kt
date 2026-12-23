@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.ui.SlotNumber
+import io.github.iaguito22.oto.ui.SlotSwapStyle
+import io.github.iaguito22.oto.ui.SlotCaptionStyle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,23 +36,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.desktop.trackLink
 import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.Kind
-import io.github.iaguito22.oto.playback.DjQueueSlots
 import io.github.iaguito22.oto.playback.DjSlotChange
 import io.github.iaguito22.oto.ui.slotTransform
 
@@ -103,19 +100,7 @@ internal fun DjSlotRowDesktop(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = DjQueueSlots.label(position),
-                style = SlotNumberStyle,
-                color = if (!provisional || highlight) accent else Color.White.copy(alpha = 0.42f),
-                modifier = Modifier
-                    .width(22.dp)
-                    .graphicsLayer {
-                        val f = flash.value
-                        scaleX = 1f + 0.22f * f
-                        scaleY = 1f + 0.22f * f
-                    }
-                    .clearAndSetSemantics { contentDescription = "Puesto ${position + 1}" + if (provisional) ", provisional" else "" },
-            )
+            SlotNumber(position, provisional, color = if (!provisional || highlight) accent else Color.White.copy(alpha = 0.42f), width = 22.dp) { flash.value }
             AnimatedContent(
                 targetState = info,
                 contentKey = { it.track.id },
@@ -212,7 +197,4 @@ internal fun DjLaterCaptionDesktop(modifier: Modifier = Modifier) {
 private fun isHighlight(info: DjPickInfo) = info.isBridge || info.kind == Kind.BRIDGE || info.kind == Kind.NEW
 
 private val SlotShape = RoundedCornerShape(14.dp)
-private val SlotNumberStyle = OtoType.label.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 0.sp)
 private val SlotKindStyle = OtoType.label.copy(fontSize = 10.sp)
-private val SlotSwapStyle = OtoType.label.copy(fontSize = 11.sp)
-private val SlotCaptionStyle = OtoType.label.copy(fontSize = 10.5.sp, letterSpacing = 0.4.sp)

@@ -19,7 +19,7 @@ import java.nio.file.Files
 /** Lo que llega de YouTube Music ya trae su canción: se guarda tal cual, sin buscar nada (estas pruebas no tienen red). */
 class YouTubeImportTest {
     private fun song(id: String) = Heard(id, "Canción $id", "Artista", null)
-    private fun track(h: Heard) = SourceTrack(h.title, listOf(h.artist), null, null, song = h)
+    private fun track(h: Heard) = SourceTrack(h.title, listOf(h.artist), null, song = h)
 
     @Test fun likesJoinOtoLikesAndListsAreRedoneInPlace() = runBlocking {
         val dir = Files.createTempDirectory("oto-yt-import").toFile()

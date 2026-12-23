@@ -119,12 +119,12 @@ internal fun SettingTitle(title: String, cost: ResourceCost?, active: Boolean, m
     }
 }
 
-/** Qué significa cada símbolo, al principio de Ajustes. */
+/** Qué significa cada símbolo, abajo del todo en Ajustes y alineado con los créditos. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun CostLegend() {
     val muted = Color.White.copy(alpha = .5f)
-    androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
+    androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("+ gasta más", style = OtoType.rowSub, color = MoreColor.copy(alpha = .85f))
         Text("− gasta menos", style = OtoType.rowSub, color = LessColor.copy(alpha = .85f))

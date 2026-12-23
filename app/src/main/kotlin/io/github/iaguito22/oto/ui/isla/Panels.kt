@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.ui.isla
 
+import io.github.iaguito22.oto.ui.menu.NoticeHost
+import io.github.iaguito22.oto.songCount
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.semantics.semantics
@@ -12,8 +14,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -90,7 +90,6 @@ import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.playback.PlayerConnection
 import io.github.iaguito22.oto.ui.menu.Empty
 import io.github.iaguito22.oto.ui.menu.Notice
-import io.github.iaguito22.oto.ui.menu.NoticePill
 import io.github.iaguito22.oto.ui.menu.UNDO_MS
 import io.github.iaguito22.oto.ui.menu.djGenreLabel
 import io.github.iaguito22.oto.ui.menu.LoopButton
@@ -192,7 +191,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
         val djSlotChanges = rememberDjSlotChanges(djSlotIds) { connection.state.value.id }
         // La mezcla que se prepara es la de la siguiente: si es del DJ, su estado va en su puesto (01) y no arriba.
         val djSlotCarriesMix = isDj && queue.firstOrNull()?.id?.let { it in nextUpById } == true
-        val countLabel = if (queue.isEmpty()) null else if (queue.size == 1) "1 canción" else "${queue.size} canciones"
+        val countLabel = if (queue.isEmpty()) null else songCount(queue.size)
         val djGenre = djGenreLabel(djTanda)
         val headerSub = if (isDj) listOfNotNull(djGenre, countLabel).joinToString(" · ").ifEmpty { "Sesión inteligente" } else countLabel
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -418,15 +417,7 @@ fun QueueSheet(connection: PlayerConnection, sheet: SheetState, open: Boolean = 
     // Encima de la lista y opaco: debajo hay letras.
     val solid = Oto.colors.field.compositeOver(Oto.colors.base)
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = Space.sm)) {
-        androidx.compose.animation.AnimatedVisibility(
-            notice != null,
-            enter = fadeIn(tween(Motion.EFFECTS)) + scaleIn(spring(dampingRatio = 0.7f, stiffness = 600f), initialScale = 0.9f),
-            exit = fadeOut(tween(Motion.EFFECTS_FAST)) + scaleOut(tween(Motion.EFFECTS_FAST), targetScale = 0.95f),
-        ) {
-            var last by remember { mutableStateOf<Notice?>(null) }
-            notice?.let { last = it }
-            last?.let { n -> NoticePill(n, solid) { if (notice === n) { notice = null; n.undo?.invoke() } } }
-        }
+        NoticeHost(notice, solid) { n -> if (notice === n) { notice = null; n.undo?.invoke() } }
     }
     }
 }

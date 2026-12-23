@@ -42,7 +42,7 @@ class DesktopDownloadsTest {
             assertNotNull("no se canceló la descarga en curso", withTimeoutOrNull(30_000) { cancelled.await() })
             assertNotNull("la entrada siguió en la lista: ${downloads.entries.value}", withTimeoutOrNull(30_000) { downloads.entries.first { "test" !in it } })
             assertFalse("el .part sigue en disco tras quitar la descarga", part.exists())
-            assertFalse("sigue contando como descargada", downloads.has("test"))
+            assertNull("sigue contando como descargada", downloads.localFile("test"))
             assertTrue("errores en las corrutinas: $errors", errors.isEmpty())
         } finally {
             downloads.stop()
@@ -103,6 +103,75 @@ class DesktopDownloadsTest {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             root.deleteRecursively()
         }
+    }
+
+    private class Rig(val root: File) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        init { OtoDirs.init(root, File(root, "cache")) }
+        val prefs = Prefs(
+            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(root, "prefs.preferences_pb") }),
+            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(root, "lists.preferences_pb") }),
+        )
+        suspend fun close(d: DesktopDownloads) { d.stop(); scope.coroutineContext[Job]!!.cancelAndJoin(); root.deleteRecursively() }
+    }
+    private fun stream(id: String) = io.github.iaguito22.oto.playback.InnerTubeXPlayer.Stream(
+        url = "https://example.invalid/$id", headers = emptyMap(), client = "TEST", expiresInSeconds = 3600, requireBoundedRange = false,
+        rangeChunkSizeBytes = 0L, useRangeChunks = false, loudnessDb = null, contentLength = 128L,
+        quality = io.github.iaguito22.oto.playback.Quality("opus", 128_000, 48_000), itag = 251, tracking = null,
+    )
+
+    /** Antes el motivo solo salía tras seis intentos (unos 15 s en «0 %»), y en inglés. */
+    @Test fun offlineIsExplainedFromTheFirstAttemptWhileItKeepsTrying(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-offline").toFile())
+        var online = false
+        val downloads = DesktopDownloads(rig.prefs, rig.scope) { id, _ ->
+            if (online) Result.success(stream(id)) else Result.failure(java.net.ConnectException("Failed to connect to /127.0.0.1:9"))
+        }
+        try {
+            File(rig.root, "downloads").mkdirs()
+            downloads.start()
+            rig.prefs.setDownloadSong(Heard("song1", "Tema", "Artista", null), true)
+            val stuck = withTimeout(8_000) { downloads.entries.first { it["song1"]?.error != null } }.getValue("song1")
+            assertEquals(LoadProblem.Offline, stuck.error)
+            assertEquals("sigue probando", DesktopDownloads.State.Downloading, stuck.state)
+            online = true
+            File(rig.root, "downloads/song1.webm").writeBytes(ByteArray(128))
+            downloads.retry("song1")
+            val done = withTimeout(30_000) { downloads.entries.first { it["song1"]?.state == DesktopDownloads.State.Done } }.getValue("song1")
+            assertNull(done.error)
+        } finally { rig.close(downloads) }
+    }
+
+    /** Visto en la app sin red: la librería no contestaba ni con un error y la fila seguía en «0 %» sin explicarse. */
+    @Test fun aSilentYouTubeIsExplainedAndThenCut(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-silent").toFile())
+        val downloads = DesktopDownloads(rig.prefs, rig.scope, silentMs = 100) { _, _ -> kotlinx.coroutines.awaitCancellation() }
+        try {
+            downloads.start()
+            rig.prefs.setDownloadSong(Heard("song1", "Tema", "Artista", null), true)
+            val first = withTimeout(8_000) { downloads.entries.first { it["song1"]?.error != null } }.getValue("song1")
+            assertEquals("YouTube no contesta", first.error?.title)
+            withTimeout(8_000) { downloads.entries.first { it["song1"]?.error == LoadProblem.Offline } }
+        } finally { rig.close(downloads) }
+    }
+
+    /** Las descargas de antes no tienen carátula en disco: la consiguen al arrancar, y se va con la descarga. */
+    @Test fun existingDownloadsGetTheirCoverAndLoseItWithTheSong(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-cover").toFile())
+        val url = "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"
+        val dir = File(rig.root, "downloads").apply { mkdirs() }
+        File(dir, "song1.webm").writeBytes(ByteArray(128))
+        File(dir, "index.json").writeText("""[{"id":"song1","title":"Tema","artist":"Artista","artwork":"$url","file":"song1.webm"}]""")
+        val song = Heard("song1", "Tema", "Artista", url)
+        rig.prefs.setDownloadSong(song, true)
+        val downloads = DesktopDownloads(rig.prefs, rig.scope, fetchCover = { SavedArtworkTest.png(64, 64) }) { _, _ -> Result.failure(java.io.IOException()) }
+        suspend fun until(what: String, ok: () -> Boolean) = withTimeoutOrNull(30_000) { while (!ok()) delay(20) } ?: fail(what)
+        try {
+            downloads.start()
+            until("no se guardó la carátula") { downloads.covers.file(url) != null }
+            rig.prefs.setDownloadSong(song, false)
+            until("la carátula sigue en disco") { File(dir, "art").list().orEmpty().isEmpty() }
+        } finally { rig.close(downloads) }
     }
 
     /** Si vuelve a fallar el arranque: qué quedó en Prefs y si los hilos compartidos de corrutinas respondían. */

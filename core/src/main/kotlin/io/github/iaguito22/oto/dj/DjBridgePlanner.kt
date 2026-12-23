@@ -512,8 +512,8 @@ object DjBridgePlanner {
                 // El tope solo importa si se va a estirar: sin bombo la frase entra a 1× y el tempo no la descarta.
                 val tempoOk = !beatReliable || !loopKicks || stretchPct <= DjTempoMatch.MAX_STRETCH_PCT
                 val harmonyOk = !bothMeasured ||
-                    outgoingAudio.camelot.isNullOrBlank() ||
-                    incomingAudio.camelot.isNullOrBlank() ||
+                    outgoingAudio.camelot.isBlank() ||
+                    incomingAudio.camelot.isBlank() ||
                     harmonic >= 0.42
                 if (acousticOk && tempoOk && harmonyOk &&
                     protectsChorus(loopSpec.outLoopStartMs, loopSpec.outLoopEndMs, loopSpec.inEntryMs)) {
@@ -717,6 +717,10 @@ object DjBridgePlanner {
          */
         // Mashups de Club hasta la subida de B ([bRiseIn]), aparte: solo sustituyen a un mashup corto que haya ganado.
         var bestRise: CandidatePair? = null
+        // Mezclas limpias de Club de [CLUB_ROOMY_MS] o más: sustituyen a una corta que haya ganado.
+        val roomy = ArrayList<CandidatePair>()
+        // Mashups así que empiezan antes de la ventana de Club: solo si dentro no hay ninguna mezcla limpia.
+        val roomyEarly = ArrayList<CandidatePair>()
         // Mezclas limpias con la voz de A sobre B, para [betterSite].
         val sites = ArrayList<CandidatePair>()
         fun preferMixes(): CandidatePair? {
@@ -731,10 +735,19 @@ object DjBridgePlanner {
             // Ronda 49: los mashups de 7,5–10,8 s, «se hace corta» (tres veces). Uno hasta la subida de B, si no puntúa mucho
             // menos, en vez del corto; los largos (con cincos de las rondas 34 y 38) no se tocan.
             val rise = bestRise
-            return if (chosen != null && rise != null && chosen.style == DjBridgeStyle.ClubMashup &&
+            val picked = if (chosen != null && rise != null && chosen.style == DjBridgeStyle.ClubMashup &&
                 chosen.transitionDurMs < CLUB_SHORT_MASH_MS && rise.transitionDurMs >= chosen.transitionDurMs + 2_000L &&
                 rise.score >= chosen.score - CLUB_RISE_MARGIN
             ) rise else chosen
+            if (djMode != DjMode.Club) return picked
+            if (picked == null || !isMixStyle(picked)) return roomyEarly.maxByOrNull { it.score } ?: picked
+            // Con casi los mismos puntos, un cruce corto pegado al final de A deja sitio a uno largo del mismo estilo
+            // (issue #18). De los que casi empatan, el que más tarde acaba: que A no pierda canción por alargar.
+            if (picked.transitionDurMs >= CLUB_SHORT_MASH_MS) return picked
+            return roomy.filter {
+                it.style == picked.style && it.score >= picked.score - CLUB_ROOMY_MARGIN &&
+                    it.cueOutEndMs >= picked.cueOutEndMs - CLUB_ROOMY_END_MS
+            }.maxWithOrNull(compareBy({ it.cueOutEndMs / 4_000L }, { it.score })) ?: picked
         }
         // Para `trace`: la mejor puntuación vista por estilo y desenlace (limpia, voz A, voz B, frase, estribillo).
         val seenStyles = HashMap<String, Double>()
@@ -765,13 +778,16 @@ object DjBridgePlanner {
                 }
             } else candidate
             // Los compases de antes de la ventana de Club solo valen para el Club largo: el resto sale como antes.
-            if (longOnlyBar && !raw.longMash) return
+            // …salvo un mashup limpio de [CLUB_ROOMY_MS] o más, por si la ventana solo da un corte, un fundido o un eco.
+            val early = longOnlyBar && !raw.longMash
+            if (early && (raw.style != DjBridgeStyle.ClubMashup || raw.riseMash || raw.transitionDurMs < CLUB_ROOMY_MS)) return
             // En DJ Normal/Club, un mashup IA o un cuadre de beats en el outro final de A puede silenciar/limpiar la voz
             // sin chocar; en DJ ADHD y listas sin mezcla inteligente se protegen todos los estribillos estrictamente.
             val chorusOk = protectsChorus(raw.cueOutStartMs, raw.cueOutEndMs, raw.entryInMs) ||
                 (raw.allowOutroChorusOverlap && isDjSession && !adhd && !entryInChorusB(raw.entryInMs))
             if (trace != null && !chorusOk) seen(raw, "estribillo", raw.score)
             if (!chorusOk) {
+                if (early) return
                 val hitsA = SongSections.overlapsChorus(raw.cueOutStartMs, raw.cueOutEndMs, sectionsA)
                 val hitsB = entryInChorusB(raw.entryInMs)
                 if (hitsA) rejChorusA++
@@ -795,12 +811,17 @@ object DjBridgePlanner {
             val cand = raw.copy(score = raw.score + adhdLanding(raw) - (if (farFade) CLUB_FAR_FADE_COST else 0.0))
             val (penalty, cutsVoice, cutsVoiceA) = fault(cand)
             if (trace != null) seen(cand, if (penalty == 0.0) "limpia" else if (cutsVoiceA) "voz A" else if (cutsVoice) "voz B" else "frase", cand.score - penalty)
+            if (early) {
+                if (penalty == 0.0) roomyEarly += cand
+                return
+            }
             if (penalty == 0.0) {
                 // Mezclas y cortes o fundidos por separado: al acabar, [preferMixes] elige.
                 if (cand.site != null) sites += cand
                 if (cand.riseMash) {
                     if (bestRise.let { it == null || cand.score > it.score }) bestRise = cand
                 } else if (isMixStyle(cand)) {
+                    if (cand.transitionDurMs >= CLUB_ROOMY_MS) roomy += cand
                     if (bestMix.let { it == null || cand.score > it.score }) bestMix = cand
                     if (mixFirst(cand) && bestMixFirst.let { it == null || cand.score > it.score }) bestMixFirst = cand
                 } else if (bestOther.let { it == null || cand.score > it.score }) bestOther = cand
@@ -957,7 +978,6 @@ object DjBridgePlanner {
                     val outKickEst = kickAOf(startOut, startOut + mixDurEst)
                     val preferMatchB = outVocWin <= 0.22 && outKickEst >= 0.45
                     val dual = DjTempoMatch.planDualTempo(bpmA, bpmB, outVocWin, inVocWin, preferMatchB = preferMatchB)
-                    val ratioA = dual?.ratioA ?: 1.0
                     val ratioB = dual?.ratioB ?: bpmRel.ratioOutOverIn
                     val targetBpm = dual?.targetBpm ?: bpmA
                     val stretchedSpanMs = (mixDurEst * ratioB).roundToLong() + DjTempoMatch.returnGlideSourceMs(targetBpm, ratioB)
@@ -2488,6 +2508,11 @@ object DjBridgePlanner {
     /** Lo que puede puntuar de menos el mashup hasta la subida de B frente al corto que sustituye. */
     private const val CLUB_RISE_MARGIN = 1.5
 
+    /** Lo que dura como poco la mezcla de Club que sustituye a una corta, los puntos que puede perder y lo que puede adelantar el final de A. */
+    private const val CLUB_ROOMY_MS = 14_000L
+    private const val CLUB_ROOMY_MARGIN = 0.5
+    private const val CLUB_ROOMY_END_MS = 16_000L
+
 
     internal fun bDropInLongMash(dropsB: List<BuildupDrop>, entryMs: Long, longSpanBMs: Long): Boolean =
         dropsB.any { it.strength >= 0.5 && it.buildupStartMs >= entryMs && it.dropStartMs < entryMs + longSpanBMs / 2 }
@@ -3103,9 +3128,9 @@ object DjBridgePlanner {
      */
     internal fun gridPhaseWindowMs(spec: DjBridgeSpec, outgoingAudio: AudioMetrics?, incomingAudio: AudioMetrics?): LongRange? {
         if (outgoingAudio?.downbeats.isNullOrEmpty() || incomingAudio?.downbeats.isNullOrEmpty()) return null
-        val onBeatA = outgoingAudio!!.nearestBeatMs(spec.cueOutStartMs)?.let { abs(it - spec.cueOutStartMs) <= GRID_ON_BEAT_MS } == true
+        val onBeatA = outgoingAudio.nearestBeatMs(spec.cueOutStartMs)?.let { abs(it - spec.cueOutStartMs) <= GRID_ON_BEAT_MS } == true
         if (!onBeatA) return null
-        val beatB = incomingAudio!!.nearestBeatMs(spec.entryInMs) ?: return null
+        val beatB = incomingAudio.nearestBeatMs(spec.entryInMs) ?: return null
         val period = incomingAudio.localPeriodMs(spec.entryInMs) ?: incomingAudio.beatPeriodMs ?: return null
         val off = (beatB - spec.entryInMs).roundToLong()
         if (abs(off) > period / 4.0) return null

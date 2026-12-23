@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
+import io.github.iaguito22.oto.dj.stems.StemDiskCache
 import io.github.iaguito22.oto.dj.stems.StemSeparator
 import io.github.iaguito22.oto.dj.stems.StemTiming
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,7 +38,16 @@ data class RenderedDjBridge(
     val spec: DjBridgeSpec,
     /** Lo que decidió el render por su cuenta (p. ej. el bucle de la intro de B), para `oto.mix` y el banco de escucha. */
     val note: String = "",
+    /**
+     * Por dónde va cada canción en cada trama: la letra, la barra y el enlace con el móvil. A, desde el principio del puente
+     * hasta que se va; B, desde que entra hasta [endBTrackMs] en la última trama.
+     */
+    val clockA: BridgeClock = BridgeClock.steady(sampleRate, 0, spec.preRollStartMs.toDouble()),
+    val clockB: BridgeClock = BridgeClock.steady(sampleRate, totalFrames, endBTrackMs.toDouble()),
 ) {
+    /** Ms de la canción que suena en la trama [frame]: la que entra si [incoming], si no la que sale. */
+    fun songMsAt(frame: Int, incoming: Boolean): Double = (if (incoming) clockB else clockA).at(frame)
+
     val totalMs: Long get() = (totalFrames * 1000.0 / sampleRate).roundToLong()
     val preRollMs: Long get() = (preRollFrames * 1000.0 / sampleRate).roundToLong()
     val dryBStartOffsetMs: Long get() = (dryBStartOffsetFrames * 1000.0 / sampleRate).roundToLong()
@@ -201,75 +211,31 @@ object DjBridgeRenderer {
         val notes = ArrayList<String>()
 
         val preRollFrames = ((spec.preRollMs / 1000.0) * sampleRate).roundToInt().coerceAtLeast(0)
-        val preRoll = DjDsp.sliceStereo(sliceA, msToFrameA(spec.preRollStartMs), preRollFrames)
-        scaleStereoInPlace(preRoll, gainA)
+        val preRoll = scaledSlice(sliceA, msToFrameA(spec.preRollStartMs), preRollFrames, gainA)
 
         val mixInGain = (gainA * spec.incomingGainMatch).coerceIn(gainB * 0.65f, gainB * 1.45f)
             .coerceAtMost(max(gainB, 1f))
 
-        val transitionStereo: FloatArray
-        val handoffBMs: Long
-        when (spec.style) {
-            DjBridgeStyle.LyricLoopCut -> {
-                val res = renderLyricLoop(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.BeatMatchLongMix -> {
-                val res = renderBeatMatch(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA = stemsA, stemsB = stemsB, notes = notes)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.OutroLoopMix -> {
-                val res = renderOutroLoopMix(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.DropSwap -> {
-                val res = renderDropSwap(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.VocalCarryover -> {
-                val res = renderVocalCarryover(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA?.let { withShiftedVoice(it, effectiveSpec, sliceAOriginMs) }, stemsB, notes)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.ClubMashup -> {
-                val res = renderClubMashup(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, stemsA?.let { withShiftedVoice(it, effectiveSpec, sliceAOriginMs) }, stemsB, notes)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.WashOutFade -> {
-                val res = renderWashOutFade(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.BrakeCut -> {
-                val res = renderBrakeCut(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.EnergyDropCut -> {
-                val res = renderEnergyDropCut(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.FilterEcho -> {
-                val res = renderFilterEcho(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.SmartFade -> {
-                val res = renderSmartFade(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, smartFadeLock)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
-            DjBridgeStyle.OutroTail -> {
-                val res = renderOutroTail(effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate, notes)
-                transitionStereo = res.first
-                handoffBMs = res.second
-            }
+        val voiceShifted = spec.style == DjBridgeStyle.VocalCarryover || spec.style == DjBridgeStyle.ClubMashup
+        val cross = BridgeCross(
+            effectiveSpec, sliceA, sliceAOriginMs, sliceB, sliceBOriginMs, gainA, mixInGain, sampleRate,
+            stemsA = if (voiceShifted) stemsA?.let { withShiftedVoice(it, effectiveSpec, sliceAOriginMs) } else stemsA,
+            stemsB = stemsB,
+            notes = notes,
+        )
+        val (transitionStereo, handoffBMs) = when (spec.style) {
+            DjBridgeStyle.LyricLoopCut -> cross.renderLyricLoop()
+            DjBridgeStyle.BeatMatchLongMix -> cross.renderBeatMatch()
+            DjBridgeStyle.OutroLoopMix -> cross.renderOutroLoopMix()
+            DjBridgeStyle.DropSwap -> cross.renderDropSwap()
+            DjBridgeStyle.VocalCarryover -> cross.renderVocalCarryover()
+            DjBridgeStyle.ClubMashup -> cross.renderClubMashup()
+            DjBridgeStyle.WashOutFade -> cross.renderWashOutFade()
+            DjBridgeStyle.BrakeCut -> cross.renderBrakeCut()
+            DjBridgeStyle.EnergyDropCut -> cross.renderEnergyDropCut()
+            DjBridgeStyle.FilterEcho -> cross.renderFilterEcho()
+            DjBridgeStyle.SmartFade -> cross.renderSmartFade(smartFadeLock)
+            DjBridgeStyle.OutroTail -> cross.renderOutroTail()
         }
 
         // Empalmes con continuidad de fase al entrar y salir de la transición.
@@ -346,6 +312,13 @@ object DjBridgeRenderer {
             endBTrackMs = handoffBMs + postMsExact,
             spec = reportedSpec,
             note = notes.joinToString("; "),
+            clockA = BridgeClock.of(
+                sampleRate, listOf(0 to spec.preRollStartMs.toDouble(), preRollFrames to spec.cueOutStartMs.toDouble()) +
+                    cross.traceA.points(preRollFrames, sliceAOriginMs, sampleRate)),
+            // El tramo seco es exacto; si el cruce no apuntó nada, B va a 1× desde que entra.
+            clockB = BridgeClock.of(
+                sampleRate, cross.traceB.points(preRollFrames, sliceBOriginMs, sampleRate).filter { it.first < preRollFrames + transFrames } +
+                    listOf(preRollFrames + transFrames to handoffBMs.toDouble(), totalFrames to (handoffBMs + postMsExact).toDouble())),
         )
     }
 
@@ -425,13 +398,13 @@ object DjBridgeRenderer {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         val (windowA, windowB) = transitionStemWindows(spec)
         val keyA = if (!trackIdA.isNullOrBlank()) {
-            io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
+            StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
         } else {
             "${cacheKeyBase}_A_${windowA.first}_${windowA.last}"
         }
         val keyB = windowB?.let { w ->
             if (!trackIdB.isNullOrBlank()) {
-                io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, w.first, w.last)
+                StemDiskCache.windowKey(trackIdB, w.first, w.last)
             } else {
                 "${cacheKeyBase}_B_${w.first}_${w.last}"
             }
@@ -497,8 +470,8 @@ object DjBridgeRenderer {
         trackIdB: String,
     ): Pair<String, String?> {
         val (windowA, windowB) = transitionStemWindows(spec)
-        val keyA = io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
-        val keyB = windowB?.let { io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, it.first, it.last) }
+        val keyA = StemDiskCache.windowKey(trackIdA, windowA.first, windowA.last)
+        val keyB = windowB?.let { StemDiskCache.windowKey(trackIdB, it.first, it.last) }
         return keyA to keyB
     }
 
@@ -514,11 +487,11 @@ object DjBridgeRenderer {
         val (a, b) = transitionStemWindows(spec)
         val windows = buildList {
             val cachedA = separator != null && !trackIdA.isNullOrBlank() &&
-                separator.hasCached(io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdA, a.first, a.last), sampleRate)
+                separator.hasCached(StemDiskCache.windowKey(trackIdA, a.first, a.last), sampleRate)
             if (!cachedA) add(a.last - a.first)
             if (b != null) {
                 val cachedB = separator != null && !trackIdB.isNullOrBlank() &&
-                    separator.hasCached(io.github.iaguito22.oto.dj.stems.StemDiskCache.windowKey(trackIdB, b.first, b.last), sampleRate)
+                    separator.hasCached(StemDiskCache.windowKey(trackIdB, b.first, b.last), sampleRate)
                 if (!cachedB) add(b.last - b.first)
             }
         }

@@ -33,6 +33,18 @@ class SingleWindowFrameTest {
         assertEquals(MiniCoverAction.None, miniCoverAction(Offset(18f, 24f), moved = true, threshold = 16f))
     }
 
+    /** #17: si la ventana tardaba más de 5 s en aparecer, se quedaba sin marco nativo hasta reabrirla. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun aSlowStartStillGetsTheNativeFrame() = kotlinx.coroutines.test.runTest {
+        var enabled = 0
+        assertTrue(awaitNativeFrame({ testScheduler.currentTime >= 20_000 }) { ++enabled == 3 })
+        assertEquals("solo se intenta con la ventana visible", 3, enabled)
+        enabled = 0
+        assertEquals("con la ventana visible no se insiste para siempre", false, awaitNativeFrame({ true }) { enabled++; false })
+        assertEquals(100, enabled)
+    }
+
     @Test
     fun taskbarThumbnailRegistersAndRoutesPlaybackCommands() {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"))
@@ -167,7 +179,18 @@ class SingleWindowFrameTest {
             zones.onMiniDoubleClick = null
             assertEquals(10, hit(normal.left + 1, normal.top + 70))
             assertEquals(1, hit(normal.left + 70, normal.top + 1))
+
+            // El mini se encoge hasta el cuadrado: Windows no debe imponer su ancho mínimo (unos 136 px).
+            EventQueue.invokeAndWait { frame.minimumSize = java.awt.Dimension(SingleMiniHeight, SingleMiniHeight) }
+            val limits = com.sun.jna.Memory(40).apply { clear() } // MINMAXINFO
+            user.SendMessage(hwnd, 0x0024, WinDef.WPARAM(0), WinDef.LPARAM(Pointer.nativeValue(limits))) // WM_GETMINMAXINFO
+            assertTrue("ancho mínimo ${limits.getInt(24)}", limits.getInt(24) in 1..limits.getInt(28))
+            EventQueue.invokeAndWait { frame.setSize(SingleMiniHeight, SingleMiniHeight) }
+            val square = WinDef.RECT()
+            assertTrue(user.GetWindowRect(hwnd, square))
+            assertEquals(square.bottom - square.top, square.right - square.left)
             zones.fixedHeight = false
+            EventQueue.invokeAndWait { frame.minimumSize = null; frame.size = originalSize }
 
             val monitor = user.MonitorFromWindow(hwnd, 2)
             val info = WinUser.MONITORINFO()

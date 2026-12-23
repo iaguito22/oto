@@ -720,34 +720,10 @@ class Dj(
 
     fun isFullOnce(trackId: String): Boolean = guarded { trackId in fullTrackIds }
 
-    /** Plan de transición compartido para Android y Desktop entre [outgoing] e [incoming]. */
-    fun transitionPlan(
-        outgoing: Track,
-        incoming: Track,
-        outgoingDurationMs: Long,
-        configuredFadeMs: Long,
-        tandaChanged: Boolean = false,
-        outgoingAdhd: AdhdSegment? = null,
-        incomingAdhd: AdhdSegment? = null,
-        outgoingVocalEndMs: Long? = null,
-        incomingVocalStartMs: Long? = null,
-        outgoingVocals: List<SongSection> = emptyList(),
-        incomingVocals: List<SongSection> = emptyList(),
-        /** El DJ decide cuánto dura la mezcla (mezcla inteligente activada). */
-        autoLength: Boolean = false,
-        incomingDurationMs: Long = 0L,
-        outgoingLyrics: Lyrics.Synced? = null,
-        incomingLyrics: Lyrics.Synced? = null,
-        recentStyles: List<DjBridgeStyle> = emptyList(),
-        stemsAvailable: Boolean = false,
-        longClubFromMs: Long = Long.MAX_VALUE,
-    ): DjTransitionPlan = prepareTransitionPlan(
-        outgoing, incoming, outgoingDurationMs, configuredFadeMs, tandaChanged, outgoingAdhd, incomingAdhd,
-        outgoingVocalEndMs, incomingVocalStartMs, outgoingVocals, incomingVocals, autoLength, incomingDurationMs,
-        outgoingLyrics, incomingLyrics, recentStyles, stemsAvailable, longClubFromMs,
-    ).invoke()
-
-    /** Captura el estado del DJ ahora. El cálculo posterior no consulta ni al DJ ni a sus cachés. */
+    /**
+     * Plan de transición compartido para Android y el escritorio entre [outgoing] e [incoming]. Captura el estado del DJ
+     * ahora: el cálculo que devuelve no consulta ni al DJ ni a sus cachés.
+     */
     fun prepareTransitionPlan(
         outgoing: Track,
         incoming: Track,
@@ -756,8 +732,6 @@ class Dj(
         tandaChanged: Boolean = false,
         outgoingAdhd: AdhdSegment? = null,
         incomingAdhd: AdhdSegment? = null,
-        outgoingVocalEndMs: Long? = null,
-        incomingVocalStartMs: Long? = null,
         outgoingVocals: List<SongSection> = emptyList(),
         incomingVocals: List<SongSection> = emptyList(),
         /** El DJ decide cuánto dura la mezcla (mezcla inteligente activada). */
@@ -785,7 +759,7 @@ class Dj(
         val effectiveInDur = incomingDurationMs.takeIf { it > 0L } ?: (incoming.seconds?.let { it * 1000L } ?: 0L)
         val outLyric = outgoingLyrics ?: (lyricsPeek?.invoke(outgoing.id) as? Lyrics.Synced)
         val inLyric = incomingLyrics ?: (lyricsPeek?.invoke(incoming.id) as? Lyrics.Synced)
-        val outAudio = analysisCache?.get(outgoing.id)
+        val outAudio = analysisCache?.outgoing(outgoing.id)
         val inAudio = analysisCache?.get(incoming.id)
         return {
             DjTransitionPlanner.plan(
@@ -800,8 +774,6 @@ class Dj(
                 tandaChanged = inputs.shifted,
                 outgoingAdhd = outgoingAdhd,
                 incomingAdhd = incomingAdhd,
-                outgoingVocalEndMs = outgoingVocalEndMs,
-                incomingVocalStartMs = incomingVocalStartMs,
                 outgoingVocals = outgoingVocals,
                 incomingVocals = incomingVocals,
                 autoLength = autoLength,
@@ -1153,7 +1125,7 @@ class Dj(
                 added++
             }
             if (added < count && genre != null && slot.fillChecks < DjClubSelector.MAX_DRAWS && !contended()) {
-                added += affineFill(index, slot, staged, saved, savedSkipped, genre, current, count - added)
+                affineFill(index, slot, staged, saved, savedSkipped, genre, current, count - added)
             }
         } finally {
             upcoming.clear()

@@ -728,4 +728,15 @@ class BridgeHandoffTest {
     @Test fun gateCannotSilentlySucceedWithoutEnoughLocalAudio() = runBlocking {
         assertEquals(BridgeHandoff.Result.NoRoom, gateWait(room = false).first)
     }
+
+    @Test fun pausedBridgeDoesNotAlignSessionAfterTailBecomesIdle() {
+        assertTrue(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_READY))
+        assertTrue(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_BUFFERING))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_IDLE))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_ENDED))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = true, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_READY))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = true, hasError = false, playbackState = androidx.media3.common.Player.STATE_READY))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = true, playWhenReady = false, sought = false, hasError = true, playbackState = androidx.media3.common.Player.STATE_READY))
+        assertFalse(Crossfade.shouldAlignPausedSession(following = false, playWhenReady = false, sought = false, hasError = false, playbackState = androidx.media3.common.Player.STATE_READY))
+    }
 }

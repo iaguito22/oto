@@ -204,12 +204,6 @@ class Profile(
         core = artists.values.filter { it.songs.isNotEmpty() || it.organic > 0.5 }.sortedByDescending { it.affinity }
     }
 
-    /** Vibe estimado de una pista combinando su historial en listas, su título, sus artistas/vías y su análisis de audio si existe. */
-    fun vibeOf(track: Track, vias: Set<String> = emptySet(), audio: AudioMetrics? = analysisCache?.get(track.id)): VibeScore {
-        val base = baseVibeOf(track, vias)
-        return if (audio != null) base.blend(audio.toVibeScore(base.tags), 0.62) else base
-    }
-
     fun vibeOf(track: Track, vias: Set<String>, summary: DjSelectionSummary?): VibeScore {
         val base = baseVibeOf(track, vias)
         return if (summary != null) base.blend(summary.toVibeScore(base.tags), 0.62) else base

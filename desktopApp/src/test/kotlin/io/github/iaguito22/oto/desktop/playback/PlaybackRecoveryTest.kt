@@ -153,4 +153,14 @@ class PlaybackRecoveryTest {
         while (calls.get() < n + 2) delay(5)
         player.setPlaying(false)
     }
+
+    @Test fun errorDeResolucionNuncaEsNuloNiTecnicoEnIngles() {
+        assertEquals(LoadProblem.Rejected.text, playbackResolveError(RuntimeException(), songUnplayable = true, failures = 1))
+        val unavailable = playbackResolveError(IllegalStateException("Video unavailable"), songUnplayable = true, failures = 1)
+        assertEquals(LoadProblem.Rejected.text, unavailable)
+        assertFalse(unavailable.contains("Video unavailable"))
+        assertEquals(PlaybackNotice.Failed, playbackResolveError(ExplainedException(""), songUnplayable = true, failures = 1))
+        val many = UnplayableTracks.MAX_SKIPS_IN_A_ROW + 1
+        assertEquals(PlaybackNotice.noAudio(many), playbackResolveError(RuntimeException("boom"), songUnplayable = true, failures = many))
+    }
 }

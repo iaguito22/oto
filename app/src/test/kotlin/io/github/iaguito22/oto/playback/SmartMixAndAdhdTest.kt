@@ -78,7 +78,7 @@ class SmartMixAndAdhdTest {
             src.putFloat(s)
         }
         src.flip()
-        filter.processPcmFloat(src, dst)
+        filter.process(src, dst, float = true)
         dst.flip()
         assertEquals(frames * 2 * 4, dst.remaining())
         while (dst.hasRemaining()) {
@@ -126,7 +126,7 @@ class SmartMixAndAdhdTest {
             src.putFloat(s)
         }
         src.flip()
-        filter.processPcmFloat(src, dst)
+        filter.process(src, dst, float = true)
         dst.flip()
         while (dst.hasRemaining()) {
             val v = dst.getFloat()
@@ -165,7 +165,7 @@ class SmartMixAndAdhdTest {
             pulseSrc.putShort((s * 32767f).toInt().toShort())
         }
         pulseSrc.flip()
-        filter.processPcm16(pulseSrc, pulseDst)
+        filter.process(pulseSrc, pulseDst, float = false)
 
         filter.targetDry = 0f
         filter.targetFeed = 0f
@@ -174,7 +174,7 @@ class SmartMixAndAdhdTest {
         val tailDst = ByteBuffer.allocate(tailFrames * 2).order(ByteOrder.nativeOrder())
         repeat(tailFrames) { tailSrc.putShort(0) }
         tailSrc.flip()
-        filter.processPcm16(tailSrc, tailDst)
+        filter.process(tailSrc, tailDst, float = false)
         tailDst.flip()
 
         var tailSumSq = 0.0
@@ -282,7 +282,7 @@ class SmartMixAndAdhdTest {
             src.putShort((s * 32767f).toInt().toShort())
         }
         src.flip()
-        filter.processPcm16(src, dst)
+        filter.process(src, dst, float = false)
         dst.flip()
         dst.position((frames / 2) * 2)
         var sumSq = 0.0
@@ -309,7 +309,7 @@ class SmartMixAndAdhdTest {
             src.putShort((s * 32767f).toInt().toShort())
         }
         src.flip()
-        filter.processPcm16(src, dst)
+        filter.process(src, dst, float = false)
         dst.flip()
 
         // Medir la segunda mitad cuando el estado transitorio ya se estabilizó.
@@ -341,7 +341,7 @@ class SmartMixAndAdhdTest {
         val bassDst = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
         repeat(frames) { bassSrc.putShort(2) }
         bassSrc.flip()
-        bass.processPcm16(bassSrc, bassDst)
+        bass.process(bassSrc, bassDst, float = false)
         bassDst.flip()
         var bassSum = 0.0
         var bassCount = 0
@@ -372,7 +372,7 @@ class SmartMixAndAdhdTest {
             echoSrc.putShort((3 * sign).toShort())
         }
         echoSrc.flip()
-        echo.processPcm16(echoSrc, echoDst)
+        echo.process(echoSrc, echoDst, float = false)
         echoDst.flip()
         var corrSum = 0.0
         var corrCount = 0

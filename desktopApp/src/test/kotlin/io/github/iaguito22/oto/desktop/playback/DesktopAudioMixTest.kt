@@ -181,53 +181,50 @@ class DesktopAudioMixTest {
     @Test
     fun `wsola time stretch adjusts duration without clipping and returns cleanly to unity`() {
         val stretcher = WsolaTimeStretch()
-        val input = sineStereoPcm(freqHz = 330.0, frames = 48_000) // 1.0 s a 48 kHz
+        val input = sineStereo(freqHz = 330.0, frames = 48_000) // 1.0 s a 48 kHz
         stretcher.targetTempo = 1.06f
         var outFastFrames = 0
-        val chunkBytes = 8192
+        val chunkSize = 4096 // 2048 cuadros
         var offset = 0
         while (offset < input.size) {
-            val len = minOf(chunkBytes, input.size - offset)
+            val len = minOf(chunkSize, input.size - offset)
             val slice = input.copyOfRange(offset, offset + len)
-            stretcher.process(slice, slice.size) { _, outLen ->
-                outFastFrames += outLen / 4
-                assertTrue("Salida PCM no alineada: $outLen", outLen % 4 == 0)
-            }
+            stretcher.processFloats(slice, slice.size / 2) { _, n -> outFastFrames += n }
             offset += len
         }
-        stretcher.flush { _, outLen -> outFastFrames += outLen / 4 }
+        stretcher.flushFloats { _, n -> outFastFrames += n }
         assertTrue("Tempo 1.06x debe acortar la salida (out=$outFastFrames vs in=48000)", outFastFrames in 43_000..47_000)
 
         stretcher.reset(0.94f)
         var outSlowFrames = 0
         offset = 0
         while (offset < input.size) {
-            val len = minOf(chunkBytes, input.size - offset)
+            val len = minOf(chunkSize, input.size - offset)
             val slice = input.copyOfRange(offset, offset + len)
-            stretcher.process(slice, slice.size) { _, outLen -> outSlowFrames += outLen / 4 }
+            stretcher.processFloats(slice, slice.size / 2) { _, n -> outSlowFrames += n }
             offset += len
         }
-        stretcher.flush { _, outLen -> outSlowFrames += outLen / 4 }
+        stretcher.flushFloats { _, n -> outSlowFrames += n }
         assertTrue("Tempo 0.94x debe alargar la salida (out=$outSlowFrames vs in=48000)", outSlowFrames in 49_000..53_500)
 
         // Tras reset + tempo 1.0f debe pasar directo sin alterar longitud ni estado
         stretcher.reset(1.0f)
         var unityFrames = 0
-        stretcher.process(input.copyOf(), input.size) { _, outLen -> unityFrames += outLen / 4 }
+        stretcher.processFloats(input.copyOf(), input.size / 2) { _, n -> unityFrames += n }
         assertEquals(48_000, unityFrames)
 
         // Retorno dinámico de 1.05x -> 1.0f debe reenganchar sin saltos en sourceFramesConsumed
         stretcher.reset(1.05f)
         var lastConsumed = 0L
-        val longInput = sineStereoPcm(freqHz = 110.0, frames = 96_000)
+        val longInput = sineStereo(freqHz = 110.0, frames = 96_000)
         offset = 0
         while (offset < longInput.size) {
             if (offset >= longInput.size / 4 && stretcher.targetTempo != 1.0f) {
                 stretcher.targetTempo = 1.0f
             }
-            val len = minOf(chunkBytes, longInput.size - offset)
+            val len = minOf(chunkSize, longInput.size - offset)
             val slice = longInput.copyOfRange(offset, offset + len)
-            stretcher.process(slice, slice.size) { _, _ -> }
+            stretcher.processFloats(slice, slice.size / 2) { _, _ -> }
             assertTrue("sourceFramesConsumed debe ser monótono", stretcher.sourceFramesConsumed >= lastConsumed)
             lastConsumed = stretcher.sourceFramesConsumed
             offset += len
@@ -341,6 +338,10 @@ class DesktopAudioMixTest {
             out[pos + 3] = (s shr 8).toByte()
         }
         return out
+    }
+
+    private fun sineStereo(freqHz: Double, frames: Int) = FloatArray(frames * 2) { i ->
+        (0.5 * sin(2.0 * PI * freqHz * (i / 2) / 48_000.0)).toFloat()
     }
 
     private fun rms(pcm: ByteArray, skipFrames: Int): Double {

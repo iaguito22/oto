@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.songCount
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -25,7 +26,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import com.metrolist.innertube.models.SongItem
@@ -38,6 +38,16 @@ import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.*
 import kotlin.random.Random
 
+/** La lista en el orden en que se ve: [flipped] son las que tienen el orden invertido. */
+internal fun LocalPlaylist.asShown(flipped:Set<String>):LocalPlaylist = if(id in flipped) copy(songs=songs.asReversed()) else this
+
+/** Lo más nuevo arriba: en Me gusta es lo normal; en las demás, al invertirlas. */
+internal fun LocalPlaylist.newestFirst(flipped:Set<String>):Boolean = (id==LIKED_ID) != (id in flipped)
+
+/** Pone una lista tuya en el orden en que se ve. Todas las formas de reproducirla pasan por aquí. */
+internal fun DesktopPlayerConnection.playShown(list:LocalPlaylist,flipped:Set<String>,index:Int?=null) =
+    playLocal(list.asShown(flipped),index,list.newestFirst(flipped))
+
 @Composable
 internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:DesktopPlayerConnection,prefs:Prefs,downloads:DesktopDownloads,palette:ArtworkPalette,onSave:(Heard)->Unit,onBack:()->Unit,onFind:()->Unit,onArtist:(String,String)->Unit,actions:List<ContextMenuItem>,coverGlow:Boolean=false) {
     // Igual que en el modo de ventanas en las dos interfaces (lo prefiere Iago); el hueco del dock sigue en contentPadding.
@@ -45,12 +55,11 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     val scope=rememberCoroutineScope()
     val flipped by prefs.sortFlipped.collectAsState(initial=emptySet())
     val wanted by prefs.downloadLists.collectAsState(initial=emptySet())
-    val shuffle=rememberListShuffle(player,list.id)
     var menuOpen by remember(list.id){mutableStateOf(false)}
-    val shown=remember(list,flipped){ if(list.id in flipped) list.copy(songs=list.songs.reversed()) else list }
-    val newest=(list.id==LIKED_ID) != (list.id in flipped)
+    val shown=remember(list,flipped){ list.asShown(flipped) }
+    val newest=list.newestFirst(flipped)
     val downloaded=list.id in wanted
-    fun play(index:Int?) {player.playLocal(shown,index,newest)}
+    fun play(index:Int?) {player.playShown(list,flipped,index)}
     // La búsqueda de esta lista: null con la lupa cerrada. Solo filtra lo que se ve; lo que suena sigue siendo la lista entera.
     var find by remember(list.id){mutableStateOf<String?>(null)}
     val rows=remember(shown,find){findInList(shown.songs,find.orEmpty())}
@@ -66,36 +75,24 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
         rest+goToPlaying+delete
     }
     val songActions=rememberSongActions(player,prefs,onSave,onArtist)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    CollectionPage(onBack,top={
+        Box {
+            HoverAction(MobileIcons.moreHoriz,"Opciones de la lista",onClick={menuOpen=true})
+            LibraryDropdownMenu(menuOpen,{menuOpen=false},shape=RoundedCornerShape(18.dp),modifier=Modifier.width(230.dp)) {
+                listActions.forEach { action -> DropdownMenuItem(text={Text(action.label,style=OtoType.rowSub,color=if(action.label.startsWith("Eliminar"))Danger else Color.White)},onClick={menuOpen=false;action.onClick()}) }
+            }
+        }
+    }) {
     LazyColumn(Modifier.fillMaxSize(),state=scroll,contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(4.dp)) {
         item(key="header") {
-            Column(Modifier.fillMaxWidth().padding(bottom=24.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    BackButton(onClick = onBack)
-                    Spacer(Modifier.weight(1f))
-                    Box {
-                        HoverAction(MobileIcons.moreHoriz,"Opciones de la lista",onClick={menuOpen=true})
-                        LibraryDropdownMenu(menuOpen,{menuOpen=false},shape=RoundedCornerShape(18.dp),modifier=Modifier.width(230.dp)) {
-                            listActions.forEach { action -> DropdownMenuItem(text={Text(action.label,style=OtoType.rowSub,color=if(action.label.startsWith("Eliminar"))Danger else Color.White)},onClick={menuOpen=false;action.onClick()}) }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(top=12.dp,start=if(coverGlow)16.dp else 8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)) {
-                    val glow = if (coverGlow) Modifier.playlistCoverGlow(palette.primary) else Modifier
-                    PlaylistMosaic(list,palette.primary,Modifier.size(140.dp).then(glow))
-                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(list.name,style=OtoType.display,maxLines=3,overflow=TextOverflow.Ellipsis)
-                        PlaylistSubtitle(list.songs, downloaded, downloads)
-                        if(list.songs.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Button(onClick={play(null)},colors=ButtonDefaults.buttonColors(containerColor=palette.primary,contentColor=Color(0xFF101010))) {Text("Reproducir",fontWeight=FontWeight.SemiBold)}
-                            HoverAction(MobileIcons.shuffle,if(shuffle) "Desactivar aleatorio" else "Activar aleatorio",onClick={player.setShuffle(!shuffle,list.id)},tint=if(shuffle)palette.primary else Color.White.copy(alpha=.6f))
-                        }
-                    }
-                }
+            val glow = if (coverGlow) Modifier.playlistCoverGlow(palette.primary) else Modifier
+            CollectionHeader(list.name,{PlaylistMosaic(list,palette.primary,Modifier.size(140.dp).then(glow))}) {
+                PlaylistSubtitle(list.songs, downloaded, downloads)
+                if(list.songs.isNotEmpty()) CollectionActions(player,list.id,palette.primary,onPlay={play(null)})
             }
         }
         if(list.songs.size>1) item(key="sort") {
-            Row(Modifier.fillMaxWidth().padding(end=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().bleed().padding(end=Bleed),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     Row(Modifier.clip(CircleShape).clickable {scope.launch{prefs.flipSort(list.id)}}.padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Icon(MobileIcons.swapVert,null,Modifier.size(18.dp),tint=Color.White.copy(alpha=.5f))
@@ -106,12 +103,12 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
             }
         }
         if(rows.isEmpty() && list.songs.isNotEmpty()) item(key="nothing") {
-            Text("Nada con «${find.orEmpty().trim()}» en esta lista",Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=28.dp),style=OtoType.body,color=Color.White.copy(alpha=.5f))
+            Text("Nada con «${find.orEmpty().trim()}» en esta lista",Modifier.fillMaxWidth().padding(vertical=28.dp),style=OtoType.body,color=Color.White.copy(alpha=.5f))
         }
         if(list.songs.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(36.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text(if(list.id==LIKED_ID)"Aún no te gusta nada" else "Aún no tiene canciones",style=OtoType.section)
-                if(list.id==LIKED_ID)Text("Toca dos veces la carátula de lo que suena para añadirla.",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f)) else TextButton(onClick=onFind){Text("Buscar canciones")}
+                if(list.id==LIKED_ID)Text("Haz clic derecho en la carátula de lo que suena y elige «Me gusta».",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f)) else TextButton(onClick=onFind){Text("Buscar canciones")}
             }
         }
         items(rows,key={"${it.value.id}:${it.index}"}) { (i,h) ->
@@ -124,14 +121,9 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
                     h.id == currentId -> palette.primary.copy(if (hovered) .16f else .09f)
                     hovered -> LocalDesktopColors.current.bgCardHover
                     else -> Color.Transparent
-                }, androidx.compose.animation.core.tween(150), label = "playlistHover")
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(fill)
-                    .hoverable(interaction).clickable{play(i)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                    LibraryArt(h.artwork,Modifier.size(48.dp))
-                    Column(Modifier.weight(1f)){Text(h.title,style=OtoType.rowTitle,color=if(h.id==currentId)palette.primary else Color.White,maxLines=1,overflow=TextOverflow.Ellipsis);Text(h.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.64f),maxLines=1,overflow=TextOverflow.Ellipsis)}
-                    if(h.id==currentId)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=palette.primary)
-                    SongMenuButton(h.title,actions)
-                }
+                }, androidx.compose.animation.core.tween(80), label = "playlistHover")
+                SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).background(fill).hoverable(interaction).clickable{play(i)},
+                    titleColor=if(h.id==currentId)palette.primary else Color.White,subAlpha=.64f) {SongMenuButton(h.title,actions)}
             }
         }
         if(list.songs.isNotEmpty() && find.isNullOrBlank()) item(key="suggestions") { PlaylistSuggestions(list,currentId,player,prefs,palette,songActions) }
@@ -145,8 +137,8 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
  */
 @Composable internal fun ListFinder(query:String?,onQuery:(String?)->Unit,accent:Color,onFirst:()->Unit) {
     val open=query!=null
-    val width by animateDpAsState(if(open)220.dp else 36.dp,spring(.78f,420f),label="lupa")
-    val fill by animateFloatAsState(if(open)1f else 0f,tween(180),label="fondoLupa")
+    val width by animateDpAsState(if(open)220.dp else 36.dp,spring(.76f,850f),label="lupa")
+    val fill by animateFloatAsState(if(open)1f else 0f,tween(100),label="fondoLupa")
     // Solo se pide el foco al abrirla: al volver a subir por la lista con algo escrito no se lo quita a nadie.
     var opened by remember{mutableStateOf(false)}
     Row(Modifier.width(width.coerceAtLeast(36.dp)).height(36.dp).clip(CircleShape).background(Color.White.copy(alpha=.07f*fill)).border(1.dp,Color.White.copy(alpha=.08f*fill),CircleShape),verticalAlignment=Alignment.CenterVertically) {
@@ -226,9 +218,7 @@ private fun Modifier.playlistCoverGlow(accent: Color) = drawWithCache {
         else suggestions!!.filter{it.id !in inList}.forEach { song ->
             val h=Heard(song.id,song.title,song.artists.joinToString{it.name},song.thumbnail,song.artists.firstOrNull()?.id)
             PlaylistContextMenu(songActions(h,null)) {
-                Row(Modifier.fillMaxWidth().clickable{player.play(song)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                    LibraryArt(h.artwork,Modifier.size(48.dp));Column(Modifier.weight(1f)){Text(h.title,style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(h.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1)}
-                    if(h.id==currentId)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=palette.primary)
+                SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().bleed().clip(RowShape).clickable{player.play(song)}) {
                     HoverAction(MobileIcons.add,"Añadir a la lista",onClick={scope.launch{if(list.id==LIKED_ID)prefs.setLiked(h,true)else prefs.addToPlaylist(list.id,h)}})
                 }
             }
@@ -245,5 +235,3 @@ private fun PlaylistSubtitle(songs: List<Heard>, downloaded: Boolean, downloads:
     }
     Text(songCount(songs.size) + suffix, style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
 }
-
-internal fun songCount(count: Int): String = if (count == 1) "1 canción" else "$count canciones"

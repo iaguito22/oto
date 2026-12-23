@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.songCount
+import io.github.iaguito22.oto.sizeLabel
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -117,7 +119,7 @@ internal fun DownloadsView(
                 val pending = states.size - done
                 val line = buildList {
                     // Lo que se acaba de quitar (y aún se puede deshacer) ya no cuenta.
-                    add(count(all.size) + if (size > 0) " · ${bytes(size)}" else "")
+                    add(songCount(all.size) + if (size > 0) " · ${sizeLabel(size)}" else "")
                     if (pending > 0) add(
                         when {
                             waiting && saver -> "$pending esperando al wifi"
@@ -149,7 +151,7 @@ internal fun DownloadsView(
             val got = remember(l.songs, states) { l.songs.count { states[it.id] == Download.STATE_COMPLETED } }
             ListRow(
                 l,
-                if (got == l.songs.size) "Descargada · ${count(got)}" else "Bajando · $got de ${l.songs.size}",
+                if (got == l.songs.size) "Descargada · ${songCount(got)}" else "Bajando · $got de ${l.songs.size}",
                 got,
                 onClick = { onOpen(l.id) },
                 onRemove = { onRemoveList(l) },

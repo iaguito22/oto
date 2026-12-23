@@ -9,7 +9,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.sp
@@ -19,74 +23,63 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.innertube.models.*
 import io.github.iaguito22.oto.*
+import io.github.iaguito22.oto.desktop.LocalKeyboardNav
 import io.github.iaguito22.oto.desktop.playback.*
+import io.github.iaguito22.oto.desktop.rememberInsetScroll
+import io.github.iaguito22.oto.ui.Follow
+import io.github.iaguito22.oto.ui.rememberFollow
 import io.github.iaguito22.oto.ui.menu.Page
 import io.github.iaguito22.oto.playback.ArtistTracks
 import kotlinx.coroutines.launch
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerConnection,prefs:Prefs,palette:ArtworkPalette,onSave:(Heard)->Unit,onBack:()->Unit,onOpen:(YTItem)->Unit,onArtist:(String,String)->Unit={_,_->}) {
+internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayerConnection,prefs:Prefs,palette:ArtworkPalette,onSave:(Heard)->Unit,onBack:()->Unit,onRetry:()->Unit,onOpen:(YTItem)->Unit,onArtist:(String,String)->Unit={_,_->}) {
     val immersive = LocalFloatingDockInset.current > 0.dp
     val songs=page.songs
     val songActions=rememberSongActions(player,prefs,onSave,onArtist,here=page.item.id)
     val scope=rememberCoroutineScope()
-    val shuffle=rememberListShuffle(player,page.item.id)
+    val follow=rememberFollow(prefs,page)
     fun play(index:Int?) { if(songs!=null && songs.isNotEmpty()) {
         player.playAll(songs,index,page.item)
         val artist=page.item as? ArtistItem ?: return
         val albums=page.shelves.flatMap{it.items}.filterIsInstance<AlbumItem>()
         scope.launch { val more=ArtistTracks.more(artist,songs,albums);player.appendArtistTracks(artist.id,more) }
     } }
-    LazyColumn(Modifier.fillMaxSize().then(if(immersive)Modifier.background(Color(0x400F0F11)) else Modifier),contentPadding=PaddingValues(bottom=32.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    val share=@Composable {HoverAction(MobileIcons.share,"Copiar enlace del artista",onClick={copyText(page.item.shareLink)})}
+    val scroll=rememberLazyListState()
+    val list=@Composable { LazyColumn(Modifier.fillMaxSize().then(if(immersive)Modifier.background(Color(0x400F0F11)) else Modifier),state=scroll,contentPadding=PaddingValues(bottom=32.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item(key="artistHeader") {
-            if (immersive) {
-                ArtistHero(page, palette, !songs.isNullOrEmpty(), shuffle, onBack, { play(null) }, { player.setShuffle(!shuffle,page.item.id) })
-            } else Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    BackButton(onClick = onBack)
-                    Spacer(Modifier.weight(1f))
-                    HoverAction(MobileIcons.share,"Copiar enlace del artista",onClick={runCatching{Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection("https://music.youtube.com/channel/${page.item.id}"),null)}})
-                }
-                Row(Modifier.fillMaxWidth().padding(top=12.dp,start=8.dp,bottom=22.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)) {
-                    Box(Modifier.size(140.dp).clip(CircleShape)){LibraryArt(page.item.thumbnail,Modifier.fillMaxSize())}
-                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(page.item.title,style=OtoType.display,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        if(!page.sub.isNullOrBlank())Text(page.sub!!,style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1)
-                        if(!songs.isNullOrEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Button(onClick={play(null)},colors=ButtonDefaults.buttonColors(containerColor=palette.primary,contentColor=Color(0xFF101010))){Text("Reproducir",fontWeight=FontWeight.SemiBold)}
-                            HoverAction(MobileIcons.shuffle,if(shuffle)"Desactivar aleatorio" else "Activar aleatorio",onClick={player.setShuffle(!shuffle,page.item.id)},tint=if(shuffle)palette.primary else Color.White.copy(alpha=.55f))
-                        }
-                    }
-                }
+            if (immersive) ArtistHero(page, player, palette, !songs.isNullOrEmpty(), follow) { play(null) }
+            else CollectionHeader(page.item.title,{Box(Modifier.size(140.dp).clip(CircleShape)){LibraryArt(page.item.thumbnail,Modifier.fillMaxSize())}},maxLines=2,bottom=22.dp) {
+                if(!page.sub.isNullOrBlank())Text(page.sub!!,style=OtoType.rowSub,color=Color.White.copy(alpha=.5f),maxLines=1)
+                if(!songs.isNullOrEmpty())CollectionActions(player,page.item.id,palette.primary,onPlay={play(null)},offAlpha=.55f) {follow?.let{FollowButton(it)}}
+                else follow?.let{FollowButton(it)}
             }
         }
         when {
-            page.error!=null -> item {Text("No se pudo abrir · ${page.error}",Modifier.padding(20.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))}
+            page.error!=null -> item {LoadNotice(page.error!!,Modifier.padding(horizontal=if(immersive)EmbeddedLibrarySidePadding else 0.dp,vertical=12.dp),onRetry)}
             songs==null -> item {LinearProgressIndicator(Modifier.fillMaxWidth(),color=palette.primary)}
             else -> {
-                if(songs.isNotEmpty()) item {Text(if(immersive)"Populares" else "Destacadas",Modifier.padding(start=if(immersive)24.dp else 0.dp,top=8.dp,bottom=8.dp),style=OtoType.section)}
+                if(songs.isNotEmpty()) item {Text(if(immersive)"Populares" else "Destacadas",Modifier.padding(start=if(immersive)EmbeddedLibrarySidePadding else 0.dp,top=8.dp,bottom=8.dp),style=OtoType.section)}
                 itemsIndexed(songs.take(5),key={i,s->"top:${s.id}:$i"}) {i,song ->
                     val h=song.toHeard();val actions=songActions(h,null)
                     PlaylistContextMenu(actions) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal=if(immersive)16.dp else 0.dp).clip(RoundedCornerShape(12.dp)).clickable {play(i)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        SongRow(h,h.id==currentId,palette.primary,Modifier.fillMaxWidth().then(if(immersive)Modifier.padding(horizontal=EmbeddedLibrarySidePadding-Bleed) else Modifier.bleed()).clip(RowShape).clickable {play(i)},art={
                             if(immersive)Text((i+1).toString(),Modifier.width(18.dp),style=OtoType.rowSub,color=Color.White.copy(.5f),textAlign=TextAlign.Center)
-                            LibraryArt(h.artwork,Modifier.size(if(immersive)36.dp else 48.dp).then(if(immersive)Modifier.clip(RoundedCornerShape(4.dp)) else Modifier),rounded=!immersive);Column(Modifier.weight(1f)){Text(h.title,style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis);Text(h.artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.45f),maxLines=1,overflow=TextOverflow.Ellipsis)}
-                            if(h.id==currentId)Icon(MobileIcons.graphicEq,"Sonando",Modifier.size(17.dp),tint=palette.primary)
-                            SongMenuButton(h.title,actions)
-                        }
+                            LibraryArt(h.artwork,Modifier.size(if(immersive)36.dp else 48.dp).clip(rowArtShape(8.dp)),rounded=false)
+                        }) {SongMenuButton(h.title,actions)}
                     }
                 }
                 page.allArtistSongs?.let { collection ->
                     item(key="allSongs") {
-                        TextButton(onClick={onOpen(collection)},modifier=Modifier.padding(start=if(immersive)16.dp else 0.dp)) {
+                        TextButton(onClick={onOpen(collection)},modifier=Modifier.padding(start=if(immersive)EmbeddedLibrarySidePadding-12.dp else 0.dp)) {
                             Text("Ver todas")
                         }
                     }
                 }
                 page.shelves.forEachIndexed { index,shelf -> item(key="shelf:$index") {
-                    Column(Modifier.fillMaxWidth().padding(start=if(immersive)24.dp else 0.dp,end=if(immersive)24.dp else 0.dp,top=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(start=if(immersive)EmbeddedLibrarySidePadding else 0.dp,end=if(immersive)EmbeddedLibrarySidePadding else 0.dp,top=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text(shelf.title,style=OtoType.section)
                         AdaptiveCovers(144.dp, 16.dp) { widths ->
                             LazyRow(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -103,13 +96,38 @@ internal fun ArtistSpace(page:Page.Remote,currentId:String?,player:DesktopPlayer
                 } }
             }
         }
+    } }
+    if(immersive) Box(Modifier.fillMaxSize()) {
+        val keyboard by rememberUpdatedState(LocalKeyboardNav.current)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides rememberInsetScroll(LocalBringIntoViewSpec.current,ArtistBarHeight,0.dp) {keyboard}) {list()}
+        ArtistBar(scroll,onBack,share)
+    } else CollectionPage(onBack,share,list)
+}
+
+/**
+ * Volver y compartir, fijos sobre la foto. Al bajar aparece detrás una franja lisa para que las filas no se mezclen con
+ * los botones; su opacidad se lee al dibujar, así que desplazarse no recompone nada.
+ */
+@Composable
+private fun ArtistBar(scroll: LazyListState, onBack: () -> Unit, share: @Composable () -> Unit) {
+    val covered by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }
+    Row(Modifier.fillMaxWidth().drawBehind {
+        val start = 120.dp.toPx()
+        val shown = if (scroll.firstVisibleItemIndex > 0) 1f else ((scroll.firstVisibleItemScrollOffset - start) / 90.dp.toPx()).coerceIn(0f, 1f)
+        if (shown > 0f) drawRect(ArtistBarColor.copy(alpha = shown))
+    }.then(if (covered) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier)
+        .padding(start = EmbeddedLibrarySidePadding, top = EmbeddedLibraryTopPadding, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        BackButton(onClick = onBack)
+        Spacer(Modifier.weight(1f))
+        share()
     }
 }
 
+private val ArtistBarHeight = EmbeddedLibraryTopPadding + BackRowHeight + 10.dp
+private val ArtistBarColor = Color(0xFF17181B)
 
 @Composable
-private fun ArtistHero(page: Page.Remote, palette: ArtworkPalette, playable: Boolean, shuffle: Boolean,
-    onBack: () -> Unit, onPlay: () -> Unit, onShuffle: () -> Unit) {
+private fun ArtistHero(page: Page.Remote, player: DesktopPlayerConnection, palette: ArtworkPalette, playable: Boolean, follow: Follow?, onPlay: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val heroHeight = (maxWidth * .48f).coerceIn(240.dp, 360.dp)
@@ -117,24 +135,27 @@ private fun ArtistHero(page: Page.Remote, palette: ArtworkPalette, playable: Boo
             Box(Modifier.fillMaxWidth().height(heroHeight)) {
                 LibraryArt(page.item.thumbnail, Modifier.fillMaxSize(), rounded = false, alignment = Alignment.TopCenter)
                 Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.12f), Color.Transparent, Color(0xFF17181B)))))
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BackButton(onClick = onBack)
-                    Spacer(Modifier.weight(1f))
-                    HoverAction(MobileIcons.share, "Copiar enlace del artista", onClick = {
-                        runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(page.item.shareLink), null) }
-                    })
-                }
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 24.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = EmbeddedLibrarySidePadding, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(page.item.title, style = OtoType.display.copy(fontSize = heroFontSize, fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (!page.sub.isNullOrBlank()) Text(page.sub!!, style = OtoType.rowSub, color = Color.White.copy(.8f), maxLines = 2)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = EmbeddedLibrarySidePadding, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             FilledIconButton(onClick = onPlay, enabled = playable, modifier = Modifier.size(52.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = palette.primary, contentColor = Color(0xFF101010))) {
                 Icon(androidx.compose.material.icons.Icons.Rounded.PlayArrow, "Reproducir artista", Modifier.size(28.dp))
             }
-            HoverAction(MobileIcons.shuffle, if(shuffle) "Desactivar aleatorio" else "Activar aleatorio", onClick = onShuffle, tint = if(shuffle)palette.primary else Color.White.copy(.65f))
+            ShuffleAction(player, page.item.id, palette.primary, .65f)
+            follow?.let { FollowButton(it) }
         }
+    }
+}
+
+@Composable
+private fun FollowButton(follow: Follow) {
+    val ink = Color.White.copy(alpha = if (follow.on) .7f else .95f)
+    OutlinedButton(follow.toggle, border = BorderStroke(1.dp, Color.White.copy(alpha = if (follow.on) .18f else .45f)),
+        contentPadding = PaddingValues(horizontal = 18.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = ink)) {
+        Text(followLabel(follow.on), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }

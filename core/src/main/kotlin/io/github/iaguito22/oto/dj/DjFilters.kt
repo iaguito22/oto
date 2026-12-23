@@ -21,11 +21,6 @@ class Biquad(
     private var z1 = 0.0
     private var z2 = 0.0
 
-    fun reset() {
-        z1 = 0.0
-        z2 = 0.0
-    }
-
     fun processSample(x: Double): Double {
         val y = b0 * x + z1
         z1 = b1 * x - a1 * y + z2
@@ -36,38 +31,19 @@ class Biquad(
     companion object {
         private val INV_SQRT2 = 1.0 / sqrt(2.0)
 
-        fun lowpass(cutoffHz: Double, sampleRate: Int, q: Double = INV_SQRT2): Biquad {
-            val fc = cutoffHz.coerceIn(10.0, sampleRate * 0.45)
-            val w0 = 2.0 * PI * fc / sampleRate
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * q)
-            val a0 = 1.0 + alpha
-            val b0 = (1.0 - cosW) * 0.5 / a0
-            val b1 = (1.0 - cosW) / a0
-            return Biquad(b0, b1, b0, (-2.0 * cosW) / a0, (1.0 - alpha) / a0)
-        }
+        fun lowpass(cutoffHz: Double, sampleRate: Int, q: Double = INV_SQRT2) = cut(cutoffHz, sampleRate, q, high = false)
 
-        fun highpass(cutoffHz: Double, sampleRate: Int, q: Double = INV_SQRT2): Biquad {
-            val fc = cutoffHz.coerceIn(10.0, sampleRate * 0.45)
-            val w0 = 2.0 * PI * fc / sampleRate
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * q)
-            val a0 = 1.0 + alpha
-            val b0 = (1.0 + cosW) * 0.5 / a0
-            val b1 = -(1.0 + cosW) / a0
-            return Biquad(b0, b1, b0, (-2.0 * cosW) / a0, (1.0 - alpha) / a0)
-        }
+        fun highpass(cutoffHz: Double, sampleRate: Int, q: Double = INV_SQRT2) = cut(cutoffHz, sampleRate, q, high = true)
 
-        /** Pasa-todo de 2º orden para alinear fase en crossovers Linkwitz-Riley de 3 bandas. */
-        fun allpass(cutoffHz: Double, sampleRate: Int, q: Double = INV_SQRT2): Biquad {
+        private fun cut(cutoffHz: Double, sampleRate: Int, q: Double, high: Boolean): Biquad {
             val fc = cutoffHz.coerceIn(10.0, sampleRate * 0.45)
             val w0 = 2.0 * PI * fc / sampleRate
             val cosW = cos(w0)
             val alpha = sin(w0) / (2.0 * q)
             val a0 = 1.0 + alpha
-            val b0 = (1.0 - alpha) / a0
-            val b1 = (-2.0 * cosW) / a0
-            return Biquad(b0, b1, 1.0, b1, b0)
+            val edge = if (high) 1.0 + cosW else 1.0 - cosW
+            val b0 = edge * 0.5 / a0
+            return Biquad(b0, (if (high) -edge else edge) / a0, b0, (-2.0 * cosW) / a0, (1.0 - alpha) / a0)
         }
 
         /** Filtro peaking/bell para atenuar o realzar una banda concreta sin alterar graves ni agudos. */

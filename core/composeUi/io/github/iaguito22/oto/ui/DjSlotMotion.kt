@@ -1,5 +1,17 @@
 package io.github.iaguito22.oto.ui
 
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.width
+import io.github.iaguito22.oto.ui.theme.OtoType
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
@@ -57,3 +69,25 @@ internal fun AnimatedContentTransitionScope<DjPickInfo>.slotTransform(change: Dj
     }
     return transform using SizeTransform(clip = false)
 }
+
+/** El número del puesto: crece un momento ([flash]) al cambiar la canción. */
+@Composable
+internal fun SlotNumber(position: Int, provisional: Boolean, color: Color, width: Dp, flash: () -> Float) {
+    Text(
+        DjQueueSlots.label(position),
+        style = SlotNumberStyle,
+        color = color,
+        modifier = Modifier
+            .width(width)
+            .graphicsLayer {
+                val f = flash()
+                scaleX = 1f + 0.22f * f
+                scaleY = 1f + 0.22f * f
+            }
+            .clearAndSetSemantics { contentDescription = "Puesto ${position + 1}" + if (provisional) ", provisional" else "" },
+    )
+}
+
+private val SlotNumberStyle = OtoType.label.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 0.sp)
+internal val SlotSwapStyle = OtoType.label.copy(fontSize = 11.sp)
+internal val SlotCaptionStyle = OtoType.label.copy(fontSize = 10.5.sp, letterSpacing = 0.4.sp)

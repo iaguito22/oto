@@ -37,7 +37,13 @@ internal class StateOutbox {
     private var lastAt = Long.MIN_VALUE / 2
 
     @Synchronized
-    fun next(state: JSONObject, nowMs: Long): JSONObject? {
+    fun next(state: JSONObject, nowMs: Long): JSONObject? = pack(state, nowMs, force = false)
+
+    /** Envío inmediato (tras una orden remota), reutilizando `queueSame` si la cola no ha cambiado. */
+    @Synchronized
+    fun force(state: JSONObject, nowMs: Long): JSONObject = pack(state, nowMs, force = true)!!
+
+    private fun pack(state: JSONObject, nowMs: Long, force: Boolean): JSONObject? {
         val queue = state.opt("queue")
         // Sonando, la posición avanza sola y no cuenta como cambio; en pausa, moverla sí.
         val position = if (state.optBoolean("playing")) state.remove("position") else null
@@ -46,21 +52,7 @@ internal class StateOutbox {
         val sameQueue = queue != null && queue === lastQueue
         val changed = key != lastKey || !sameQueue
         val every = if (state.optBoolean("playing")) 1_000L else 10_000L
-        if (!changed && nowMs - lastAt < every) return null
-        lastKey = key; lastQueue = queue; lastAt = nowMs
-        if (position != null) state.put("position", position)
-        if (sameQueue) state.put("queueSame", true) else if (queue != null) state.put("queue", queue)
-        return state
-    }
-
-    /** Envío inmediato (tras una orden remota), reutilizando `queueSame` si la cola no ha cambiado. */
-    @Synchronized
-    fun force(state: JSONObject, nowMs: Long): JSONObject {
-        val queue = state.opt("queue")
-        val position = if (state.optBoolean("playing")) state.remove("position") else null
-        state.remove("queue")
-        val key = state.toString()
-        val sameQueue = queue != null && queue === lastQueue
+        if (!force && !changed && nowMs - lastAt < every) return null
         lastKey = key; lastQueue = queue; lastAt = nowMs
         if (position != null) state.put("position", position)
         if (sameQueue) state.put("queueSame", true) else if (queue != null) state.put("queue", queue)

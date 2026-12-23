@@ -13,21 +13,23 @@ internal object AudioTap {
             field = value
             if (!value) ring = null
         }
-    private const val SIZE = 1 shl 16                 // 1,4 s a 48 kHz
+    private const val SIZE = 1 shl 17                 // 2,7 s a 48 kHz: más que PcmOutput.LEAD_MS
     private const val MASK = SIZE - 1
     // Asignación perezosa: 0 KB mientras el fondo vivo esté apagado (antes 256 KB permanentes).
     @Volatile private var ring: FloatArray? = null
     @Volatile private var written = 0L                // fotogramas escritos desde que se abrió la línea actual (SPSC sin bloqueo)
     @Volatile private var line: Any? = null
     @Volatile private var played: (() -> Long)? = null
+    @Volatile private var volume: () -> Float = { 1f }
 
     private fun ensureRing(): FloatArray = ring ?: synchronized(this) {
         ring ?: FloatArray(SIZE).also { ring = it }
     }
 
     /** El motor abre una línea nueva (canción, salto o cambio de dispositivo): se empieza a contar de cero. */
-    @Synchronized fun attach(owner: Any, playedFrames: () -> Long) {
+    @Synchronized fun attach(owner: Any, volume: () -> Float = { 1f }, playedFrames: () -> Long) {
         line = null; played = null
+        this.volume = volume
         ring?.fill(0f)
         written = 0L
         played = playedFrames
@@ -88,6 +90,9 @@ internal object AudioTap {
                 if (first < rem) buf.copyInto(out, zeros + first, 0, rem - first)
             }
         }
+        // El volumen que la salida aplica al sonar no está en las muestras.
+        val gain = volume()
+        if (gain != 1f) for (i in out.indices) out[i] *= gain
         return true
     }
 }

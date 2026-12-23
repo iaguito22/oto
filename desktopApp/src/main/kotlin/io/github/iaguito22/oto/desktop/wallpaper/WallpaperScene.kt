@@ -216,7 +216,6 @@ internal class WallpaperScene {
     var shakeY = 0f; private set
     private var shakeA = 0f
     var playing = false
-    var hasAudio = false
 
     // colores
     var h1 = .72f; private set

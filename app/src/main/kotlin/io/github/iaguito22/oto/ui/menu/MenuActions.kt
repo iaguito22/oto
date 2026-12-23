@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.folderTakenNotice
+import io.github.iaguito22.oto.folderWithName
+import io.github.iaguito22.oto.songCount
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -70,14 +73,14 @@ internal fun ColumnScope.FillFolder(folder: String, lists: List<LocalPlaylist>, 
     LazyColumn(Modifier.heightIn(max = 420.dp)) {
         items(lists, key = { it.id }) { l ->
             val inside = l.folder == folder
-            ToggleRow({ Mosaic(l.songs, 40.dp) }, l.name, l.folder?.takeIf { !inside }?.let { "En «$it»" } ?: count(l.songs.size), inside) { onToggle(l, !inside) }
+            ToggleRow({ Mosaic(l.songs, 40.dp) }, l.name, l.folder?.takeIf { !inside }?.let { "En «$it»" } ?: songCount(l.songs.size), inside) { onToggle(l, !inside) }
         }
     }
 }
 
 /** A qué carpeta va una lista: una de las que hay, una nueva o ninguna. */
 @Composable
-internal fun ColumnScope.MoveTo(list: LocalPlaylist, folders: List<String>, onPick: (String?) -> Unit) {
+internal fun ColumnScope.MoveTo(list: LocalPlaylist, folders: List<String>, taken: List<String>, onNew: (String) -> Unit, onPick: (String?) -> Unit) {
     val c = Oto.colors
     FloatHeader({ Mosaic(list.songs, 48.dp) }, list.name, if (list.folder == null) "Elige en qué carpeta va" else "Ahora en «${list.folder}»")
     folders.forEach { f ->
@@ -87,7 +90,7 @@ internal fun ColumnScope.MoveTo(list: LocalPlaylist, folders: List<String>, onPi
     }
     if (list.folder != null) ActionRow(R.drawable.ic_close, "Sacarla de «${list.folder}»") { onPick(null) }
     Box(Modifier.padding(horizontal = Space.xs)) {
-        NewListRow("", label = "Nueva carpeta…", icon = R.drawable.ic_create_new_folder) { onPick(it) }
+        NewListRow("", label = "Nueva carpeta…", icon = R.drawable.ic_create_new_folder, problem = { name -> folderWithName(name, taken)?.let(::folderTakenNotice) }, onCreate = onNew)
     }
 }
 
@@ -172,7 +175,6 @@ internal fun ColumnScope.SongActions(
     here: String?,
     inAlbum: Boolean,
 ) {
-    val c = Oto.colors
     val context = LocalContext.current
     val song = h.song
     FloatHeader({ Art(song.thumbnail, 48.dp, Radius.sm) }, song.title, song.artists.joinToString { it.name })
@@ -228,7 +230,7 @@ internal fun ColumnScope.ListActions(
     onArrange: (() -> Unit)? = null,
 ) {
     // Borrar y quitar la descarga van al primer toque: el aviso de abajo deja deshacerlo.
-    val sub = count(list.songs.size) + when {
+    val sub = songCount(list.songs.size) + when {
         downloadState == null -> ""
         downloadState >= list.songs.size -> " · descargada"
         else -> " · bajando $downloadState de ${list.songs.size}"
@@ -252,12 +254,16 @@ internal fun ColumnScope.ListActions(
 }
 
 @Composable
-internal fun ColumnScope.NameField(n: Naming, onDone: (String) -> Unit) {
+internal fun ColumnScope.NameField(n: Naming, folders: List<String>, onDone: (String, refused: () -> Unit) -> Unit) {
     val c = Oto.colors
     var name by remember(n) { mutableStateOf(n.folder ?: n.rename?.name.orEmpty()) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(n) { delay(120); focus.requestFocus() }
-    val ok = name.isNotBlank()
+    // Mientras se guarda y se cierra, el nombre recién estrenado ya sale en la lista de carpetas: no es un choque.
+    var sent by remember(n) { mutableStateOf(false) }
+    val taken = if (!sent && (n.newFolder || n.folder != null)) folderWithName(name, folders, renaming = n.folder) else null
+    val ok = name.isNotBlank() && taken == null
+    val done = { if (ok && !sent) { sent = true; onDone(name) { sent = false } } }
     FloatHeader(
         {
             IconArt(
@@ -289,14 +295,15 @@ internal fun ColumnScope.NameField(n: Naming, onDone: (String) -> Unit) {
             textStyle = style.copy(color = c.text),
             cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, capitalization = KeyboardCapitalization.Sentences),
-            keyboardActions = KeyboardActions(onDone = { if (ok) onDone(name) }),
+            keyboardActions = KeyboardActions(onDone = { done() }),
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
     }
+    if (taken != null) NameProblem(folderTakenNotice(taken), Modifier.padding(horizontal = Space.sm))
     Spacer(Modifier.height(Space.md))
     Row(Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs), horizontalArrangement = Arrangement.End) {
         Box(Modifier.graphicsLayer { alpha = if (ok) 1f else 0.4f }) {
-            Pill(if (n.rename != null) "Guardar" else "Crear", { if (ok) onDone(name) }, icon = R.drawable.ic_check)
+            Pill(if (n.rename != null) "Guardar" else "Crear", done, icon = R.drawable.ic_check)
         }
     }
 }

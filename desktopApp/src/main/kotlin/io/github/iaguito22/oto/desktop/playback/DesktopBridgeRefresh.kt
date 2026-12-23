@@ -2,17 +2,23 @@ package io.github.iaguito22.oto.desktop.playback
 
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 
-// Tras mover la barra hacen falta 600 ms de audio para correlacionar, más margen para el ajuste de fase.
+/** Audio de A que hace falta para encajar el puente: empieza a oírse esto después de su pre-roll o del último salto. */
+internal const val BRIDGE_JOIN_MS = 600L
+
+/** Dónde (ms de A) empieza a oírse el puente si hay audio para encajarlo desde [spliceFromMs]. */
+internal fun DjBridgeSpec.markMs(spliceFromMs: Long = 0L): Long = maxOf(preRollStartMs, spliceFromMs) + BRIDGE_JOIN_MS
+
+// Tras mover la barra hacen falta [BRIDGE_JOIN_MS] de audio para correlacionar, más margen para el ajuste de fase.
 internal fun DjBridgeSpec.canJoinAfterSeek(positionMs: Long): Boolean =
     positionMs <= preRollStartMs || positionMs <= cueOutStartMs - 1_200L
 
 /**
- * Dónde cae de verdad un salto a [positionMs] con la barra: justo antes de la marca (o encima, que en la barra es un píxel)
- * ya no hay audio para encajar el puente y la mezcla se perdía (#10). Se retrocede hasta el último punto que la conserva;
- * pasada la marca, se quiere saltar la mezcla y se respeta.
+ * Dónde cae de verdad un salto a [positionMs] con la barra. Antes de la marca que se ve ([markMs]), o encima (en la barra es
+ * un píxel), la mezcla no se pierde nunca (#10): si ahí ya no hay audio para encajar el puente, se retrocede hasta el
+ * último punto que la conserva. Pasada la marca se respeta lo pedido, y cerca del cruce la mezcla se salta.
  */
-internal fun DjBridgeSpec.seekKeepingMix(positionMs: Long): Long =
-    if (canJoinAfterSeek(positionMs) || positionMs > cueOutStartMs + SEEK_MARK_SLACK_MS) positionMs
+internal fun DjBridgeSpec.seekKeepingMix(positionMs: Long, markMs: Long): Long =
+    if (canJoinAfterSeek(positionMs) || positionMs > markMs + SEEK_MARK_SLACK_MS) positionMs
     else maxOf(preRollStartMs, cueOutStartMs - 1_200L).coerceAtLeast(0L)
 
 /** Un píxel de la barra de «Ahora suena» en una canción de 4 minutos. */

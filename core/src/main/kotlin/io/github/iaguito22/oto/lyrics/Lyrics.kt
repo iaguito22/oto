@@ -62,6 +62,13 @@ sealed interface Lyrics {
     data class Plain(val lines: List<String>, val source: String) : Lyrics
 }
 
+/** Sin letra < sin sincronizar < por líneas < palabra a palabra. */
+val Lyrics?.rank: Int get() = when (this) {
+    is Lyrics.Synced -> if (wordByWord) 3 else 2
+    is Lyrics.Plain -> 1
+    else -> 0
+}
+
 /** Lo que se busca: el título y el artista tal como los da YouTube, y la duración para no equivocarse de versión. */
 data class LyricsQuery(
     val id: String, val title: String, val artist: String, val album: String?, val durationMs: Long,

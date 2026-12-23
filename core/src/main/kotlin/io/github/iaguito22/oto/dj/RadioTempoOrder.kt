@@ -11,10 +11,8 @@ import kotlin.math.min
  * continuidad de tempo y clave.
  */
 object RadioTempoOrder {
-    /**
-     * Ventana de búsqueda de [reorder] genérico por rango entero.
-     */
-    const val LOOKAHEAD = 6
+    /** Cuántas se ordenan, siempre detrás de la siguiente (su mezcla ya se prepara). */
+    const val WINDOW = 8
 
     private const val TIGHT_STRETCH_PCT = 6.5
     private const val KEY_CLASH_STEPS = 4
@@ -22,25 +20,6 @@ object RadioTempoOrder {
     private const val MAX_POLISH_PASSES = 12
     /** Dos seguidas del mismo artista: peor que un tempo lejano (14), para no deshacer lo que separó el aleatorio. */
     private const val SAME_ARTIST_COST = 16.0
-
-    const val FITS = 0
-    const val FITS_KEY_CLASH = 1
-    const val UNKNOWN = 2
-    const val FAR = 3
-    const val OFF_VIBE = 4
-
-    /** Rango de una candidata tras otra: encaja en tempo y tono, solo en tempo, sin saber o lejos. */
-    fun rankOf(verdict: DjTempoMatch.TempoVerdict, harmony: Double?): Int = rankOf(verdict, harmony, vibeCompatible = true)
-
-    fun rankOf(verdict: DjTempoMatch.TempoVerdict, harmony: Double?, vibeCompatible: Boolean): Int {
-        val base = when {
-            verdict.fit == DjTempoMatch.TempoFit.Fits && (harmony ?: 1.0) >= DjTempoMatch.MIN_BEAT_MATCH_HARMONY -> FITS
-            verdict.fit == DjTempoMatch.TempoFit.Fits -> FITS_KEY_CLASH
-            verdict.fit == DjTempoMatch.TempoFit.Unknown || verdict.fit == DjTempoMatch.TempoFit.NotApplicable -> UNKNOWN
-            else -> FAR
-        }
-        return if (vibeCompatible) base else OFF_VIBE + base
-    }
 
     private fun camelotClash(a: AudioMetrics?, b: AudioMetrics?): Boolean {
         if (a == null || b == null || a.camelot.isBlank() || b.camelot.isBlank()) return false
@@ -225,18 +204,5 @@ object RadioTempoOrder {
             return ids
         }
         return List(n) { ids[seq[it] - 1] }
-    }
-
-    fun reorder(prevId: String, ids: List<String>, rank: (prev: String, id: String) -> Int): List<String> {
-        val left = ids.toMutableList()
-        val out = ArrayList<String>(ids.size)
-        var prev = prevId
-        while (left.isNotEmpty()) {
-            val pick = left.take(LOOKAHEAD).minBy { rank(prev, it) }
-            out += pick
-            left.remove(pick)
-            prev = pick
-        }
-        return out
     }
 }

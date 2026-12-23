@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -63,8 +65,8 @@ internal fun PanelIconButton(icon: ImageVector, label: String, size: Dp = 38.dp,
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val lit = hovered || focused && LocalKeyboardNav.current
-    val glow by animateFloatAsState(if (lit) 1f else 0f, tween(145), label = "panelButton")
-    val scale by animateFloatAsState(if (pressed) .9f else if (lit) 1.05f else 1f, spring(.55f, 700f), label = "panelButtonScale")
+    val glow by animateFloatAsState(if (lit) 1f else 0f, tween(90), label = "panelButton")
+    val scale by animateFloatAsState(if (pressed) .9f else if (lit) 1.05f else 1f, spring(.55f, 1100f), label = "panelButtonScale")
     val background = fill?.let { lerp(it, Color.White, .14f * glow) } ?: Color.White.copy(alpha = .10f + .08f * glow)
     Box(
         Modifier.size(size).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(background)
@@ -80,7 +82,23 @@ internal fun PanelIconButton(icon: ImageVector, label: String, size: Dp = 38.dp,
 
 /** El único botón de volver del escritorio: todas las pantallas usan este, para que no haya dos distintos. */
 @Composable
-internal fun BackButton(label: String = "Volver", onClick: () -> Unit) = PanelIconButton(MobileIcons.arrowBack, label, 34.dp, onClick = onClick)
+internal fun BackButton(label: String = "Volver", onClick: () -> Unit) {
+    val outset = LocalBackOutset.current
+    Box(if (outset > 0.dp) Modifier.layout { measurable, constraints ->
+        val button = measurable.measure(constraints)
+        val height = maxOf(button.height, BackRowHeight.roundToPx())
+        layout((button.width - outset.roundToPx()).coerceAtLeast(0), height) { button.place(-outset.roundToPx(), (height - button.height) / 2) }
+    } else Modifier) { PanelIconButton(MobileIcons.arrowBack, label, 34.dp, onClick = onClick) }
+}
+
+/**
+ * Cuánto se sale [BackButton] del margen izquierdo de la página. En «Una ventana», lo justo para quedar a la misma
+ * distancia del borde de arriba y del de la izquierda; el contenido conserva su margen. En el modo de varias ventanas, 0.
+ */
+internal val LocalBackOutset = staticCompositionLocalOf { 0.dp }
+
+/** Alto de la fila de [BackButton] en «Una ventana»: siempre el mismo, para que no suba ni baje según lo que lleve al lado. */
+internal val BackRowHeight = 36.dp
 
 /**
  * Tarjeta de la siguiente canción, con la mezcla que toca. Sin [active] es una fila normal, con la misma composición:
@@ -90,17 +108,17 @@ internal fun BackButton(label: String = "Volver", onClick: () -> Unit) = PanelIc
 @Composable
 internal fun NextUpCard(accent: Color, active: Boolean, expanded: Boolean, mix: DesktopPlayerConnection.NextMix?, modifier: Modifier = Modifier,
     song: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(17.dp)
-    val enter = fadeIn(tween(160)) + expandVertically(spring(.85f, 420f))
-    val exit = fadeOut(tween(90)) + shrinkVertically(tween(120))
+    val shape = RoundedCornerShape(16.dp)
+    val enter = fadeIn(tween(100)) + expandVertically(spring(.82f, 800f))
+    val exit = fadeOut(tween(70)) + shrinkVertically(tween(90))
     Column(modifier.fillMaxWidth().then(if (active) Modifier.clip(shape).background(accent.copy(alpha = .13f)).border(1.dp, accent.copy(alpha = .26f), shape) else Modifier)) {
         AnimatedVisibility(active && expanded, enter = enter, exit = exit) {
             Text("Siguiente", style = OtoType.label.copy(fontSize = 11.5.sp), color = lerp(accent, Color.White, .35f),
-                modifier = Modifier.padding(start = 12.dp, top = 9.dp))
+                modifier = Modifier.padding(start = 8.dp, top = 6.dp))
         }
-        Box(Modifier.padding(horizontal = if (active) 4.dp else 0.dp)) { song() }
+        song()
         AnimatedVisibility(active && expanded && mix != null, enter = enter, exit = exit) {
-            if (mix != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp).animateContentSize(spring(.82f, 480f))) {
+            if (mix != null) Box(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp).animateContentSize(spring(.8f, 900f))) {
                 if (mix.ready) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     val ink = lerp(accent, Color.White, .35f)
                     Icon(MobileIcons.transitionFade, null, Modifier.size(15.dp), tint = ink)

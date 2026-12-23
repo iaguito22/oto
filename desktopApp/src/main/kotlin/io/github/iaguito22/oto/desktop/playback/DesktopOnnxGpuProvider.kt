@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.openDownload
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtEpDevice
 import io.github.iaguito22.oto.OtoDirs
@@ -13,7 +14,6 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
@@ -287,7 +287,7 @@ internal object DesktopOnnxGpuProvider {
         try {
             if (!allowDownload()) return
             targetDir.parentFile?.mkdirs()
-            conn = openWithRedirects(NUPKG_URL)
+            conn = openDownload(NUPKG_URL, "el acelerador WebGPU")
             val digest = MessageDigest.getInstance("SHA-256")
             val buf = ByteArray(64 * 1024)
             conn.inputStream.use { input ->
@@ -341,28 +341,5 @@ internal object DesktopOnnxGpuProvider {
             runCatching { tmpZip.delete() }
             runCatching { if (staging.exists()) staging.deleteRecursively() }
         }
-    }
-
-    private fun openWithRedirects(initialUrl: String): HttpURLConnection {
-        var current = initialUrl
-        repeat(6) {
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "Oto/3.0")
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                check(!loc.isNullOrBlank()) { "Redirección sin destino ($code)" }
-                current = URL(URL(current), loc).toString()
-            } else {
-                check(code in 200..299) { "HTTP $code" }
-                return conn
-            }
-        }
-        error("Demasiadas redirecciones")
     }
 }

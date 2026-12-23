@@ -14,7 +14,6 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -42,27 +41,6 @@ class EarlyStartTest {
         assertTrue("con más bajado ya llega", canStartEarly(1_600_000, total, 100_000, dur))
         assertFalse("sin duración no se sabe", canStartEarly(400_000, total, 400, 0))
         assertFalse("ya está entera", canStartEarly(total, total, 4_000, dur))
-    }
-
-    @Test fun readingFollowsTheDownloadEvenThroughTheRename() = runBlocking {
-        val bytes = ByteArray(300_000) { (it * 31).toByte() }
-        val part = File(root, "x.part"); val target = File(root, "x.webm")
-        val growing = GrowingAudio(target, part)
-        val writer = Thread {
-            java.io.RandomAccessFile(part, "rw").use { raf ->
-                for (at in bytes.indices step 30_000) { raf.write(bytes, at, 30_000); growing.available = at + 30_000L; Thread.sleep(15) }
-            }
-            Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            growing.complete = true
-        }
-        part.createNewFile(); writer.start()
-        val out = ByteArrayOutputStream(); var starved = 0
-        assertTrue(growing.feed(out) { starved++ })
-        assertArrayEquals(bytes, out.toByteArray())
-        assertTrue(starved > 0)
-        writer.join()
-        growing.failed = true
-        assertFalse("una bajada cortada no es un final", growing.feed(ByteArrayOutputStream()) {})
     }
 
     // ---- Con el motor de verdad, en silencio
@@ -147,23 +125,24 @@ class EarlyStartTest {
         assertFalse(error.isCompleted)
     }
 
-    @Test fun mp4WithItsIndexAtTheEndWaitsForTheWholeFile() = runBlocking {
+    @Test fun mp4WithItsIndexAtTheEndStartsToo() = runBlocking {
         assumeTrue(canUseFfmpegPcm())
         val f = audio("a.m4a", "-c:a", "aac", "-b:a", "128k")
-        play(f, serve(f, 400_000), "mp4a")
+        play(f, serve(f, 250_000), "mp4a")
         position(400)
-        assertEquals(1f, engine.state.value.bufferedFraction)
+        assertTrue("todavía bajando", engine.state.value.bufferedFraction < 1f)
         assertFalse(error.isCompleted)
     }
 
     @Test fun aBrokenDownloadStopsWhereItWasAndIsNotTheEnd() = runBlocking {
         assumeTrue(canUseFfmpegPcm())
         val f = audio("a.webm", "-c:a", "libopus", "-b:a", "128k")
-        play(f, serve(f, 250_000, failAt = 500_000), "opus")
-        withTimeout(20_000) { error.await() }
+        // Lo ya bajado se oye entero antes de avisar: 20 s.
+        play(f, serve(f, 250_000, failAt = 220_000), "opus")
+        withTimeout(30_000) { error.await() }
         assertFalse(ended.isCompleted)
         assertFalse(engine.state.value.playing)
-        assertTrue("se sabe por dónde iba: ${engine.state.value.positionMs}", engine.state.value.positionMs in 200..5_000)
+        assertTrue("se sabe por dónde iba: ${engine.state.value.positionMs}", engine.state.value.positionMs in 18_000..21_000)
     }
 
     @Test fun aFastConnectionPlaysTheWholeFileAsAlways() = runBlocking {

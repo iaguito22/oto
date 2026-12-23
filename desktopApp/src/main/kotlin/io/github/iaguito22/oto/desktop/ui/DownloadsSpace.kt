@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.songCount
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -47,13 +48,13 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
         (lists.flatMap { it.songs } + songs).distinctBy { it.id }.filter { it.id in doneIds }
     }
     val totalBytes = remember(entries) { entries.values.sumOf { it.bytes } }
-    val pending = remember(entries) { entries.values.count { it.state == DesktopDownloads.State.Queued || it.state == DesktopDownloads.State.Downloading } }
+    val pending = remember(entries) { entries.values.count { it.error == null && (it.state == DesktopDownloads.State.Queued || it.state == DesktopDownloads.State.Downloading) } }
     val shuffle=rememberListShuffle(player,DOWNLOADS_ID)
     fun removeList(list:LocalPlaylist) {val key="list:${list.id}";if(key in hidden)return;hidden.add(key);workScope.launch{val result=withTimeoutOrNull(6000){snackbar.showSnackbar("Descarga de «${list.name}» quitada","Deshacer")};if(result!=SnackbarResult.ActionPerformed)prefs.setDownloadList(list.id,false);hidden.remove(key)}}
     fun removeSong(song:Heard) {val key="song:${song.id}";if(key in hidden)return;hidden.add(key);workScope.launch{val result=withTimeoutOrNull(6000){snackbar.showSnackbar("Descarga de «${song.title}» quitada","Deshacer")};if(result!=SnackbarResult.ActionPerformed)prefs.setDownloadSong(song,false);hidden.remove(key)}}
     val colors = LocalDesktopColors.current
     val accent = palette.primary
-    val failed = remember(entries) { entries.values.count { it.state == DesktopDownloads.State.Failed } }
+    val failed = remember(entries) { entries.values.count { it.error != null } }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingDockInset.current),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -99,48 +100,53 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
             if (lists.isNotEmpty()) item(key = "listsTitle") { DownloadHeading("Listas", lists.size) }
             items(lists, key = { "l:${it.id}" }) { list ->
                 val got = list.songs.count { it.id in doneIds }
-                val errors = list.songs.count { entries[it.id]?.state == DesktopDownloads.State.Failed }
+                val stuck = list.songs.filter { entries[it.id]?.error != null }
+                val errors = stuck.size
+                val offline = stuck.any { entries[it.id]?.error == LoadProblem.Offline }
                 val count = list.songs.size
                 DownloadRow({ onOpen(list.id) }) {
-                    PlaylistMosaic(list, accent, Modifier.size(50.dp), radius = 10.dp)
+                    PlaylistMosaic(list, accent, Modifier.size(50.dp), radius = RowRadius - 8.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(list.name, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(list.name, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(when {
                             count == 0 -> "Lista vacía"
                             got == count -> songCount(got)
+                            offline -> "${LoadProblem.Offline.title} · $got de $count"
                             errors > 0 -> "$got de $count · $errors sin descargar"
                             else -> "Descargando · $got de $count"
                         }, style = OtoType.rowSub, color = if (errors > 0) MaterialTheme.colorScheme.error else colors.textMuted)
                         if (got < count) DownloadProgress(got.toFloat() / count)
                     }
                     if (got == count && count > 0) Icon(MobileIcons.downloadDone, "Descargada", Modifier.size(18.dp), tint = accent)
+                    else if (errors > 0) TextButton(onClick = { stuck.forEach { downloads.retry(it.id) } }) { Text("Reintentar", style = OtoType.rowSub) }
                     HoverAction(MobileIcons.close, "Quitar descarga de ${list.name}", onClick = { removeList(list) }, tint = colors.textMuted)
                 }
             }
             if (lists.isNotEmpty() && songs.isNotEmpty()) item(key = "songsTitle") { DownloadHeading("Canciones", songs.size) }
             items(songs, key = { "s:${it.id}" }) { song ->
                 val entry = entries[song.id]
+                val problem = entry?.error
                 PlaylistContextMenu(songActions(song, null)) {
                     DownloadRow({ player.play(song.toSong()) }) {
-                        LibraryArt(song.artwork, Modifier.size(48.dp))
+                        LibraryArt(song.artwork, Modifier.size(48.dp).clip(rowArtShape(8.dp)), rounded = false)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(song.title, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(song.title, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = if (song.id == currentId) accent else colors.text)
-                            Text(song.artist, style = OtoType.rowSub, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (entry?.state == DesktopDownloads.State.Downloading) DownloadProgress(entry.progress)
+                            Text(song.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (entry?.state == DesktopDownloads.State.Downloading && problem == null) DownloadProgress(entry.progress)
                         }
                         if (song.id == currentId) Icon(MobileIcons.graphicEq, "Sonando", Modifier.size(17.dp), tint = accent)
-                        when (entry?.state) {
+                        if (problem != null) TextButton(onClick = { downloads.retry(song.id) }) { Text("Reintentar", style = OtoType.rowSub) }
+                        else when (entry?.state) {
                             DesktopDownloads.State.Done -> Icon(MobileIcons.downloadDone, "Descargada", Modifier.size(18.dp), tint = accent)
-                            DesktopDownloads.State.Failed -> TextButton(onClick = { downloads.retry(song.id) }) { Text("Reintentar", style = OtoType.rowSub) }
                             DesktopDownloads.State.Downloading -> Text("${(entry.progress * 100).toInt()} %", style = OtoType.rowSub, color = accent)
                             else -> Text("En cola", style = OtoType.rowSub, color = colors.textMuted)
                         }
                         HoverAction(MobileIcons.close, "Quitar descarga de ${song.title}", onClick = { removeSong(song) }, tint = colors.textMuted)
                     }
                 }
-                if (entry?.state == DesktopDownloads.State.Failed) Text(entry.error ?: "No se pudo descargar",
-                    style = OtoType.rowSub, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 68.dp, end = 8.dp))
+                if (problem != null) Text(problem.text,
+                    style = OtoType.rowSub, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 60.dp))
             }
             if (lists.isNotEmpty() || songs.isNotEmpty()) item(key = "clear") {
                 Box(Modifier.fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.Center) {
@@ -159,7 +165,7 @@ internal fun DownloadsSpace(player:DesktopPlayerConnection,prefs:Prefs,downloads
 
 @Composable
 private fun DownloadHeading(label: String, count: Int) {
-    Row(Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = OtoType.section)
         Text(count.toString(), style = OtoType.rowSub, color = LocalDesktopColors.current.textMuted)
@@ -171,7 +177,7 @@ private fun DownloadRow(onClick: () -> Unit, content: @Composable RowScope.() ->
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val colors = LocalDesktopColors.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+    Row(Modifier.bleed().fillMaxWidth().clip(RowShape)
         .background(if (hovered) colors.bgCardHover else androidx.compose.ui.graphics.Color.Transparent)
         .pointerHoverIcon(PointerIcon.Hand).clickable(interaction, null, onClick = onClick).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)

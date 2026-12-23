@@ -14,11 +14,7 @@ data class SeparatedStems(
 /** Estado del modelo local ONNX de separación vocal. */
 sealed interface StemModelState {
     data object NotInstalled : StemModelState
-    data class Downloading(
-        val progress: Float,
-        val bytesRead: Long,
-        val totalBytes: Long,
-    ) : StemModelState
+    data class Downloading(val progress: Float) : StemModelState
     data class Ready(val sizeBytes: Long) : StemModelState
     data class Error(val message: String) : StemModelState
 }
@@ -88,4 +84,26 @@ interface StemSeparator {
     fun unload() {}
 
     fun close()
+}
+
+/** Un separador que elige cómo se ejecuta el modelo y deja todo lo demás en [delegate]. */
+abstract class DelegatedStemSeparator : StemSeparator {
+    protected abstract val delegate: StemSeparator
+
+    override val isAvailable: Boolean get() = delegate.isAvailable
+    override val modelState: StateFlow<StemModelState> get() = delegate.modelState
+    override val msPerChunk: Long? get() = delegate.msPerChunk
+    override val lastTimingBreakdown: String? get() = delegate.lastTimingBreakdown
+    override fun hasCached(cacheKey: String, sampleRate: Int): Boolean = delegate.hasCached(cacheKey, sampleRate)
+
+    override suspend fun separate(stereoPcm: FloatArray, sampleRate: Int, cacheKey: String?, timeoutMs: Long): SeparatedStems? =
+        delegate.separate(stereoPcm, sampleRate, cacheKey, timeoutMs)
+
+    override suspend fun separateWithProgress(
+        stereoPcm: FloatArray, sampleRate: Int, cacheKey: String?, timeoutMs: Long, onChunkProgress: ((done: Int, total: Int) -> Unit)?,
+    ): SeparatedStems? = delegate.separateWithProgress(stereoPcm, sampleRate, cacheKey, timeoutMs, onChunkProgress)
+
+    override suspend fun warmUp() = delegate.warmUp()
+    override fun unload() = delegate.unload()
+    override fun close() = delegate.close()
 }

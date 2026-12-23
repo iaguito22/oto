@@ -69,7 +69,7 @@ internal object DesktopCache {
             if (!f.isFile) continue
             val mtime = f.lastModified()
             if (f.name.endsWith(".part")) {
-                if (nowMs - mtime >= STALE_PART_MS) runCatching { f.delete() }
+                if (nowMs - mtime >= STALE_PART_MS && !io.github.iaguito22.oto.desktop.playback.StreamedAudio.isPart(f)) runCatching { f.delete() }
                 continue
             }
             val len = f.length()

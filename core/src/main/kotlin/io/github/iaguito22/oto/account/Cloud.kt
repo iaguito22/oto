@@ -1,12 +1,18 @@
 package io.github.iaguito22.oto.account
 
 import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.pages.LibraryContinuationPage
+import com.metrolist.innertube.pages.LibraryPage
+import io.github.iaguito22.oto.FollowedArtist
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LIKED_ID
+import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.Prefs
+import io.github.iaguito22.oto.toFollowed
 import io.github.iaguito22.oto.toHeard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,17 +35,13 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
 import java.util.Base64
-import java.util.zip.Deflater
-import java.util.zip.Inflater
 
 /** Cómo va la copia: lo que se enseña en Tu cuenta. */
 sealed interface CloudState {
     data object Off : CloudState
     data class Working(val what: String) : CloudState
-    data class Done(val lists: Int, val at: Long) : CloudState
+    data class Done(val lists: Int) : CloudState
     data class Failed(val why: String) : CloudState
 }
 
@@ -55,9 +57,6 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
 
     /** Una lista ya subida: su id en YouTube, y el nombre, las canciones y la descripción tal y como se subieron. */
     private data class Synced(val yt: String, val name: String, val ids: List<String>, val meta: String?)
-
-    /** Una lista de Oto encontrada en la cuenta. */
-    private data class Found(val yt: String, val name: String, val meta: ListMeta, val described: Boolean)
 
     private data class Saved(val manifest: String?, val lists: Map<String, Synced>, val written: String?, val pending: Set<String> = emptySet())
 
@@ -79,7 +78,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         operation.withLock {
             try {
                 var saved = load()
-                val catalog = if(choice.imports.any { it!="LM" } || choice.exports.isNotEmpty()) available() else emptyList()
+                val catalog = if(choice.imports.any { it!="LM" && it!=YOUTUBE_ARTISTS_ID } || choice.exports.isNotEmpty()) available() else emptyList()
                 check(choice.exports.isEmpty() || catalog.isNotEmpty()) { "No se pudo comprobar el catálogo de YouTube Music. No se crearán listas hasta poder verificarlo." }
                 val local = prefs.playlists.first()
                 val requested = local.filter { it.id in choice.exports } + if(LIKED_ID in choice.exports) listOf(prefs.likedList.first().copy(name="Me gusta de Oto")) else emptyList()
@@ -96,6 +95,11 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 }
                 for(yt in choice.imports) {
                     if(yt=="LM") { restoreLikes(); continue }
+                    if(yt==YOUTUBE_ARTISTS_ID) {
+                        _state.value=CloudState.Working("Trayendo los artistas que sigues")
+                        prefs.addFollowed(accountArtists())
+                        continue
+                    }
                     val item=catalog.firstOrNull { it.id.removePrefix("VL")==yt } ?: error("Una lista seleccionada ya no está disponible. Actualiza la selección.")
                     _state.value=CloudState.Working("Importando «${item.title}»")
                     val tracks=songs(yt) ?: error("No se pudo leer «${item.title}»")
@@ -106,7 +110,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                     if(meta!=null) { saved=saved.copy(lists=saved.lists+(id to Synced(yt,item.title,tracks.map{it.id},meta.encode())));save(saved) }
                 }
                 prefs.setCloudSelection(choice.encode())
-                _state.value=if(choice.exports.isEmpty()) CloudState.Done(0,System.currentTimeMillis()) else CloudState.Working("Preparando las listas elegidas")
+                _state.value=if(choice.exports.isEmpty()) CloudState.Done(0) else CloudState.Working("Preparando las listas elegidas")
             } catch(e: Exception) { fail(e);throw e }
         }
     }
@@ -138,7 +142,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
     private fun fail(e: Throwable) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         Timber.w(e, "copia")
-        _state.value = CloudState.Failed(e.message ?: "Sin conexión")
+        _state.value = CloudState.Failed(e.message?.takeUnless { LoadProblem.isOffline(e) } ?: LoadProblem.Offline.title)
     }
 
     private suspend fun sync(choice: CloudSelection) {
@@ -189,7 +193,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
 
         // Mantener la copia existente sin borrar ni reescribir su índice global desde una
         // selección parcial. Cada lista exportada conserva sus metadatos recuperables.
-        _state.value = CloudState.Done(lists.size, System.currentTimeMillis())
+        _state.value = CloudState.Done(lists.size)
     }
 
     /** Importa los Me gusta de YouTube como una lista independiente de los de Oto. */
@@ -215,7 +219,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
 
     /** Tus listas de YouTube Music, página a página, hasta que [stop] diga basta. */
     private suspend fun library(stop: (PlaylistItem) -> Boolean) {
-        var page = YouTube.library(LIBRARY_PLAYLISTS).getOrThrow()
+        val page = YouTube.library(LIBRARY_PLAYLISTS).getOrThrow()
         var items = page.items
         var next = page.continuation
         while (true) {
@@ -224,18 +228,6 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
             val more = YouTube.libraryContinuation(c).getOrThrow()
             items = more.items
             next = more.continuation
-        }
-    }
-
-    /** Las listas de Oto de la cuenta: las que llevan su [ListMeta] en la descripción. */
-    private suspend fun scan(): List<Found> {
-        _state.value = CloudState.Working("Buscando tus listas")
-        val all = ArrayList<PlaylistItem>()
-        library { all += it; false }
-        return all.filter { it.title != MANIFEST_TITLE && it.id != "LM" }.mapNotNull { p ->
-            val yt = p.id.removePrefix("VL")
-            val raw = YouTube.browseRaw("VL$yt").getOrElse { Timber.w(it, "copia: leer %s", yt); return@mapNotNull null }
-            ListMeta.find(raw)?.let { Found(yt, p.title, it, described = true) }
         }
     }
 
@@ -271,6 +263,29 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         const val LIST_NOTE = OTO_LIST_NOTE
     }
 }
+
+/**
+ * Los artistas que sigue la cuenta, página a página. Si una falla, falla entero: a medias parecería que están todos.
+ * Solo lee: Oto nunca se suscribe ni quita suscripciones.
+ */
+internal suspend fun accountArtists(
+    first: suspend () -> Result<LibraryPage> = { YouTube.library(LIBRARY_ARTISTS) },
+    next: suspend (String) -> Result<LibraryContinuationPage> = { YouTube.libraryContinuation(it) },
+): List<FollowedArtist> {
+    val page = first().getOrThrow()
+    val items = page.items.toMutableList()
+    val seen = HashSet<String>()
+    var continuation = page.continuation
+    while (continuation != null && seen.add(continuation)) {
+        val more = next(continuation).getOrThrow()
+        items += more.items
+        continuation = more.continuation
+    }
+    return items.filterIsInstance<ArtistItem>().map { it.toFollowed() }
+}
+
+/** Las suscripciones. «FEmusic_library_corpus_track_artists» son otros: los de las canciones guardadas. */
+private const val LIBRARY_ARTISTS = "FEmusic_library_corpus_artists"
 
 /** La lista de la cuenta donde Oto guarda cómo tienes tus listas. Importar de YouTube Music la salta. */
 internal const val OTO_MANIFEST_TITLE = "Oto · copia de tus listas"
@@ -316,57 +331,6 @@ internal suspend fun importCloudPlaylist(prefs: Prefs, list: LocalPlaylist) {
     else prefs.restore(listOf(list),list.folder?.let { setOf(it) }.orEmpty(),emptySet(),emptySet())
 }
 
-/**
- * Lo que es de todas tus listas, comprimido para caber en una descripción (5000 caracteres; YouTube no deja «<» ni
- * «>», así que va en base64). Cada lista va por su [ref], no por su id entero: así caben cientos.
- *
- * La primera versión llevaba aquí cada lista entera ([old]) y con unas 45 ya no cabía; se sigue leyendo.
- */
-internal data class Manifest(
-    val order: List<String>,
-    val folders: Set<String>,
-    val pinned: Set<String>,
-    val flipped: Set<String>,
-    val old: List<Entry> = emptyList(),
-) {
-    data class Entry(val id: String, val yt: String, val name: String, val folder: String?, val from: String?)
-
-    fun encode(): String {
-        val json = JSONObject()
-            .put("v", 2)
-            .put("o", order.joinToString(""))
-            .put("folders", JSONArray(folders.sorted()))
-            .put("pinned", JSONArray(pinned.sorted()))
-            .put("flip", JSONArray(flipped.sorted()))
-            .toString()
-        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(deflate(json.toByteArray()))
-    }
-
-    companion object {
-        const val PREFIX = "oto1:"
-        private const val REF = 8
-
-        /** Lo justo del id de una lista para distinguirla de las demás (48 bits de su hash). */
-        fun ref(id: String): String =
-            Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(id.toByteArray())).take(REF)
-
-        fun decode(s: String): Manifest? = runCatching {
-            val o = JSONObject(inflate(Base64.getUrlDecoder().decode(s.removePrefix(PREFIX))).toString(Charsets.UTF_8))
-            fun set(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).mapTo(HashSet()) { a.getString(it) } }.orEmpty()
-            val old = o.optJSONArray("l")?.let { l ->
-                (0 until l.length()).map { i ->
-                    val e = l.getJSONObject(i)
-                    Entry(e.getString("i"), e.getString("y"), e.optString("n"), e.optString("d").ifEmpty { null }, e.optString("f").ifEmpty { null })
-                }
-            }.orEmpty()
-            Manifest(
-                if (old.isNotEmpty()) old.map { ref(it.id) } else o.optString("o").chunked(REF),
-                set("folders"), set("pinned"), set("flip"), old,
-            )
-        }.onFailure { Timber.w(it, "copia: descripción ilegible") }.getOrNull()
-    }
-}
-
 /** Lo que YouTube no sabe de una lista: su id en Oto, su carpeta y de dónde vino. Va en su descripción. */
 internal data class ListMeta(val id: String, val folder: String?, val from: String?) {
     fun encode(): String {
@@ -385,26 +349,4 @@ internal data class ListMeta(val id: String, val folder: String?, val from: Stri
             }.onFailure { Timber.w(it, "copia: lista ilegible") }.getOrNull()
         }
     }
-}
-
-private fun deflate(bytes: ByteArray): ByteArray {
-    val d = Deflater(Deflater.BEST_COMPRESSION).apply { setInput(bytes); finish() }
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!d.finished()) out.write(buf, 0, d.deflate(buf))
-    d.end()
-    return out.toByteArray()
-}
-
-private fun inflate(bytes: ByteArray): ByteArray {
-    val inf = Inflater().apply { setInput(bytes) }
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!inf.finished()) {
-        val n = inf.inflate(buf)
-        if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
-        out.write(buf, 0, n)
-    }
-    inf.end()
-    return out.toByteArray()
 }

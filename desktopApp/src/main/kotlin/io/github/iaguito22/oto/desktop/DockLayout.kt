@@ -15,7 +15,8 @@ internal data class DockGroup(
     val restored: MutableMap<DockId, DockRect> = mutableMapOf(),
     val beforeAttach: MutableMap<DockId, Map<DockId, Int>> = mutableMapOf()
 )
-internal data class DockHome(val rect: DockRect, val siblings: List<DockId>, val index: Int)
+/** Dónde vuelve a abrirse una ventana. [free]: aún no se ha abierto nunca y busca un hueco; al cerrarla ya se recuerda su sitio. */
+internal data class DockHome(val rect: DockRect, val siblings: List<DockId>, val index: Int, val free: Boolean = false)
 internal data class DockCandidate(val moving: DockId, val target: DockId, val before: Boolean)
 
 /**
@@ -38,6 +39,8 @@ internal class DockLayout {
     val bounds = mutableMapOf<DockId, DockRect>()
     val groups = mutableListOf<DockGroup>()
     val homes = mutableMapOf<DockId, DockHome>()
+    /** El sitio que tenía el reproductor unido a las demás antes de pasar a Horizontal o Vertical ([switchPlayerForm]). */
+    var playerHome: DockHome? = null
     /** Orden relativo recordado de todas las ventanas, también las cerradas, para reabrirlas en su sitio. */
     val memory = mutableListOf<DockId>()
     internal fun rememberOrder(members: List<DockId>) {
@@ -73,6 +76,12 @@ internal class DockLayout {
     private fun elect(g: DockGroup) {
         if (g.members.isNotEmpty()) g.leader = g.members.maxBy { it.rank }
     }
+    /** Recoloca el grupo sin mover su ventana principal. */
+    private fun flowFromLeader(g: DockGroup) {
+        val chief = bounds.getValue(g.leader)
+        flow(g, chief.x - g.members.take(g.members.indexOf(g.leader)).sumOf { bounds.getValue(it).width }, chief.y, chief.height)
+    }
+
     private fun flow(g: DockGroup, x: Int, y: Int, height: Int) {
         var next = x
         g.members.forEach { id ->
@@ -179,9 +188,7 @@ internal class DockLayout {
         carried.forEach { bounds[it] = old.getValue(it) }
         flow(detached, start.x, start.y, old.getValue(id).height.coerceAtLeast(carried.maxOf { minHeight(it) }))
         if (g.maximized) fit(g) else {
-            val chief=bounds.getValue(g.leader)
-            val start=chief.x-g.members.take(g.members.indexOf(g.leader)).sumOf { bounds.getValue(it).width }
-            flow(g,start,chief.y,chief.height)
+            flowFromLeader(g)
         }
         changed()
     }
@@ -317,17 +324,50 @@ internal class DockLayout {
                 }
                 fit(g)
             } else {
-                val chief=bounds.getValue(g.leader)
-                val start=chief.x-g.members.take(g.members.indexOf(g.leader)).sumOf { bounds.getValue(it).width }
-                flow(g,start,chief.y,chief.height)
+                flowFromLeader(g)
             }
         }
         changed()
     }
+    /**
+     * Un hueco de [area] que no tape las demás ventanas, ni donde irán las que aún no se han abierto. Prueba a hacerla
+     * más baja antes que a taparlas; si no cabe en ninguna parte, tapa la Biblioteca antes que la Letra o el Reproductor.
+     */
+    private fun freeSpot(id: DockId, wanted: DockRect, area: DockRect): DockRect {
+        val gap = 12
+        val taken = bounds.filterKeys { it != id }.map { (other, r) -> r to weight(other) * 2 }.toMutableList()
+        homes.forEach { (other, h) -> if (other != id && other !in bounds) taken += h.rect to weight(other) }
+        // Al abrir la Biblioteca o la Letra, el conjunto se corre a los lados: mejor fuera de su franja, y nunca a la
+        // derecha de la Biblioteca, que es donde acaba el reproductor.
+        bounds[DockId.Player]?.let { player ->
+            if (listOf(DockId.Library, DockId.Lyrics).any { it != id && it !in bounds && it in homes }) taken += player.copy(x = area.x, width = area.width) to 1
+            homes[DockId.Library]?.takeIf { DockId.Library !in bounds }?.let { taken += player.copy(x = it.rect.x + it.rect.width) to weight(DockId.Player) }
+        }
+        val width = wanted.width.coerceAtMost(area.width)
+        fun overlap(r: DockRect) = taken.sumOf { (o, w) ->
+            val across = minOf(r.x + r.width, o.x + o.width) - max(r.x, o.x)
+            val down = minOf(r.y + r.height, o.y + o.height) - max(r.y, o.y)
+            if (across <= 0 || down <= 0) 0L else across.toLong() * down * w
+        }
+        fun spots(height: Int): List<DockRect> {
+            val xs = taken.flatMap { (o, _) -> listOf(o.x - width - gap, o.x, o.x + o.width - width, o.x + o.width + gap) } + (area.x + gap) + (area.x + area.width - width - gap)
+            val ys = taken.flatMap { (o, _) -> listOf(o.y - height - gap, o.y, o.y + o.height + gap) } + (area.y + gap) + (area.y + area.height - height - gap)
+            return xs.distinct().filter { it >= area.x && it + width <= area.x + area.width }
+                .flatMap { x -> ys.distinct().filter { it >= area.y && it + height <= area.y + area.height }.map { DockRect(x, it, width, height) } }
+        }
+        // Entre los que sirven igual, el más a la derecha y centrado: lejos de la Letra.
+        val order = compareBy<DockRect> { overlap(it) }.thenByDescending { it.x }.thenBy { abs(it.y + it.height / 2 - area.y - area.height / 2) }
+        val full = wanted.height.coerceAtMost(area.height)
+        val heights = generateSequence(full) { it - 40 }.takeWhile { it >= max(minHeight(id), 300) }.toList().ifEmpty { listOf(full) }
+        for (height in heights) spots(height).minWithOrNull(order)?.takeIf { overlap(it) == 0L }?.let { return it }
+        return spots(full).minWithOrNull(order) ?: wanted
+    }
+    private fun weight(id: DockId) = if (id == DockId.Library) 1 else 10
+
     fun open(id: DockId, origin: DockId?, area: DockRect): Boolean {
         if (id in bounds) return true
         val home = homes[id]
-        val rect = home?.rect ?: DockRect(area.x + 40, area.y + 40, id.defaultWidth, if(id == DockId.Library) 740 else 580)
+        val rect = home?.let { if (it.free) freeSpot(id, it.rect, area) else it.rect } ?: DockRect(area.x + 40, area.y + 40, id.defaultWidth, if(id == DockId.Library) 740 else 580)
         create(id, rect.copy(width = rect.width.coerceIn(minWidth(id), max(area.width,minWidth(id))),
             height = rect.height.coerceIn(minHeight(id), max(area.height,minHeight(id)))))
         val siblings = home?.siblings

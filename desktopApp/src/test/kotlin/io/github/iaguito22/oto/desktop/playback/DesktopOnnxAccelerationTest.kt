@@ -8,21 +8,23 @@ import org.junit.Test
 class DesktopOnnxAccelerationTest {
 
     @Test
-    fun beatModelScalesWorkersAndIntraThreadsCleanlyAcrossCpuSizes() {
+    fun beatModelRunsOnOurLowPriorityThreadsOnly() {
         assertEquals(1, DesktopOnnxBeatModel.computeWorkers(2))
-        assertEquals(1, DesktopOnnxBeatModel.computeIntraThreads(2))
-
         assertEquals(1, DesktopOnnxBeatModel.computeWorkers(4))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(4))
-
+        assertEquals("i5-9600K: 6 núcleos sin HT", 1, DesktopOnnxBeatModel.computeWorkers(6))
         assertEquals(2, DesktopOnnxBeatModel.computeWorkers(8))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(8))
-
-        assertEquals(2, DesktopOnnxBeatModel.computeWorkers(16))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(16))
-
         assertEquals(2, DesktopOnnxBeatModel.computeWorkers(32))
-        assertEquals(2, DesktopOnnxBeatModel.computeIntraThreads(32))
+        // Con más de uno, ONNX crea hilos nativos a prioridad normal.
+        assertEquals(1, DesktopOnnxBeatModel.INTRA_THREADS)
+    }
+
+    @Test
+    fun cpuStemsLeaveMostOfTheProcessorFree() {
+        assertEquals(2, DesktopOnnxStemSeparator.cpuThreads(4))
+        assertEquals("i5-9600K: 6 núcleos sin HT", 2, DesktopOnnxStemSeparator.cpuThreads(6))
+        assertEquals(2, DesktopOnnxStemSeparator.cpuThreads(8))
+        assertEquals(4, DesktopOnnxStemSeparator.cpuThreads(16))
+        assertEquals(4, DesktopOnnxStemSeparator.cpuThreads(32))
     }
 
     @Test

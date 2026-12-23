@@ -76,6 +76,12 @@ class SinglePanelUiTest {
         sendPointerEvent(PointerEventType.Release, Offset(x, y), buttons = PointerButtons(), button = PointerButton.Primary)
     private fun ImageComposeScene.click(x: Float, y: Float) { move(x, y); press(x, y); pass(32); release(x, y); pass(64) }
 
+    private fun ImageComposeScene.rightClick(x: Float, y: Float) {
+        move(x, y)
+        sendPointerEvent(PointerEventType.Press, Offset(x, y), buttons = PointerButtons(isSecondaryPressed = true), button = PointerButton.Secondary); pass(32)
+        sendPointerEvent(PointerEventType.Release, Offset(x, y), buttons = PointerButtons(), button = PointerButton.Secondary); pass(64)
+    }
+
     private class Panel {
         var queue by mutableStateOf(listOf(
             QueueEntry(1, "q1", "LOVELY DRILL", "DRILL GATES", null), QueueEntry(2, "q2", "So Damn Dangerous", "Dea Matrona", null),
@@ -85,7 +91,7 @@ class SinglePanelUiTest {
         var saved by mutableStateOf(true)
         var context by mutableStateOf<String?>("Todo")
         var remote by mutableStateOf<String?>(null)
-        var played = -1; var saves = 0; var folds = 0; var sources = 0
+        var played = -1; var saves = 0; var folds = 0; var sources = 0; var menus = 0
         fun move(from: Int, to: Int) {
             val list = queue.toMutableList()
             list.add(list.indexOfFirst { it.index == to }, list.removeAt(list.indexOfFirst { it.index == from }))
@@ -97,10 +103,10 @@ class SinglePanelUiTest {
         val accent = Color(0xFFA996DC)
         Themed {
             val now = NowPlaying("now", "I'm Only a Fool for You", "Dybbukk", artwork = art("eye"), playing = true)
-            NowPlayingPanel(Modifier.fillMaxSize(), true, accent, now, p.context, false, false, { 0f }, "OPUS · 131 kbps · 48 kHz",
+            NowPlayingPanel({ width.dp }, width.dp, accent, now, p.context, false, false, { 0f }, "OPUS · 131 kbps · 48 kHz",
                 MixPrepStateMachine.resolve(p.mix), p.remote, onSource = { p.sources++ }, onTrack = {}, onArtist = { _, _ -> },
                 onToggle = { p.folds++ }, saved = p.saved, onSave = { p.saves++ }, djQueue = false,
-                coverMenu = { listOf(ContextMenuItem("Guardar en…") {}, ContextMenuItem("Copiar enlace") {}) }) { list, header ->
+                coverMenu = { p.menus++; listOf(ContextMenuItem("Guardar en…") {}, ContextMenuItem("Copiar enlace") {}) }) { list, header ->
                 QueuePane(p.queue.map { it.copy(artwork = art(it.id)) }, "now", false, false, ArtworkPalette(primary = accent), {}, {}, p::move,
                     { i -> p.queue = p.queue.filter { it.index != i } }, { p.queue = emptyList() }, { p.played = it },
                     currentIndex = 0, wholeTracks = p.whole, onWholeTracks = { p.whole = it }, nextMix = p.mix, refined = true,
@@ -122,7 +128,9 @@ class SinglePanelUiTest {
             s.shot("1-panel")
             s.click(30f, 32f); assertEquals("plegar", 1, p.folds)
             s.click(337f, 430f); assertEquals("guardar", 1, p.saves)
-            s.click(290f, 430f); s.shot("2-menu-cancion"); s.click(20f, 700f)
+            s.click(290f, 430f); assertEquals("sin botón de opciones", 0, p.menus)
+            s.rightClick(185f, 200f); assertEquals("clic derecho en la carátula", 1, p.menus); s.click(20f, 700f)
+            s.rightClick(100f, 430f); assertEquals("clic derecho en el título", 2, p.menus); s.shot("2-menu-cancion"); s.click(20f, 700f)
         } finally { s.close() }
         for ((w, h) in listOf(280 to 620, 480 to 900)) {
             val t = scene(Panel(), w, h)
@@ -139,7 +147,7 @@ class SinglePanelUiTest {
         for ((width, liked) in listOf(240 to songs, 72 to songs, 241 to emptyList())) {
             val s = ImageComposeScene(width, 320, Density(1f)) {
                 Themed {
-                    SingleLibraryRail(width.dp, Color(0xFFA996DC), 0, null, LocalPlaylist(LIKED_ID, "Me gusta", liked), lists, emptySet(), emptyList(), false,
+                    SingleLibraryRail({ width.dp }, width.dp, Color(0xFFA996DC), 0, null, LocalPlaylist(LIKED_ID, "Me gusta", liked), lists, emptySet(), emptyList(), false,
                         {}, {}, {}, { _, _ -> }, { CollectionPlayback.Start }, {})
                 }
             }

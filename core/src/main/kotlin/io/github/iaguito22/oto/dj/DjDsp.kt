@@ -55,6 +55,12 @@ class TpdfDither(seed: Int = 0x12345678) {
  * o mono normalizado en `[-1f, 1f]`.
  */
 object DjDsp {
+    /** Quién reparte el trabajo entre núcleos. El PC pone uno propio y más pequeño, para no quitarle CPU al audio. */
+    @Volatile var pool: Lazy<java.util.concurrent.ForkJoinPool> = lazy { java.util.concurrent.ForkJoinPool.commonPool() }
+
+    /** Prioridad de los hilos que analizan y separan voces. En el PC, la normal: ver `PrepWork`. */
+    @Volatile var threadPriority = Thread.NORM_PRIORITY - 2
+
     const val DJ_SAMPLE_RATE = 48_000
 
     fun dbToLin(db: Double): Double = 10.0.pow(db / 20.0)
@@ -505,7 +511,7 @@ object DjDsp {
             runRange(0, count, out, norm, 0)
         } else {
             class Part(val frameFrom: Int, val partOut: FloatArray, val partNorm: FloatArray)
-            val pool = java.util.concurrent.ForkJoinPool.commonPool()
+            val pool = pool.value
             val tasks = ArrayList<java.util.concurrent.ForkJoinTask<Part>>(workers)
             for (w in 0 until workers) {
                 val tFrom = (w * count) / workers
@@ -648,7 +654,7 @@ object DjDsp {
         if (workers <= 1) {
             runResampleRange(0, outFrames)
         } else {
-            val pool = java.util.concurrent.ForkJoinPool.commonPool()
+            val pool = pool.value
             val tasks = ArrayList<java.util.concurrent.ForkJoinTask<*>>(workers)
             for (w in 0 until workers) {
                 val from = (w * outFrames) / workers

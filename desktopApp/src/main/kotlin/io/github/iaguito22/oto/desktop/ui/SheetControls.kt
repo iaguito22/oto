@@ -7,9 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,7 +31,6 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.desktop.LocalHoverEpoch
@@ -45,7 +42,6 @@ internal fun SheetCircleIconButton(
     tooltip: String,
     active: Boolean,
     accent: Color,
-    badge: String? = null,
     onClick: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
@@ -73,29 +69,15 @@ internal fun SheetCircleIconButton(
             .pointerHoverIcon(PointerIcon.Hand)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (badge != null) 12.dp else 0.dp),
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = tooltip,
-                tint = if (active) accent else if (hovered) Color.White else Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.size(18.dp),
-            )
-            if (badge != null) {
-                Text(
-                    text = badge,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (active) accent else Color.White.copy(alpha = 0.85f),
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = tooltip,
+            tint = if (active) accent else if (hovered) Color.White else Color.White.copy(alpha = 0.72f),
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

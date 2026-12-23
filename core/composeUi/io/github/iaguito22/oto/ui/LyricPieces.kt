@@ -1,5 +1,16 @@
 package io.github.iaguito22.oto.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +46,9 @@ import kotlin.math.sin
 
 private const val GAP_MS = 6000L
 private const val GAP_INTRO_MS = 3500L
+
+/** Lo que tarda la pronunciación en desplegarse. */
+internal const val ROM_MS = 420
 
 /** El reloj de la letra: la posición del reproductor interpolada por fotograma, para que nada vaya a saltos. */
 @Stable
@@ -154,6 +168,60 @@ private fun graphemes(text: String): IntArray {
 }
 
 internal class PieceBoxes(val left: FloatArray, val top: FloatArray, val width: FloatArray, val height: FloatArray)
+
+/** El sitio de cada trozo de [pieces] dentro de la palabra ya medida. */
+internal fun boxesOf(pieces: List<Piece>, layout: TextLayoutResult): PieceBoxes {
+    val first = pieces.map { layout.getBoundingBox(it.from) }
+    return PieceBoxes(
+        left = FloatArray(pieces.size) { first[it].left },
+        top = FloatArray(pieces.size) { first[it].top },
+        width = FloatArray(pieces.size) { k ->
+            val p = pieces[k]
+            (if (p.to - 1 == p.from) first[k].right else layout.getBoundingBox(p.to - 1).right) - first[k].left
+        },
+        height = FloatArray(pieces.size) { first[it].height },
+    )
+}
+
+/** Cuánto ha saltado (0..1, con rebote) un trozo que empieza en [start] de una palabra que se suelta en [hold]. */
+internal fun riseOf(t: Long, start: Long, hold: Long): Float {
+    if (t < start) return 0f
+    val ud = (hold - start).coerceIn(120, 420)
+    val up = if (t < start + ud) Overshoot.transform((t - start) / ud.toFloat()) else 1f
+    return up * if (t > hold) 1f - EaseOutExpo.transform(((t - hold) / 900f).coerceIn(0f, 1f)) else 1f
+}
+
+/** El brillo de una línea según a cuántas está de la que suena (negativo: ya pasó). */
+internal fun lineAlpha(dist: Int): Float = when {
+    dist == 0 -> 1f
+    dist < 0 -> 0.34f
+    dist == 1 -> 0.62f
+    dist == 2 -> 0.42f
+    dist == 3 -> 0.3f
+    else -> 0.24f
+}
+
+/** Al abrir la letra las líneas suben en cascada desde la activa ([order]: su turno; null, ya en su sitio). */
+@Composable
+internal fun rememberLineEnter(order: Int?): Animatable<Float, AnimationVector1D> {
+    val enter = remember { Animatable(if (order == null) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (order == null) return@LaunchedEffect
+        delay(30L + 70L * order.coerceIn(0, 6))
+        enter.animateTo(1f, tween(820, easing = EaseOutExpo))
+    }
+    return enter
+}
+
+/** La pronunciación se despliega (o se pliega) bajo su línea, en vez de aparecer de golpe. */
+@Composable
+internal fun RomanReveal(shown: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        shown,
+        enter = expandVertically(tween(ROM_MS, easing = EaseOutQuart), expandFrom = Alignment.Top) + fadeIn(tween(ROM_MS, delayMillis = ROM_MS / 4)),
+        exit = shrinkVertically(tween(ROM_MS, easing = EaseOutQuart), shrinkTowards = Alignment.Top) + fadeOut(tween(ROM_MS / 2)),
+    ) { content() }
+}
 
 /** Hasta dónde llega el relleno dentro del trozo, en px: el progreso repartido por letras según su peso. */
 internal fun fillX(f: Float, weights: FloatArray, weightSum: Float, layout: TextLayoutResult, width: Float): Float {

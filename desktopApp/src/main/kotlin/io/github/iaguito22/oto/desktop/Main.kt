@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.desktop.ui.ArtworkLoader
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
@@ -19,6 +20,7 @@ import io.github.iaguito22.oto.dj.YouTubeCatalog
 import io.github.iaguito22.oto.importer.Importer
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.InnerTubeXPlayer
+import io.github.iaguito22.oto.playback.VisitorIdentity
 import io.github.iaguito22.oto.ui.menu.MenuController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +32,13 @@ import java.io.File
 import java.util.Locale
 
 @OptIn(ExperimentalComposeUiApi::class)
-fun main() {
+fun main(args: Array<String>) {
     // Skiko usa su propia GPU (Direct3D12/OpenGL); Java2D D3D9 cargaba un segundo driver AMD (~28 MB + hilo D3D Screen Updater 10 Hz) sin uso.
     if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
         if (System.getProperty("sun.java2d.d3d") == null) System.setProperty("sun.java2d.d3d", "false")
         if (System.getProperty("sun.java2d.noddraw") == null) System.setProperty("sun.java2d.noddraw", "true")
+        // Todo lo dibuja Compose: sin esto AWT recorta el lienzo a la ventana con una región nueva en cada tamaño (ver WindowSurface).
+        if (System.getProperty("sun.awt.disableMixing") == null) System.setProperty("sun.awt.disableMixing", "true")
     }
     // DJ Club largo: si este proceso es el renderizador aparte, hace el puente y sale sin abrir Oto.
     LongBridgeWorker.runIfAsked()
@@ -49,7 +53,7 @@ fun main() {
         application { DockHarness() }
         return
     }
-    val instance = DesktopInstance.acquire() ?: return
+    val instance = JavaMode.start(RamSaverState.active.value, args, DesktopInstance::acquire) ?: return
     Runtime.getRuntime().addShutdownHook(Thread { instance.close() })
     ErrorLog.install()
     // Consola y, además, las mezclas y el DJ en `mix.log` (carpeta de datos; el instalado no tiene consola).
@@ -65,6 +69,7 @@ fun main() {
     )
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    appScope.launch { io.github.iaguito22.oto.desktop.ui.MobileIcons.warm() }
     val existingProfile = File(OtoDirs.filesDir, "datastore/oto.preferences_pb").isFile
     val prefs = Prefs(vault = LibraryVault.default)
     appScope.launch(Dispatchers.IO) { LibraryVault.default.keepDaily(prefs) }
@@ -76,7 +81,8 @@ fun main() {
     val djCatalog = YouTubeCatalog(File(OtoDirs.cacheDir, "dj"))
     val lyricsDir = File(OtoDirs.cacheDir, "lyrics")
     val lyricsStore = LyricsStore(lyricsDir, io.github.iaguito22.oto.lyrics.LyricsChoices(File(OtoDirs.filesDir, "letras.json"), legacy = File(lyricsDir, "desfases.json")))
-    val downloads = DesktopDownloads(prefs, appScope)
+    val downloads = DesktopDownloads(prefs, appScope, fetchCover = { ArtworkLoader.download(it) })
+    ArtworkLoader.saved = downloads.covers::file
     downloads.start()
     val player = DesktopPlayerConnection(prefs, plays, djCatalog, lyricsStore, downloads, appScope)
     val resume = io.github.iaguito22.oto.desktop.playback.DesktopResume(player, OtoDirs.filesDir, appScope).also { it.start() }
@@ -85,23 +91,10 @@ fun main() {
     io.github.iaguito22.oto.desktop.playback.VisualsBridge.attach(player)
     val menu = MenuController(appScope)
 
-    if (account.restore() == null) {
-        val visitor = OtoDirs.keyValue("oto_visitor")
-        val saved = visitor.getString("visitorData", null)
-        if (saved != null) {
-            YouTube.visitorData = saved
-        } else {
-            appScope.launch(Dispatchers.IO) {
-                YouTube.visitorData()
-                    .onSuccess {
-                        // La sesión puede haber llegado entre medias (el llavero tardó en abrirse).
-                        if (account.session.value == null) YouTube.visitorData = it
-                        visitor.putString("visitorData", it)
-                    }
-                    .onFailure { Timber.w(it, "No se pudo pedir visitorData en Desktop") }
-            }
-        }
-    }
+    val visitorFile = OtoDirs.keyValue("oto_visitor")
+    val visitor = VisitorIdentity(load = { visitorFile.getString("visitorData", null) }, save = { visitorFile.putString("visitorData", it) })
+    InnerTubeXPlayer.visitor = visitor
+    if (account.restore() == null) visitor.start(appScope)
     cloud.start()
     appScope.launch(Dispatchers.IO) { DesktopCache.cleanStartupCache(OtoDirs.cacheDir) }
 

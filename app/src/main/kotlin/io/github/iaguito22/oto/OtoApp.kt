@@ -29,6 +29,7 @@ import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.Downloads
 import io.github.iaguito22.oto.playback.InnerTubeXPlayer
 import io.github.iaguito22.oto.playback.PlayerConnection
+import io.github.iaguito22.oto.playback.VisitorIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -133,16 +134,13 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         // Con cuenta, su sesión. Sin visitorData, YouTube responde como a un visitante nuevo en cada petición y las
         // recomendaciones salen peores; y sin él no hay cliente que dé el audio. Se guarda: pedirlo cada vez al abrir
         // fallaba con poca cobertura (InnerTubeX le da 15 s) y entonces no sonaba nada.
-        if (account.restore() == null) {
-            val visitor = getSharedPreferences("oto_visitor", MODE_PRIVATE)
-            val saved = visitor.getString("visitorData", null)
-            if (saved != null) YouTube.visitorData = saved
-            else scope.launch(Dispatchers.IO) {
-                YouTube.visitorData()
-                    .onSuccess { YouTube.visitorData = it; visitor.edit().putString("visitorData", it).apply() }
-                    .onFailure { Timber.w(it, "No se pudo pedir visitorData") }
-            }
-        }
+        val visitorPrefs = getSharedPreferences("oto_visitor", MODE_PRIVATE)
+        val visitor = VisitorIdentity(
+            load = { visitorPrefs.getString("visitorData", null) },
+            save = { visitorPrefs.edit().putString("visitorData", it).apply() },
+        )
+        InnerTubeXPlayer.visitor = visitor
+        if (account.restore() == null) visitor.start(scope)
         widgets.start()
         // El servicio pausa lo de aquí; si lo que suena es el ordenador, se le pide a él.
         scope.launch(Dispatchers.Main) { sleepTimer.expired.collect { player.pauseRemote() } }
@@ -156,7 +154,7 @@ class OtoApp : Application(), SingletonImageLoader.Factory {
         }
         cloud.start()
         downloads.start(scope)
-        scope.launch(Dispatchers.IO) { Storage.trimDj(File(cacheDir, "dj")) }
+        scope.launch(Dispatchers.IO) { OtoDirs.trimDj() }
     }
 
     // Las carátulas, con tope de RAM (7 % del largeHeap ≈ 28-36 MB) y disco (ver [Storage]).

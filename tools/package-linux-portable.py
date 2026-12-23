@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import tarfile
 import time
 import zipfile
@@ -56,11 +57,16 @@ def add_link(tar, name, target):
     info.type, info.linkname, info.mode, info.mtime = tarfile.SYMTYPE, target, 0o777, stamp
     tar.addfile(info)
 
+# Las mismas opciones de Java que el MSI y el DEB.
+java_options = [line.strip() for line in (repo / 'desktopApp/packaging/java-options.txt').read_text(encoding='utf-8').splitlines()]
+java_options = [line for line in java_options if line and not line.startswith('#')]
+if not java_options or any(not re.fullmatch(r'-[\w.:+=-]+', line) for line in java_options):
+    raise SystemExit('java-options.txt: vacio o con caracteres que el lanzador no admite')
 launcher = b'''#!/bin/sh
 SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$SELF")/.." && pwd)"
-exec "$ROOT/runtime/bin/java" -Dcompose.application.configure.swing.globals=true -Dcompose.application.resources.dir="$ROOT/app/resources" -cp "$ROOT/app/*" io.github.iaguito22.oto.desktop.MainKt "$@"
-'''
+exec "$ROOT/runtime/bin/java" @OPCIONES@ -Doto.launcher="$SELF" -Dcompose.application.configure.swing.globals=true -Dcompose.application.resources.dir="$ROOT/app/resources" -cp "$ROOT/app/*" io.github.iaguito22.oto.desktop.MainKt "$@"
+'''.replace(b'@OPCIONES@', ' '.join(java_options).encode())
 desktop = b'''[Desktop Entry]
 Type=Application
 Name=Oto

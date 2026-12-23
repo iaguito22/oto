@@ -325,46 +325,6 @@ internal class StereoBandFilter(
         }
     }
 
-    /** Procesa `[startByte, byteCount)` de [buffer] (por tramos, para aplicar un cambio programado a mitad de bloque). */
-    fun processPcm16(buffer: ByteArray, byteCount: Int, bands: MixBands, masterGain: Float, inputScale: Float = 1f, startByte: Int = 0) {
-        val state = prepareBlock(bands, masterGain)
-        val limit = byteCount - (byteCount % 4)
-        var i = startByte - (startByte % 4)
-        val normScale = inputScale / 32_767f
-        if (state.neutral) {
-            if (state.gainStable) {
-                val totalGain = curMaster * curOverall * inputScale
-                if (abs(totalGain - 1f) <= 0.0005f) return
-                val totalNorm = curMaster * curOverall * normScale
-                while (i + 3 < limit) {
-                    val l = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * totalNorm
-                    val r = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * totalNorm
-                    writePcm16Frame(buffer, i, l, r)
-                    i += 4
-                }
-                return
-            }
-            while (i + 3 < limit) {
-                curMaster += SMOOTH_ALPHA * (state.targetMaster - curMaster)
-                curOverall += SMOOTH_ALPHA * (state.targetOverall - curOverall)
-                val g = curMaster * curOverall * normScale
-                val l = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * g
-                val r = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * g
-                writePcm16Frame(buffer, i, l, r)
-                i += 4
-            }
-            return
-        }
-        var frame = 0
-        while (i + 3 < limit) {
-            val left = (((buffer[i + 1].toInt() and 255) shl 8) or (buffer[i].toInt() and 255)).toShort() * normScale
-            val right = (((buffer[i + 3].toInt() and 255) shl 8) or (buffer[i + 2].toInt() and 255)).toShort() * normScale
-            stepActiveFrame(left, right, state, frame, buffer, i)
-            i += 4
-            frame++
-        }
-    }
-
     private class BlockState {
         var targetMaster: Float = 1f
         var targetOverall: Float = 1f
@@ -731,34 +691,6 @@ internal class WsolaTimeStretch(
         advanceWsola(outputSink)
     }
 
-    /**
-     * Procesa [byteCount] bytes s16le estéreo y devuelve los bytes resultantes (siempre múltiplo de 4).
-     * Cuando nunca se activó el tempo-nudge, devuelve el mismo rango sin copiar ni añadir latencia.
-     */
-    fun process(inputBytes: ByteArray, byteCount: Int, outputSink: (ByteArray, Int) -> Unit) {
-        val validBytes = byteCount - (byteCount % 4)
-        if (validBytes <= 0) return
-        if (!engaged && abs(targetTempo - 1f) <= ENGAGE_EPS) {
-            sourceFramesConsumed += validBytes / 4
-            outputSink(inputBytes, validBytes)
-            return
-        }
-        if (!engaged) {
-            engaged = true
-            currentTempo = targetTempo
-        }
-        val newFrames = validBytes / 4
-        ensureCapacity(inSize + newFrames)
-        var bi = 0
-        for (f in 0 until newFrames) {
-            inL[inSize + f] = (((inputBytes[bi + 1].toInt() and 255) shl 8) or (inputBytes[bi].toInt() and 255)).toShort() / 32_767f
-            inR[inSize + f] = (((inputBytes[bi + 3].toInt() and 255) shl 8) or (inputBytes[bi + 2].toInt() and 255)).toShort() / 32_767f
-            bi += 4
-        }
-        inSize += newFrames
-        advanceWsola { floats, outFrames -> emitFloatsAsPcm16(floats, outFrames, outputSink) }
-    }
-
     private fun advanceWsola(outputSink: (FloatArray, Int) -> Unit) {
         if (!hasPrev) {
             if (inSize < WINDOW) return
@@ -855,10 +787,6 @@ internal class WsolaTimeStretch(
         engaged = false
     }
 
-    fun flush(outputSink: (ByteArray, Int) -> Unit) {
-        flushFloats { floats, outFrames -> emitFloatsAsPcm16(floats, outFrames, outputSink) }
-    }
-
     private fun findBestOffset(ref: Int, start: Int, end: Int): Int {
         if (ref + HOP_S > inSize) return ((start + end) / 2).coerceIn(start, end)
         var bestPos = ((start + end) / 2).coerceIn(start, end)
@@ -904,7 +832,6 @@ internal class WsolaTimeStretch(
 
     private val hopOutFloats = FloatArray(HOP_S * 2)
     private var emitFloatScratch = FloatArray(0)
-    private var emitPcmScratch = ByteArray(0)
 
     private fun emitFloatSpan(l: FloatArray, r: FloatArray, offset: Int, frames: Int, outputSink: (FloatArray, Int) -> Unit) {
         if (frames <= 0) return
@@ -917,25 +844,6 @@ internal class WsolaTimeStretch(
             out[oi++] = r[offset + f]
         }
         outputSink(out, frames)
-    }
-
-    private fun emitFloatsAsPcm16(floats: FloatArray, frames: Int, outputSink: (ByteArray, Int) -> Unit) {
-        if (frames <= 0) return
-        val needed = frames * 4
-        if (emitPcmScratch.size < needed) emitPcmScratch = ByteArray(needed)
-        val out = emitPcmScratch
-        var fi = 0
-        var oi = 0
-        for (f in 0 until frames) {
-            val sL = (floats[fi++].coerceIn(-1f, 1f) * 32_767f).roundToInt()
-            val sR = (floats[fi++].coerceIn(-1f, 1f) * 32_767f).roundToInt()
-            out[oi] = sL.toByte()
-            out[oi + 1] = (sL shr 8).toByte()
-            out[oi + 2] = sR.toByte()
-            out[oi + 3] = (sR shr 8).toByte()
-            oi += 4
-        }
-        outputSink(out, needed)
     }
 
     private fun ensureCapacity(needed: Int) {

@@ -22,17 +22,15 @@ object DjEffects {
         cutoffHz: FloatArray,
         highpass: Boolean,
         resonance: Float = 0.78f,
-        steep24Db: Boolean = true,
-        inPlace: Boolean = false,
     ): FloatArray {
         val frames = min(stereo.size / 2, cutoffHz.size)
-        if (frames <= 0) return if (inPlace) stereo else stereo.copyOf()
-        val out = if (inPlace && stereo.size == frames * 2) stereo else FloatArray(frames * 2)
+        if (frames <= 0) return stereo.copyOf()
+        val out = FloatArray(frames * 2)
         val k = 1f / resonance.coerceIn(0.45f, 3.5f)
         val invSr = 1.0f / sampleRate
 
-        var s1ic1L = 0f; var s1ic2L = 0f; var s2ic1L = 0f; var s2ic2L = 0f
-        var s1ic1R = 0f; var s1ic2R = 0f; var s2ic1R = 0f; var s2ic2R = 0f
+        var s1ic1L = 0f; var s1ic2L = 0f
+        var s1ic1R = 0f; var s1ic2R = 0f
         val maxFc = sampleRate * 0.44f
         var prevFc = -1f
         var a1 = 0f; var a2 = 0f; var a3 = 0f
@@ -54,7 +52,7 @@ object DjEffects {
             val v2L = s1ic2L + a2 * s1ic1L + a3 * v3L
             s1ic1L = 2f * v1L - s1ic1L
             s1ic2L = 2f * v2L - s1ic2L
-            var yL = if (highpass) v0L - k * v1L - v2L else v2L
+            val yL = if (highpass) v0L - k * v1L - v2L else v2L
 
             // Canal R
             val v0R = stereo[i * 2 + 1]
@@ -63,23 +61,8 @@ object DjEffects {
             val v2R = s1ic2R + a2 * s1ic1R + a3 * v3R
             s1ic1R = 2f * v1R - s1ic1R
             s1ic2R = 2f * v2R - s1ic2R
-            var yR = if (highpass) v0R - k * v1R - v2R else v2R
+            val yR = if (highpass) v0R - k * v1R - v2R else v2R
 
-            if (steep24Db) {
-                val p3L = yL - s2ic2L
-                val p1L = a1 * s2ic1L + a2 * p3L
-                val p2L = s2ic2L + a2 * s2ic1L + a3 * p3L
-                s2ic1L = 2f * p1L - s2ic1L
-                s2ic2L = 2f * p2L - s2ic2L
-                yL = if (highpass) yL - k * p1L - p2L else p2L
-
-                val p3R = yR - s2ic2R
-                val p1R = a1 * s2ic1R + a2 * p3R
-                val p2R = s2ic2R + a2 * s2ic1R + a3 * p3R
-                s2ic1R = 2f * p1R - s2ic1R
-                s2ic2R = 2f * p2R - s2ic2R
-                yR = if (highpass) yR - k * p1R - p2R else p2R
-            }
             out[i * 2] = yL
             out[i * 2 + 1] = yR
         }
@@ -230,12 +213,11 @@ object DjEffects {
         stereo: FloatArray,
         sampleRate: Int,
         depthDb: FloatArray,
-        inPlace: Boolean = false,
     ): FloatArray {
         val frames = min(stereo.size / 2, depthDb.size)
-        if (frames == 0) return if (inPlace) stereo else stereo.copyOf()
+        if (frames == 0) return stereo.copyOf()
         val cutFilter = Biquad.peaking(1_450.0, sampleRate, gainDb = -7.5, q = 0.85)
-        val out = if (inPlace) stereo else stereo.copyOf()
+        val out = stereo.copyOf()
         for (f in 0 until frames) {
             val l = stereo[f * 2].toDouble()
             val r = stereo[f * 2 + 1].toDouble()
@@ -266,13 +248,6 @@ object DjEffects {
         val out = FloatArray(outFrames * 2)
         val fadeTailFrames = min(outFrames / 3, (0.035 * sampleRate).roundToInt().coerceAtLeast(16))
         val last = srcFrames - 1
-        fun hermite(y0: Float, y1: Float, y2: Float, y3: Float, t: Float): Float {
-            val c0 = y1
-            val c1 = 0.5f * (y2 - y0)
-            val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
-            val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
-            return ((c3 * t + c2) * t + c1) * t + c0
-        }
         var readPos = 0.0
         for (f in 0 until outFrames) {
             val p = f.toDouble() / max(1, outFrames - 1)
@@ -367,7 +342,7 @@ object DjEffects {
             val p = (f.toFloat() / max(1, totalFrames - 1)).coerceIn(0f, 1f)
             (55f + (hpfEndHz - 55f) * p * p)
         }
-        val filtered = svfSweepStereo(padded, sampleRate, cutoffs, highpass = true, resonance = 0.76f, steep24Db = false)
+        val filtered = svfSweepStereo(padded, sampleRate, cutoffs, highpass = true, resonance = 0.76f)
         val wetCurve = FloatArray(totalFrames) { f ->
             val p = (f.toFloat() / max(1, totalFrames - 1)).coerceIn(0f, 1f)
             wetStart + (wetEnd - wetStart) * p
@@ -394,4 +369,13 @@ object DjEffects {
         }
         return out
     }
+}
+
+/** Interpolación cúbica entre [y1] e [y2]. */
+internal fun hermite(y0: Float, y1: Float, y2: Float, y3: Float, t: Float): Float {
+    val c0 = y1
+    val c1 = 0.5f * (y2 - y0)
+    val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+    val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+    return ((c3 * t + c2) * t + c1) * t + c0
 }

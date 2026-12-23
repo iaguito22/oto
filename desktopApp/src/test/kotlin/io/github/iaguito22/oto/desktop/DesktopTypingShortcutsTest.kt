@@ -54,4 +54,44 @@ class DesktopTypingShortcutsTest {
         assertEquals(null, decideDesktopTypingShortcut(KeyEvent.KEY_PRESSED, KeyEvent.VK_A, 'a'))
         assertEquals(null, decideDesktopTypingShortcut(KeyEvent.KEY_TYPED, character = '?'))
     }
+
+    @Test
+    fun spaceBelongsToTheSearchThatIsStillOpening() {
+        assertEquals(DesktopTypingAction.Consume, decideDesktopTypingShortcut(
+            KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, searchPending = true,
+        ))
+        assertEquals(DesktopTypingAction.Search(' '), decideDesktopTypingShortcut(
+            KeyEvent.KEY_TYPED, character = ' ', searchPending = true,
+        ))
+        assertEquals(DesktopTypingAction.Consume, decideDesktopTypingShortcut(
+            KeyEvent.KEY_RELEASED, KeyEvent.VK_SPACE, searchPending = true,
+        ))
+        assertEquals(null, decideDesktopTypingShortcut(
+            KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, acceptsTyping = true, searchPending = true,
+        ))
+    }
+
+    @Test
+    fun spacePressesWhatTheKeyboardFocused() {
+        assertEquals(DesktopTypingAction.PressFocused, decideDesktopTypingShortcut(
+            KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, pressesFocused = true,
+        ))
+        // Un campo de texto se queda su espacio, y mantenerlo pulsado no repite.
+        assertEquals(null, decideDesktopTypingShortcut(
+            KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, acceptsTyping = true, pressesFocused = true,
+        ))
+        assertEquals(DesktopTypingAction.Consume, decideDesktopTypingShortcut(
+            KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, spaceHeld = true, pressesFocused = true,
+        ))
+    }
+
+    @Test
+    fun onlyKeysThatMoveTheFocusCount() {
+        assertEquals(true, movesFocus(KeyEvent.KEY_PRESSED, KeyEvent.VK_TAB, false))
+        assertEquals(true, movesFocus(KeyEvent.KEY_PRESSED, KeyEvent.VK_DOWN, false))
+        // Ctrl+flecha cambia de canción o de volumen: Espacio sigue siendo de la música.
+        assertEquals(false, movesFocus(KeyEvent.KEY_PRESSED, KeyEvent.VK_RIGHT, true))
+        assertEquals(false, movesFocus(KeyEvent.KEY_PRESSED, KeyEvent.VK_SPACE, false))
+        assertEquals(false, movesFocus(KeyEvent.KEY_RELEASED, KeyEvent.VK_TAB, false))
+    }
 }

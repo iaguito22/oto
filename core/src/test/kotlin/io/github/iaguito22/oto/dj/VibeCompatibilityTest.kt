@@ -70,15 +70,6 @@ class VibeCompatibilityTest {
     }
 
     @Test
-    fun radioTempoOrderPrefersVibeCompatibleOverOffVibeBpmMatch() {
-        val fits = DjTempoMatch.TempoVerdict(DjTempoMatch.TempoFit.Fits, 120.0, 120.0, 0.0)
-        val far = DjTempoMatch.TempoVerdict(DjTempoMatch.TempoFit.TempoFar, 120.0, 150.0, 25.0)
-        val compatibleFar = RadioTempoOrder.rankOf(far, harmony = 0.7, vibeCompatible = true)
-        val offVibeFits = RadioTempoOrder.rankOf(fits, harmony = 0.9, vibeCompatible = false)
-        assertTrue("no adelantar un tema fuera de vibe solo por BPM", compatibleFar < offVibeFits)
-    }
-
-    @Test
     fun phaseLockedStemStretchPreservesExactMixSum() {
         val sr = 48_000
         val frames = sr * 2

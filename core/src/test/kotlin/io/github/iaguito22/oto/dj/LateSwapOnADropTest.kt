@@ -26,7 +26,7 @@ class LateSwapOnADropTest {
     private val beatMs = 60_000.0 / bpm
     private val beat = (beatMs / 1000.0 * sr).toInt()
 
-    private fun drop(dropMs: Long, strength: Double = 0.8) = BuildupDrop(dropMs - 4_000L, dropMs, dropMs, strength, false)
+    private fun drop(dropMs: Long, strength: Double = 0.8) = BuildupDrop(dropMs - 4_000L, dropMs, strength)
 
     @Test
     fun aDropInTheFirstHalfOfTheMashupMovesTheBassSwapLate() {

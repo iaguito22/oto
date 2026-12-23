@@ -18,9 +18,12 @@ internal data class DecodedSlice(
     val sampleRate: Int = DesktopSliceDecoder.SAMPLE_RATE,
 )
 
+internal fun ffmpegSliceCommand(executable: String, input: File, fromMs: Long, durationMs: Long): List<String> =
+    ffmpegSliceCommand(executable, input.absolutePath, fromMs, durationMs)
+
 internal fun ffmpegSliceCommand(
     executable: String,
-    input: File,
+    input: String,
     fromMs: Long,
     durationMs: Long,
 ): List<String> {
@@ -30,9 +33,9 @@ internal fun ffmpegSliceCommand(
     if (fromMs > 2_000L) {
         val coarseMs = (fromMs - 1_500L).coerceAtLeast(0L)
         val fineMs = fromMs - coarseMs
-        cmd += listOf("-ss", fmt(coarseMs), "-i", input.absolutePath, "-ss", fmt(fineMs))
+        cmd += listOf("-ss", fmt(coarseMs), "-i", input, "-ss", fmt(fineMs))
     } else {
-        cmd += listOf("-i", input.absolutePath, "-ss", fmt(fromMs))
+        cmd += listOf("-i", input, "-ss", fmt(fromMs))
     }
     cmd += listOf(
         "-t", fmt(durationMs.coerceAtLeast(100L)),
@@ -67,13 +70,19 @@ internal object DesktopSliceDecoder {
         return withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.IO) {
                 var proc: Process? = null
+                // A medio bajar (un audio largo): por su dirección local, que pide el tramo si falta.
+                val stream = StreamedAudio.of(file)
+                val reader = stream?.takeIf { !it.complete }?.reader()
                 val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                     if (cause != null) runCatching { proc?.destroyForcibly() }
                 }
                 try {
-                    proc = ProcessBuilder(ffmpegSliceCommand(ffmpeg, file, safeFrom, durMs))
-                        .redirectError(ProcessBuilder.Redirect.DISCARD)
-                        .start()
+                    proc = with(StreamedAudio) {
+                        ProcessBuilder(ffmpegSliceCommand(ffmpeg, reader?.url ?: (stream?.file ?: file).absolutePath, safeFrom, durMs))
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .withoutProxy()
+                            .start()
+                    }
                     val expectedSamples = (((durMs * SAMPLE_RATE) / 1000L).toInt() * 2 + 4096).coerceIn(8192, 16_000_000)
                     var out = FloatArray(expectedSamples)
                     var outCount = 0
@@ -121,6 +130,7 @@ internal object DesktopSliceDecoder {
                 } finally {
                     cancelHook?.dispose()
                     runCatching { proc?.destroyForcibly() }
+                    reader?.close()
                 }
             }
         }

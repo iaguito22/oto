@@ -88,6 +88,83 @@ class LibrarySafetyTest {
         ra.export()
         assertTrue(a.linkedLibrarySnapshot().lists.any { it.id == id })
     }
+
+    /** «Deshacer» tras deshacer una carpeta: todo como estaba, y también en el otro dispositivo. */
+    @Test fun unaCarpetaDeshechaVuelveIgual() = runBlocking {
+        val a = Prefs(store("a"), store("a-lists"))
+        val b = Prefs(store("b"), store("b-lists"))
+        val ra = LibraryReplica(a, File(dir, "a.json"))
+        val rb = LibraryReplica(b, File(dir, "b.json"))
+        suspend fun sync() { rb.merge(ra.export()); ra.merge(rb.export()); rb.merge(ra.export()) }
+        val tres = a.createPlaylist("Tres", listOf(song("3")))
+        val dos = a.createPlaylist("Dos", listOf(song("2")))
+        a.createPlaylist("Suelta", listOf(song("9")))
+        val uno = a.createPlaylist("Uno", listOf(song("1")))
+        a.createFolder("Viajes")
+        for (id in listOf(tres, dos, uno)) a.moveToFolder(id, "Viajes")
+        a.togglePin("d:Viajes")
+        val mode = PlaylistMode(shuffle = false, loop = LoopMode.All)
+        a.setPlaylistMode("folder:Viajes", mode)
+        sync()
+        val before = a.linkedLibrarySnapshot().lists
+        val folderB = b.linkedLibrarySnapshot().lists.associate { it.id to it.folder }
+        assertEquals("Viajes", folderB[uno])
+
+        val gone = a.ungroup("Viajes")
+        sync()
+        assertTrue(a.linkedLibrarySnapshot().lists.all { it.folder == null })
+        assertTrue(b.linkedLibrarySnapshot().lists.all { it.folder == null })
+        assertTrue("Viajes" !in a.folders.first())
+        assertTrue(a.pinned.first().isEmpty())
+
+        a.regroup(gone)
+        sync()
+        assertEquals(before, a.linkedLibrarySnapshot().lists)
+        assertTrue("Viajes" in a.folders.first())
+        assertEquals(setOf("d:Viajes"), a.pinned.first())
+        assertEquals(mode, a.playlistModes.first()["folder:Viajes"])
+        assertEquals(folderB, b.linkedLibrarySnapshot().lists.associate { it.id to it.folder })
+    }
+
+    /** Lo que se haya hecho con las listas mientras tanto manda: ni resucita una borrada ni saca una de otra carpeta. */
+    @Test fun deshacerNoPisaLoHechoDespues() = runBlocking {
+        val a = Prefs(store("main"), store("lists"))
+        val una = a.createPlaylist("Una"); val dos = a.createPlaylist("Dos"); val tres = a.createPlaylist("Tres")
+        for (id in listOf(una, dos, tres)) a.moveToFolder(id, "Viajes")
+        val gone = a.ungroup("Viajes")
+        a.moveToFolder(una, "Casa")
+        a.deletePlaylist(dos)
+        a.regroup(gone)
+        assertEquals(mapOf(una to "Casa", tres to "Viajes"), a.linkedLibrarySnapshot().lists.associate { it.id to it.folder })
+        assertTrue("no estaba fijada", a.pinned.first().isEmpty())
+    }
+
+    @Test fun unaCarpetaVaciaTambienVuelve() = runBlocking {
+        val a = Prefs(store("main"), store("lists"))
+        a.createFolder("Vacía")
+        val gone = a.ungroup("Vacía")
+        assertTrue(a.folders.first().isEmpty())
+        a.regroup(gone)
+        assertEquals(setOf("Vacía"), a.folders.first())
+    }
+
+    @Test fun deshacerUnificaConCarpetaDeOtraMayuscula() = runBlocking {
+        val a = Prefs(store("main"), store("lists"))
+        val una = a.createPlaylist("Una")
+        a.createFolder("Viajes")
+        a.moveToFolder(una, "Viajes")
+        val oldMode = PlaylistMode(shuffle = true, loop = LoopMode.One)
+        val newMode = PlaylistMode(shuffle = false, loop = LoopMode.All)
+        a.setPlaylistMode("folder:Viajes", oldMode)
+        val gone = a.ungroup("Viajes")
+        a.createFolder("viajes")
+        a.setPlaylistMode("folder:viajes", newMode)
+        a.regroup(gone)
+        assertEquals(setOf("viajes"), a.folders.first())
+        assertEquals("viajes", a.linkedLibrarySnapshot().lists.single { it.id == una }.folder)
+        assertEquals(newMode, a.playlistModes.first()["folder:viajes"])
+        assertEquals(null, a.playlistModes.first()["folder:Viajes"])
+    }
 }
 
 class LibraryVaultTest {

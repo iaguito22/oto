@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.playback
 
+import io.github.iaguito22.oto.songCount
 import android.os.Bundle
 import android.content.Context
 import androidx.media3.common.MediaItem
@@ -39,7 +40,7 @@ class Library(
         )
         parent == MUSIC -> buildList {
             val liked = prefs.liked.first()
-            add(browsable(LIST + LIKED_ID, "Me gusta", count(liked.size)))
+            add(browsable(LIST + LIKED_ID, "Me gusta", songCount(liked.size)))
             val lists = prefs.playlists.first()
             val pinned = prefs.pinned.first()
             // Como en la app: lo fijado delante; una carpeta va donde su primera lista.
@@ -100,7 +101,7 @@ class Library(
         else -> prefs.playlists.first().firstOrNull { it.id == id }?.let { it.id to it.songs }
     }
 
-    private fun list(l: LocalPlaylist) = browsable(LIST + l.id, l.name, count(l.songs.size), playlistArt(l.songs))
+    private fun list(l: LocalPlaylist) = browsable(LIST + l.id, l.name, songCount(l.songs.size), playlistArt(l.songs))
 
     private fun song(h: Heard, listId: String): MediaItem {
         val base = h.toSong().toMediaItem()
@@ -166,7 +167,6 @@ class Library(
         )
         .build()
 
-    private fun count(n: Int) = if (n == 1) "1 canción" else "$n canciones"
 
     companion object {
         const val ROOT = "root"

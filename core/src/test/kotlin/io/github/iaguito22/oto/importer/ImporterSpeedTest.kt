@@ -146,8 +146,8 @@ class ImporterSpeedTest {
                 },
             )
 
-            val cached = SourceTrack("Get Lucky", listOf("Daft Punk"), null, 248_000)
-            val shared = SourceTrack("Instant Crush", listOf("Daft Punk"), null, 337_000)
+            val cached = SourceTrack("Get Lucky", listOf("Daft Punk"), 248_000)
+            val shared = SourceTrack("Instant Crush", listOf("Daft Punk"), 337_000)
             val l1 = SourceList("sp:1", "Lista 1", listOf(cached, shared, shared))
             val l2 = SourceList("sp:2", "Lista 2", listOf(shared, cached))
 

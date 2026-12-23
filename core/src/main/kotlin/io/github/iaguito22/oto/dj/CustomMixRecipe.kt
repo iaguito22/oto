@@ -16,8 +16,8 @@ import kotlin.math.sin
 /** Modo de filtro seleccionable en el estudio de mezclas custom. */
 enum class CustomFilterMode(val id: String, val label: String) {
     Off("off", "Apagado"),
-    HighPassSweep("hpf", "HPF (sube agudos)"),
-    LowPassSweep("lpf", "LPF (sumerge)"),
+    HighPassSweep("hpf", "Ir quitando graves"),
+    LowPassSweep("lpf", "Ir quitando agudos"),
     ;
 
     companion object {
@@ -27,10 +27,10 @@ enum class CustomFilterMode(val id: String, val label: String) {
 
 /** Modo de sincronía de tempo en el estudio de mezclas custom. */
 enum class CustomTempoMode(val id: String, val label: String) {
-    DualAuto("dual", "Auto (tempo dual)"),
-    MatchToA("match_a", "Igualar a BPM de A"),
-    MatchToB("match_b", "Igualar a BPM de B"),
-    Original("none", "Sin estirar (1×)"),
+    DualAuto("dual", "Automático (cambian las dos)"),
+    MatchToA("match_a", "Al tempo de A"),
+    MatchToB("match_b", "Al tempo de B"),
+    Original("none", "Sin cambiar"),
     Manual("manual", "Manual"),
     ;
 
@@ -470,33 +470,40 @@ object CustomMixRenderer {
         val rawAFrames = (durFrames * ratioA).roundToInt().coerceAtLeast(sr / 2)
         val aVocRaw: FloatArray
         val aInstRaw: FloatArray
+        val traceA = BridgeTrace()
+        val traceB = BridgeTrace()
         if (recipe.loopABars > 0) {
             val cellRawFrames = ((recipe.loopABars * 4.0 * (60_000.0 / (recipe.bpmA.takeIf { it > 20.0 } ?: 120.0)) / 1000.0) * sr)
                 .roundToInt().coerceIn(sr / 2, sr * 8)
-            val cellInst = DjDsp.sliceStereo(if (hasStemsA) alignedStemsA!!.instrumental else sliceA, cueStartFrameA, cellRawFrames)
-            val cellVoc = if (hasStemsA) DjDsp.sliceStereo(alignedStemsA!!.vocals, cueStartFrameA, cellRawFrames) else FloatArray(cellInst.size)
+            val cellInst = DjDsp.sliceStereo(if (hasStemsA) alignedStemsA.instrumental else sliceA, cueStartFrameA, cellRawFrames)
+            val cellVoc = if (hasStemsA) DjDsp.sliceStereo(alignedStemsA.vocals, cueStartFrameA, cellRawFrames) else FloatArray(cellInst.size)
             scaleInPlace(cellInst, gainA)
             scaleInPlace(cellVoc, gainA)
             val (stInst, stVoc) = stretchPair(cellInst, cellVoc, ratioA, sr)
+            val cellSpeed = if (DjTempoMatch.isStretched(ratioA)) FloatArray(1) { ratioA.toFloat() } else null
+            for (from in 0 until durFrames step (stInst.size / 2).coerceAtLeast(1)) {
+                traceA.play(from, cueStartFrameA, cellInst.size / 2, cellSpeed)
+            }
             aInstRaw = loopStereo(stInst, durFrames, sr)
             aVocRaw = loopStereo(stVoc, durFrames, sr)
         } else if (hasStemsA) {
-            val slInst = DjDsp.sliceStereo(alignedStemsA!!.instrumental, cueStartFrameA, rawAFrames)
+            val slInst = DjDsp.sliceStereo(alignedStemsA.instrumental, cueStartFrameA, rawAFrames)
             val slVoc = DjDsp.sliceStereo(alignedStemsA.vocals, cueStartFrameA, rawAFrames)
             scaleInPlace(slInst, gainA)
             scaleInPlace(slVoc, gainA)
             val (stInst, stVoc) = stretchPair(slInst, slVoc, ratioA, sr, rampIn = true)
+            if (DjTempoMatch.isStretched(ratioA)) {
+                val n = min(slInst.size, slVoc.size) / 2
+                traceA.play(0, cueStartFrameA, n, rampSpeedA(n, ratioA, sr))
+            }
             aInstRaw = fitLength(stInst, durFrames)
             aVocRaw = fitLength(stVoc, durFrames)
         } else {
             val slMix = DjDsp.sliceStereo(sliceA, cueStartFrameA, rawAFrames)
             scaleInPlace(slMix, gainA)
             val stretched = if (DjTempoMatch.isStretched(ratioA)) {
-                val n = slMix.size / 2
-                val ramp = min(n / 4, (0.40 * sr).roundToInt()).coerceAtLeast(1)
-                val spd = FloatArray(n) { i ->
-                    if (i < ramp) (1.0 + (ratioA - 1.0) * smoothStep(i.toFloat() / ramp)).toFloat() else ratioA.toFloat()
-                }
+                val spd = rampSpeedA(slMix.size / 2, ratioA, sr)
+                traceA.play(0, cueStartFrameA, spd.size, spd)
                 DjTimeStretch.timeStretchStereo(slMix, sr, spd)
             } else slMix
             aInstRaw = fitLength(stretched, durFrames)
@@ -525,7 +532,7 @@ object CustomMixRenderer {
         val bVocStretched: FloatArray
         val bInstStretched: FloatArray
         if (hasStemsB) {
-            val slInstB = DjDsp.sliceStereo(alignedStemsB!!.instrumental, entryBFrame, rawBTotalFrames)
+            val slInstB = DjDsp.sliceStereo(alignedStemsB.instrumental, entryBFrame, rawBTotalFrames)
             val slVocB = DjDsp.sliceStereo(alignedStemsB.vocals, entryBFrame, rawBTotalFrames)
             scaleInPlace(slInstB, gainB)
             scaleInPlace(slVocB, gainB)
@@ -578,7 +585,7 @@ object CustomMixRenderer {
                 0.72f * (1f - smoothStep(((p - 0.85f) / 0.15f).coerceIn(0f, 1f)))
             }
             val rawEcho = DjEffects.pingPongDelayStereo(srcEcho, sr, echoDelayMs, fb, send, wet)
-            DjEffects.svfSweepStereo(rawEcho, sr, FloatArray(transitionTotalFrames) { 210f }, highpass = true, resonance = 0.707f, steep24Db = false)
+            DjEffects.svfSweepStereo(rawEcho, sr, FloatArray(transitionTotalFrames) { 210f }, highpass = true, resonance = 0.707f)
         } else FloatArray(transitionTotalFrames * 2)
 
         val revA = if (recipe.reverbA > 0.02f) {
@@ -611,6 +618,7 @@ object CustomMixRenderer {
         val pocketLin = (1.0 - DjDsp.dbToLin(recipe.vocalPocketDb.coerceIn(-8f, 0f).toDouble())).toFloat().coerceIn(0f, 0.65f)
         val bStartOffset = if (brakeFrames > 0) (durFrames + silenceFrames - (0.015 * sr).roundToInt()).coerceAtLeast(0) else 0
         val mixTotal = max(transitionTotalFrames, bStartOffset + bTotalFrames)
+        traceB.play(bStartOffset, entryBFrame, rawBTotalFrames, buildSpeedB(rawBTotalFrames, overlapRawB, glideRawB, ratioB))
         val mixBuf = FloatArray(mixTotal * 2)
 
         val bassHalf = (recipe.bassSwapWidth.coerceIn(0.01f, 0.50f) * 0.5f)
@@ -725,6 +733,12 @@ object CustomMixRenderer {
             handoffBTrackMs = handoffBMs,
             endBTrackMs = endBMs,
             spec = spec,
+            clockA = BridgeClock.of(
+                sr, listOf(0 to spec.preRollStartMs.toDouble()) + (actualPreFrames to spec.cueOutStartMs.toDouble()) +
+                    traceA.points(actualPreFrames, originAMs, sr)),
+            clockB = BridgeClock.of(
+                sr, traceB.points(actualPreFrames, originBMs, sr).filter { it.first < actualPreFrames + mixTotal } +
+                    listOf(actualPreFrames + mixTotal to handoffBMs.toDouble(), totalFrames to endBMs.toDouble())),
         )
     }
 
@@ -769,13 +783,18 @@ object CustomMixRenderer {
         return sin(u * PI * 0.5).toFloat()
     }
 
+    /** A pasa de 1× a [ratio] en 0,4 s. */
+    private fun rampSpeedA(n: Int, ratio: Double, sr: Int): FloatArray {
+        val ramp = min(n / 4, (0.40 * sr).roundToInt()).coerceAtLeast(1)
+        return FloatArray(n) { i ->
+            if (i < ramp) (1.0 + (ratio - 1.0) * smoothStep(i.toFloat() / ramp)).toFloat() else ratio.toFloat()
+        }
+    }
+
     private fun stretchPair(inst: FloatArray, voc: FloatArray, ratio: Double, sr: Int, rampIn: Boolean = false): Pair<FloatArray, FloatArray> {
         if (!DjTempoMatch.isStretched(ratio)) return inst to voc
         val n = min(inst.size, voc.size) / 2
-        val ramp = if (rampIn) min(n / 4, (0.40 * sr).roundToInt()).coerceAtLeast(1) else 0
-        val speed = FloatArray(n) { i ->
-            if (ramp > 0 && i < ramp) (1.0 + (ratio - 1.0) * smoothStep(i.toFloat() / ramp)).toFloat() else ratio.toFloat()
-        }
+        val speed = if (rampIn) rampSpeedA(n, ratio, sr) else FloatArray(n) { ratio.toFloat() }
         val mix = FloatArray(n * 2) { k -> inst[k] + voc[k] }
         val (_, vOut, iOut) = DjTimeStretch.timeStretchStemsStereo(mix, voc, inst, sr, speed)
         return iOut to vOut
@@ -828,13 +847,6 @@ object CustomMixRenderer {
         val total = pcm.size / 2
         if (brakeFrames <= 32 || startFrame >= total) return pcm
         val out = pcm.copyOf()
-        fun hermite(y0: Float, y1: Float, y2: Float, y3: Float, t: Float): Float {
-            val c0 = y1
-            val c1 = 0.5f * (y2 - y0)
-            val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
-            val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
-            return ((c3 * t + c2) * t + c1) * t + c0
-        }
         var pos = startFrame.toDouble()
         val last = total - 1
         for (k in 0 until brakeFrames) {
@@ -879,7 +891,6 @@ object CustomMixRenderer {
             cutoffHz = freqs,
             highpass = mode == CustomFilterMode.HighPassSweep,
             resonance = resonance.coerceIn(0.55f, 3.2f),
-            steep24Db = false,
         )
     }
 

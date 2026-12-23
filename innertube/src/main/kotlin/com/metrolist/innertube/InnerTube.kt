@@ -347,6 +347,11 @@ class InnerTube(
         input: String,
     ) = hedged { innerTubeX.getSearchSuggestions(client, input, setLogin = false) }
 
+    /** Oto: una petición vacía que solo abre la conexión (o comprueba que sigue abierta). */
+    suspend fun warmUp() {
+        httpClient.get("https://music.youtube.com/generate_204")
+    }
+
     suspend fun getQueue(
         client: YouTubeClient,
         videoIds: List<String>?,

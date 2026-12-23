@@ -12,7 +12,7 @@ import kotlin.math.abs
  * Una canción tal y como la da Spotify: lo justo para encontrarla en YouTube Music. [song]: ya se sabe cuál es (viene
  * de YouTube Music) y no hace falta buscarla.
  */
-data class SourceTrack(val title: String, val artists: List<String>, val album: String?, val durationMs: Long?, val song: Heard? = null)
+data class SourceTrack(val title: String, val artists: List<String>, val durationMs: Long?, val song: Heard? = null)
 
 /**
  * La misma canción aunque llegue con otro id: «Canción (Official Video)» de «Artista» y «Canción» de «Artista, Otro».

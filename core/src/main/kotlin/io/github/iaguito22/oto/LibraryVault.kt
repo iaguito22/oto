@@ -8,6 +8,7 @@ import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -17,7 +18,7 @@ import java.time.temporal.IsoFields
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-/** Lo que no se puede volver a descargar: tus listas y tus Me gusta. Sin cuenta, sesión ni nada que identifique. */
+/** Lo que no se puede volver a descargar: tus listas, tus Me gusta y los artistas que sigues. Sin cuenta, sesión ni nada que identifique. */
 data class LibraryCopy(
     val at: Long,
     val lists: List<LocalPlaylist>,
@@ -26,14 +27,16 @@ data class LibraryCopy(
     val pinned: Set<String> = emptySet(),
     val flipped: Set<String> = emptySet(),
     val history: List<Heard> = emptyList(),
+    val followed: List<FollowedArtist> = emptyList(),
 ) {
-    val isEmpty get() = lists.isEmpty() && liked.isEmpty()
+    val isEmpty get() = lists.isEmpty() && liked.isEmpty() && followed.isEmpty()
     val songs get() = lists.sumOf { it.songs.size }
 
     fun encode(): String = JSONObject()
         .put("oto", KIND).put("v", 1).put("at", at)
         .put("lists", LibraryJson.lists(lists)).put("liked", LibraryJson.songs(liked)).put("history", LibraryJson.songs(history))
         .put("folders", JSONArray(folders.sorted())).put("pinned", JSONArray(pinned.sorted())).put("flipped", JSONArray(flipped.sorted()))
+        .put("followed", FollowedJson.write(followed))
         .toString()
 
     companion object {
@@ -45,23 +48,27 @@ data class LibraryCopy(
             require(o.optString("oto") == KIND)
             val lists = LibraryJson.readLists(o.getJSONArray("lists").toString())
             val liked = LibraryJson.readSongs(o.getJSONArray("liked").toString())
-            require(!lists.damaged && !liked.damaged)
+            // Las copias de antes de poder seguir artistas no lo traen.
+            val followed = FollowedJson.read(o.opt("followed")?.toString())
+            require(!lists.damaged && !liked.damaged && !followed.damaged)
             fun set(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).mapTo(LinkedHashSet()) { a.getString(it) } }.orEmpty()
             LibraryCopy(o.getLong("at"), lists.value, liked.value, set("folders"), set("pinned"), set("flipped"),
-                LibraryJson.readSongs(o.optJSONArray("history")?.toString()).value)
+                LibraryJson.readSongs(o.optJSONArray("history")?.toString()).value, followed.value)
         }.getOrNull()
     }
 }
 
 /** Lo que volvería (o ha vuelto) al recuperar una copia. Con esto se puede deshacer. */
-data class LibraryRestore(val lists: List<LocalPlaylist>, val songs: Map<String, List<Heard>>, val likes: List<Heard>) {
+data class LibraryRestore(val lists: List<LocalPlaylist>, val songs: Map<String, List<Heard>>, val likes: List<Heard>,
+    val followed: List<FollowedArtist> = emptyList()) {
     val songCount get() = songs.values.sumOf { it.size }
-    val isEmpty get() = lists.isEmpty() && songs.isEmpty() && likes.isEmpty()
+    val isEmpty get() = lists.isEmpty() && songs.isEmpty() && likes.isEmpty() && followed.isEmpty()
 
     /** «2 listas, 14 canciones y 3 Me gusta». */
     fun describe(): String {
         fun n(count: Int, one: String, many: String) = if (count == 0) null else "$count ${if (count == 1) one else many}"
-        val parts = listOfNotNull(n(lists.size, "lista", "listas"), n(songCount, "canción de otras listas", "canciones de otras listas"), n(likes.size, "Me gusta", "Me gusta"))
+        val parts = listOfNotNull(n(lists.size, "lista", "listas"), n(songCount, "canción de otras listas", "canciones de otras listas"), n(likes.size, "Me gusta", "Me gusta"),
+            n(followed.size, "artista que seguías", "artistas que seguías"))
         return if (parts.size < 2) parts.joinToString() else parts.dropLast(1).joinToString(", ") + " y " + parts.last()
     }
 }
@@ -210,7 +217,25 @@ fun writeAtomically(file: File, write: (File) -> Unit) {
     val tmp = File(file.path + ".tmp")
     try {
         write(tmp)
-        try { Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING) }
-        catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), file.toPath(), REPLACE_EXISTING) }
+        replaceFile(tmp, file)
     } finally { tmp.delete() }
+}
+
+/**
+ * Pone [from] en el sitio de [to] de una vez. En Windows, el antivirus o el indexador tienen el archivo abierto un
+ * instante y no deja sustituirlo: se reintenta unos 0,6 s antes de darlo por imposible.
+ */
+internal fun replaceFile(from: File, to: File) {
+    var wait = 10L
+    while (true) {
+        try {
+            try { Files.move(from.toPath(), to.toPath(), ATOMIC_MOVE, REPLACE_EXISTING) }
+            catch (_: AtomicMoveNotSupportedException) { Files.move(from.toPath(), to.toPath(), REPLACE_EXISTING) }
+            return
+        } catch (e: FileSystemException) {
+            if (wait > 320 || !from.exists()) throw e
+        }
+        Thread.sleep(wait)
+        wait *= 2
+    }
 }

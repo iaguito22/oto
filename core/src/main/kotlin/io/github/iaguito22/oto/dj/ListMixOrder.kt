@@ -9,9 +9,6 @@ import io.github.iaguito22.oto.StemMixMode
  * canciones: no se quita ni se repite ninguna. Lo comparten el PC y el móvil.
  */
 object ListMixOrder {
-    /** Cuántas se ordenan, siempre detrás de la siguiente (su mezcla ya se prepara). */
-    const val WINDOW = RadioTempoOrder.LOOKAHEAD + 2
-
     /** Una canción de la cola. [fixed]: la pusiste tú o la añadió la reproducción automática; ahí acaba la ventana. */
     data class Entry(val id: String, val artist: String, val fixed: Boolean = false)
 
@@ -28,11 +25,11 @@ object ListMixOrder {
 
     /**
      * El orden nuevo (ids) de las que van detrás de la primera de [upcoming] (la siguiente), o null si no hay nada que
-     * cambiar. Solo toca las [WINDOW] primeras y se para en la primera [Entry.fixed].
+     * cambiar. Solo toca las [RadioTempoOrder.WINDOW] primeras y se para en la primera [Entry.fixed].
      */
     fun order(cache: AudioAnalysisCache, upcoming: List<Entry>): List<String>? {
         val next = upcoming.firstOrNull()?.takeIf { !it.fixed } ?: return null
-        val slice = upcoming.drop(1).take(WINDOW).takeWhile { !it.fixed }
+        val slice = upcoming.drop(1).take(RadioTempoOrder.WINDOW).takeWhile { !it.fixed }
         val ids = slice.map { it.id }
         if (ids.size < 2 || (ids + next.id).toSet().size != ids.size + 1) return null
         val artists = (slice + next).associate { it.id to artistKey(it.artist) }

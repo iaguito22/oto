@@ -50,6 +50,12 @@ fun DjCard(
     subtitle: String = if (spinning) "Pinchando" else "Mezcla para ti",
     onLongClick: (() -> Unit)? = null,
 ) {
+    ShelfCard("DJ", subtitle, onClick, onLongClick, modifier) { DjArt(140.dp, spinning) }
+}
+
+/** Una tarjeta de la fila de arriba: la portada, el nombre y qué es. */
+@Composable
+internal fun ShelfCard(title: String, sub: String, onClick: () -> Unit, onLongClick: (() -> Unit)?, modifier: Modifier = Modifier, art: @Composable () -> Unit) {
     val c = Oto.colors
     Column(
         modifier
@@ -58,10 +64,10 @@ fun DjCard(
             .combinedClickable(remember { MutableInteractionSource() }, ripple(color = c.text), onLongClick = onLongClick, onClick = onClick)
             .padding(Space.xs + 2.dp),
     ) {
-        DjArt(140.dp, spinning)
+        art()
         Spacer(Modifier.height(Space.sm))
-        Text("DJ", style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1)
-        Text(subtitle, style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, style = OtoType.rowTitle.copy(fontSize = OtoType.rowSub.fontSize * 1.05f), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(sub, style = OtoType.rowSub, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

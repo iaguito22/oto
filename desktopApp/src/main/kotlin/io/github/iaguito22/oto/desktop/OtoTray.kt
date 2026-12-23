@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.desktop.ui.rowArtShape
+import io.github.iaguito22.oto.desktop.ui.RowShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.text.style.TextOverflow
+import io.github.iaguito22.oto.desktop.ui.steadyLine
 import io.github.iaguito22.oto.desktop.ui.FineSlider
 import io.github.iaguito22.oto.desktop.ui.LibraryArt
 import io.github.iaguito22.oto.desktop.ui.MobileIcons
@@ -50,7 +53,7 @@ private const val TRAY_ROW = 35
  * (Reproductor, Tu música, Letra, Cola); en Windows, las tres del escritorio (fondo vivo, hora y controles).
  */
 internal fun trayMenuHeight(hasCard: Boolean, windowEntries: Boolean, desktopEntries: Boolean): Int =
-    (if (hasCard) 385 else 329) - (if (windowEntries) 0 else 4 * TRAY_ROW) + (if (desktopEntries) 3 * TRAY_ROW else 0)
+    (if (hasCard) 358 else 303) - (if (windowEntries) 0 else 4 * TRAY_ROW) + (if (desktopEntries) 3 * TRAY_ROW else 0)
 
 /**
  * [library], [lyrics] y [queue] son las entradas de las ventanas modulares: en «Una ventana» se pasan a `null`
@@ -118,13 +121,13 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: (() -> Uni
                         // Lo que suena, como en el reproductor: un clic lo abre.
                         val interaction=remember { MutableInteractionSource() }
                         val hovered by interaction.collectIsHoveredAsState()
-                        Row(Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(10.dp))
+                        Row(Modifier.fillMaxWidth().height(54.dp).clip(RowShape)
                             .background(Color.White.copy(alpha=if(hovered) .105f else .065f)).hoverable(interaction)
                             .clickable(interactionSource=interaction,indication=null,onClickLabel="Abrir reproductor") { menuOpen=false; player() }
                             .padding(horizontal=7.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            LibraryArt(artwork,Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+                            LibraryArt(artwork,Modifier.size(40.dp).clip(rowArtShape(7.dp)),rounded=false)
                             Column(Modifier.weight(1f)) {
-                                Text(title,style=OtoType.rowTitle,color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(title,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
                                 if (artist.isNotBlank()) Text(artist,style=OtoType.rowSub,color=Color.White.copy(alpha=.55f),maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
                         }
@@ -153,7 +156,7 @@ internal fun OtoTray(toggle: () -> Unit, player: () -> Unit, library: (() -> Uni
                     @Composable fun Entry(icon:ImageVector,label:String,action:()->Unit) {
                         val interaction=remember { MutableInteractionSource() }
                         val hovered by interaction.collectIsHoveredAsState()
-                        Row(Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp)).background(if(hovered) Color.White.copy(alpha=.08f) else Color.Transparent).hoverable(interaction).clickable(interactionSource=interaction,indication=null) { menuOpen=false;action() }.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth().height(34.dp).clip(RowShape).background(if(hovered) Color.White.copy(alpha=.08f) else Color.Transparent).hoverable(interaction).clickable(interactionSource=interaction,indication=null) { menuOpen=false;action() }.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             Icon(icon,null,Modifier.size(16.dp),tint=Color.White.copy(alpha=.65f))
                             Text(label,style=OtoType.rowSub,color=Color.White.copy(alpha=.9f))
                         }

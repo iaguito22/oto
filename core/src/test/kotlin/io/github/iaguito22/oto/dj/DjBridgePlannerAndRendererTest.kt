@@ -443,7 +443,7 @@ class DjBridgePlannerAndRendererTest {
             random = Random(42),
             analysisCache = cache,
         )
-        val plan = dj.transitionPlan(songA, songB, outgoingDurationMs = 180_000L, configuredFadeMs = 8_000L, autoLength = true)
+        val plan = dj.prepareTransitionPlan(songA, songB, outgoingDurationMs = 180_000L, configuredFadeMs = 8_000L, autoLength = true)()
         val prepared = dj.prepareTransitionPlan(songA, songB, 180_000L, 8_000L, autoLength = true)
         cache.put(metricsWithBars("trackB", bpm = 84.0, camelot = "3B"))
         assertEquals(plan, prepared())

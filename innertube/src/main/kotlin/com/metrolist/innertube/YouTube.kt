@@ -33,6 +33,7 @@ import com.metrolist.innertube.models.response.GetQueueResponse
 import com.metrolist.innertube.models.response.NextResponse
 import com.metrolist.innertube.models.response.PlayerResponse
 import com.metrolist.innertube.models.response.SearchResponse
+import com.metrolist.innertube.models.response.SearchSuggestionsResponse
 import com.metrolist.innertube.pages.AlbumPage
 import com.metrolist.innertube.pages.ArtistItemsContinuationPage
 import com.metrolist.innertube.pages.ArtistItemsPage
@@ -121,6 +122,18 @@ object YouTube {
         }
 
     fun extractionTransport(): InnerTube.ExtractionTransport = innerTube.extractionTransport()
+
+    /** Oto: deja abierta la conexión con YouTube, para que la primera búsqueda no pague abrirla. */
+    suspend fun warmUp() = innerTube.warmUp()
+
+    /**
+     * Oto: lo que YouTube Music enseña mientras se escribe (canciones, artistas y álbumes, unos cinco). Contesta en
+     * ~90 ms cuando una búsqueda tarda ~430, y acierta casi siempre el mismo primer resultado.
+     */
+    suspend fun searchSuggestions(query: String): Result<List<YTItem>> =
+        runCatching {
+            innerTube.getSearchSuggestions(WEB_REMIX, query).body<SearchSuggestionsResponse>().items()
+        }
 
     // Background metadata resolution must never write to account search history.
     suspend fun searchSummary(

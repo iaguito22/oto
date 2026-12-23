@@ -16,6 +16,9 @@ class MenuViewModel : ViewModel() {
 
     fun onQuery(q: String) = controller.onQuery(q)
     fun onFilter(f: Filter) = controller.onFilter(f)
+    fun searchNow() = controller.searchNow()
+    fun retrySearch() = controller.retrySearch()
+    fun warmUpSearch() = controller.warmUpSearch()
     fun loadHome() = controller.loadHome()
     fun onChip(title: String) = controller.onChip(title)
     suspend fun songsOf(item: YTItem): List<SongItem>? = controller.songsOf(item)
@@ -29,6 +32,7 @@ class MenuViewModel : ViewModel() {
     fun openDj() = controller.openDj()
     fun openFolder(name: String) = controller.openFolder(name)
     fun renameFolder(old: String, name: String) = controller.renameFolder(old, name)
+    fun retryPage() = controller.retryPage()
     fun closeDetail() = controller.closeDetail()
     fun closeAll() = controller.closeAll()
 }

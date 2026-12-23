@@ -172,6 +172,15 @@ private fun Connect(github: GitHubReporter, onConnected: (token: String, login: 
     }
 }
 
+/** El reporte a medias. Solo en memoria: sigue ahí si se sale de la página, caduca la cuenta o falla el envío. */
+internal object ReportDraft {
+    var text by mutableStateOf("")
+    var withLogs by mutableStateOf(true)
+
+    /** Ya publicado: el siguiente empieza de cero. */
+    fun clear() { text = ""; withLogs = true }
+}
+
 /** Escribir el reporte y mandarlo. */
 @Composable
 private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, onSignOut: () -> Unit) {
@@ -179,8 +188,8 @@ private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, o
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
-    var withLogs by remember { mutableStateOf(true) }
+    val text = ReportDraft.text
+    val withLogs = ReportDraft.withLogs
     var showLogs by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf<String?>(null) }
     val crash = remember { ReportLog.lastCrash(app) }
@@ -199,7 +208,7 @@ private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, o
             if (t == null) { onSignOut(); return@launch }
             val body = BugReport.body(text, ReportLog.about(app), logs.takeIf { withLogs }, crash.takeIf { withLogs })
             runCatching { withContext(Dispatchers.IO) { github.createIssue(t, BugReport.title(text), body) } }
-                .onSuccess { sent = it; if (withLogs) ReportLog.forgetCrash(app) }
+                .onSuccess { sent = it; ReportDraft.clear(); if (withLogs) ReportLog.forgetCrash(app) }
                 .onFailure { e ->
                     error = e.message ?: "No se pudo enviar."
                     if ((e as? GitHubReporter.GitHubException)?.unauthorized == true) onSignOut()
@@ -214,7 +223,7 @@ private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, o
             Block("Enviado", "Es el issue #${done.number}. Si contestan, GitHub te avisará.") {
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     Pill("Ver en GitHub", { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(done.url))) } })
-                    Pill("Otro reporte", { text = ""; sent = null }, filled = false)
+                    Pill("Otro reporte", { sent = null }, filled = false)
                 }
             }
             return@Column
@@ -226,7 +235,8 @@ private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, o
             if (text.isEmpty()) Text("¿Qué ha pasado? Qué hacías, qué esperabas y qué ha ocurrido.", style = OtoType.body, color = c.textFaint)
             BasicTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { ReportDraft.text = it },
+                enabled = !sending,
                 textStyle = style,
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -235,7 +245,7 @@ private fun Compose(github: GitHubReporter, token: GitHubToken, login: String, o
         }
         Spacer(Modifier.height(Space.sm))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg)).clickable { withLogs = !withLogs }.padding(horizontal = Space.md, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg)).clickable(enabled = !sending) { ReportDraft.withLogs = !withLogs }.padding(horizontal = Space.md, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {

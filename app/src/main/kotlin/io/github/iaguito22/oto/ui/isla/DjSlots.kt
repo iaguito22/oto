@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.ui.isla
 
+import io.github.iaguito22.oto.ui.SlotNumber
+import io.github.iaguito22.oto.ui.SlotSwapStyle
+import io.github.iaguito22.oto.ui.SlotCaptionStyle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -35,22 +38,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.dj.DjPickInfo
 import io.github.iaguito22.oto.dj.Kind
-import io.github.iaguito22.oto.playback.DjQueueSlots
 import io.github.iaguito22.oto.playback.DjSlotChange
 import io.github.iaguito22.oto.ui.menu.Art
 import io.github.iaguito22.oto.ui.theme.Motion
@@ -101,19 +99,7 @@ internal fun DjSlotRow(
             .padding(start = Space.sm, end = Space.md, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            DjQueueSlots.label(position),
-            style = SlotNumberStyle,
-            color = if (!provisional || highlight) c.accent else c.textFaint,
-            modifier = Modifier
-                .width(28.dp)
-                .graphicsLayer {
-                    val f = flash.value
-                    scaleX = 1f + 0.22f * f
-                    scaleY = 1f + 0.22f * f
-                }
-                .clearAndSetSemantics { contentDescription = "Puesto ${position + 1}" + if (provisional) ", provisional" else "" },
-        )
+        SlotNumber(position, provisional, color = if (!provisional || highlight) c.accent else c.textFaint, width = 28.dp) { flash.value }
         AnimatedContent(
             targetState = pick,
             contentKey = { it.track.id },
@@ -223,7 +209,4 @@ private fun Modifier.drawSlotBackground(accent: Color, base: Float, flash: () ->
 }
 
 private val SlotShape = RoundedCornerShape(Radius.lg)
-private val SlotNumberStyle = OtoType.label.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 0.sp)
 private val SlotReasonStyle = OtoType.rowSub.copy(fontSize = 12.sp)
-private val SlotSwapStyle = OtoType.label.copy(fontSize = 11.sp)
-private val SlotCaptionStyle = OtoType.label.copy(fontSize = 10.5.sp, letterSpacing = 0.4.sp)

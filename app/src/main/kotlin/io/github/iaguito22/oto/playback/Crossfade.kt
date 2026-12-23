@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.playback
 
+import io.github.iaguito22.oto.dj.sliceRanges
+import io.github.iaguito22.oto.dj.BridgeClock
 import io.github.iaguito22.oto.dj.DjAlign
 import android.content.Context
 import android.net.Uri
@@ -28,6 +30,7 @@ import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.DjTempoMatch
 import io.github.iaguito22.oto.dj.DjTransitionPlan
 import io.github.iaguito22.oto.dj.DjTransitionStyle
+import io.github.iaguito22.oto.dj.LongAudio
 import io.github.iaguito22.oto.dj.RenderedDjBridge
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
 import io.github.iaguito22.oto.dj.stems.StemSeparator
@@ -73,7 +76,7 @@ enum class MixUiState(val id: String) {
 }
 
 /**
- * Lo que la cola y la barra de tiempo saben de la próxima mezcla: dónde empieza ([startMs]) y dónde pasa a oírse la
+ * Lo que la cola y la barra de tiempo saben de la próxima mezcla: dónde entra «Mezclando» ([startMs]) y dónde pasa a oírse la
  * siguiente ([switchMs]), en la que suena; con qué estilo y si está lista.
  */
 data class MixUi(
@@ -139,6 +142,8 @@ class Crossfade(
     /** Planificado DJ (beat-snap, tempo-nudge, echo-out + filtro, igualación RMS). */
     private val djMixPlan: suspend (outgoing: MediaItem, incoming: MediaItem, outgoingDurMs: Long, requestedFadeMs: Long) -> DjTransitionPlan? = { _, _, _, _ -> null },
     private val onMixingChanged: (Boolean) -> Unit = {},
+    /** «Mezclando»: desde que arranca el puente, antes de su relevo ([onMixingChanged]), que varía de 1 a 6 s según cuadre. */
+    private val onMixingShown: (Boolean) -> Unit = {},
     private val sliceDecoder: AndroidAudioSliceDecoder? = null,
     private val cacheKeyFor: (MediaItem) -> String = { it.mediaId },
     private val gainFor: (String?) -> Float = { 1f },
@@ -271,6 +276,7 @@ class Crossfade(
     }
     private var lead = 200L
     private var mixingActive = false
+    private var mixingShown = false
     @Volatile var handingOver: Boolean = false
         private set
 
@@ -365,12 +371,12 @@ class Crossfade(
         val handoffBTrackMs: Long,
         val endBTrackMs: Long,
         val bakedGainA: Float,
-        val bakedGainB: Float,
         val preRoll12k: FloatArray,
         /** Referencia seca de B a 12 kHz desde algo antes de `handoffBTrackMs` hasta el final del post-roll. */
         val syncRefB12k: FloatArray,
         val syncRefBOriginMs: Long,
-        val sliceInfo: String,
+        val clockA: BridgeClock,
+        val clockB: BridgeClock,
     )
 
     private fun rememberTrackShift(trackId: String, shiftMs: Long) {
@@ -390,7 +396,14 @@ class Crossfade(
         cleanBridgeDir()
     }
 
+    private fun showMixing(active: Boolean) {
+        if (mixingShown == active) return
+        mixingShown = active
+        onMixingShown(active)
+    }
+
     private fun setMixing(active: Boolean) {
+        showMixing(active)
         if (mixingActive == active) return
         mixingActive = active
         onMixingChanged(active)
@@ -672,13 +685,14 @@ class Crossfade(
                 materiallyDifferent(preparedForPair.plannedSpec, bridgeSpec)
             // Esperamos a tener el análisis entero de ambas antes de renderizar pronto; si no llega, a 14 s del pre-roll
             // (o cuando haga falta margen para stems) renderizamos con lo que haya para no quedarnos sin puente.
-            val analysed = mixPlan.incomingAudio?.isCurrentWhole == true && mixPlan.outgoingAudio?.isCurrentWhole == true
+            val incomingAnalysed = LongAudio.analyzedEnough(mixPlan.incomingAudio)
+            val analysed = incomingAnalysed && mixPlan.outgoingAudio?.isCurrentWhole == true
             // Con stems, lo que tarda separarlos se suma a las ventanas de antelación (el móvil tarda varios segundos por trozo).
             val stemLeadMs = stemLeadMs(bridgeSpec, item.mediaId, nextItem.mediaId)
             val inWindow = leftToPreRoll >= BRIDGE_MIN_PREPARE_LEFT_MS && (
                 analysed ||
                     (leftToPreRoll <= max(BRIDGE_PREPARE_AHEAD_MS, stemLeadMs) &&
-                        (mixPlan.incomingAudio?.isCurrentWhole == true || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
+                        (incomingAnalysed || leftToPreRoll <= max(BRIDGE_FORCE_PREPARE_AHEAD_MS, stemLeadMs)))
                 )
             // Un puente que no acaba (decodificación colgada) dejaba «Preparando la mezcla» para siempre.
             if (bridgeRenderJob?.isActive == true && System.nanoTime() - bridgeRenderStartedNs > bridgeRenderTimeoutMs * 1_000_000L) {
@@ -720,7 +734,7 @@ class Crossfade(
                 System.nanoTime() >= bridgeRetryAtNs &&
                 inWindow
             if (shouldStartRender) {
-                if (stale) MixLog.i("puente: el plan cambió (${preparedForPair?.plannedSpec?.style?.id} → ${bridgeSpec.style.id}), se rehace")
+                if (stale) MixLog.i("puente: el plan cambió (${preparedForPair.plannedSpec.style.id} → ${bridgeSpec.style.id}), se rehace")
                 launchBridgeRender(
                     pairKey = pairKey,
                     outgoingKey = me,
@@ -751,11 +765,11 @@ class Crossfade(
         if (simple) plannedExit = me to liveEnd
         if (preparedFor == me && preparedBridgeWav == null && (preparedAtMs != liveAt || switchToBridge)) stopTail()
         val loadedBridge = preparedBridgeWav?.takeIf { preparedFor == me }
-        fun PreparedBridge.asUi() = spec.mixUi(spec.cueOutStartMs, spec.preRollStartMs + switchWavMs, MixUiState.Ready, uiPair)
+        fun PreparedBridge.asUi() = spec.mixUi(spec.mixMarkMs(preparedFromMs.takeIf { this === loadedBridge }), spec.preRollStartMs + switchWavMs, MixUiState.Ready, uiPair)
         // handOver receives this step's mixPlan too: analysis/lyrics may have changed it since deck preparation.
         val liveUi = liveMixUi(uiPair, liveAt, liveEnd - liveAt, mixPlan.takeUnless { simple }, smart && !simple)
         val pendingUi = bridgeSpec?.let {
-            it.mixUi(it.cueOutStartMs, plannedSwitchMs(it), MixUiState.Preparing, uiPair)
+            it.mixUi(it.mixMarkMs(), plannedSwitchMs(it), MixUiState.Preparing, uiPair)
         } ?: MixUi(-1L, -1L, null, MixUiState.Preparing, uiPair)
         val notice = selectedMixUi(
             live = liveUi,
@@ -1069,7 +1083,7 @@ class Crossfade(
             if (cancelled() || nextItem?.mediaId != pair.second ||
                 !mixNext(slots.outgoing, player.nextMediaItemIndex)) return
             val smart = smartMix() && !simple
-            val nextStartMs = (plan?.incomingStartMs ?: nextItem?.let(nextStartPosition) ?: 0L).coerceAtLeast(0L)
+            val nextStartMs = (plan?.incomingStartMs ?: nextStartPosition(nextItem)).coerceAtLeast(0L)
             // Sin mezcla inteligente, fundido clásico aunque haya plan del DJ.
             val style = if (!smart) DjTransitionStyle.SmoothEqualPower else plan?.style
             val matched = style == DjTransitionStyle.BeatMatchLongMix
@@ -1163,7 +1177,7 @@ class Crossfade(
             val echoProc = outgoingEchoProcessor
             val rolled = style == DjTransitionStyle.LoopRollOut
             val filtered = (style == DjTransitionStyle.EchoOutFilterSweep || rolled) && plan?.useHighPassSweep == true && echoProc != null
-            val echoWet = if (filtered && !rolled) plan?.echoOutWet ?: 0f else 0f
+            val echoWet = if (filtered && !rolled) plan.echoOutWet else 0f
             // Sin mezcla inteligente o sin bucle en el plan, fuera el bucle.
             val looped = plan?.loopBeats?.let { it > 0 } == true && style != DjTransitionStyle.SmoothEqualPower && loop.isArmed
             if (!looped) loop.disarm()
@@ -1171,7 +1185,7 @@ class Crossfade(
             var division = 1
             if (echoProc != null && filtered && echoWet > 0f) {
                 echoProc.configureEffect(
-                    delayMs = plan!!.echoDelayMs.toInt().coerceIn(80, 1000),
+                    delayMs = plan.echoDelayMs.toInt().coerceIn(80, 1000),
                     feedback = plan.echoFeedback,
                 )
             }
@@ -1188,7 +1202,7 @@ class Crossfade(
             val start = System.nanoTime()
             val waitedMs = (start - waitStart) / 1_000_000L
             MixLog.i(
-                "salto a ${nextItem?.mediaId} en $nextStartMs ms (espera ${waitedMs}ms), fundido $length ms, " +
+                "salto a ${nextItem.mediaId} en $nextStartMs ms (espera ${waitedMs}ms), fundido $length ms, " +
                     "${style ?: if (smart) "inteligente" else "clásica"} (${plan?.reason ?: "sin plan"}), " +
                     "BPM ${outAudio?.bpm ?: "?"}/${"%.2f".format(outAudio?.bpmConfidence ?: 0.0)} → " +
                     "${inAudio?.bpm ?: "?"}/${"%.2f".format(inAudio?.bpmConfidence ?: 0.0)}, saliente a ${"%.3f".format(tailSpeed)}×",
@@ -1230,7 +1244,7 @@ class Crossfade(
                         }
                         incomingProcessor?.cutAmount = SmartMixMath.djBassCut(p, swapAt, swapWidth, incoming = true)
                         outgoingProcessor?.cutAmount = SmartMixMath.djBassCut(p, swapAt, swapWidth, incoming = false)
-                        if (filtered && echoProc != null && plan != null) {
+                        if (filtered) {
                             val (dry, wet, feed) = SmartMixMath.djEcho(p, echoWet)
                             echoProc.updateSweep(
                                 cutoffHz = SmartMixMath.djHighPassHz(p, plan.highPassStartHz, plan.highPassEndHz),
@@ -1243,7 +1257,7 @@ class Crossfade(
                 }
 
                 if (looped) {
-                    val d = SmartMixMath.loopDivision(p, rolled, plan!!.loopBeats)
+                    val d = SmartMixMath.loopDivision(p, rolled, plan.loopBeats)
                     if (d != division) {
                         division = d
                         loop.division = d
@@ -1346,7 +1360,6 @@ class Crossfade(
         val until = System.nanoTime() + budgetMs * 1_000_000L
         var good = 0
         var drift = player.currentPosition - t.currentPosition
-        var anySpeedChange = false
         var lastSpeedUpdateAt = 0L
         repeat(ALIGN_ROUNDS) { round ->
             good = 0
@@ -1363,7 +1376,6 @@ class Crossfade(
                     val enoughTime = (now - lastSpeedUpdateAt) >= ALIGN_STEP_MS * 1_000_000L
                     if (abs(drift) > ALIGN_DEADBAND_MS && enoughTime && abs(curSpeed - v) >= MIN_ALIGN_SPEED_DELTA) {
                         t.setPlaybackSpeed(v)
-                        anySpeedChange = true
                         lastSpeedUpdateAt = now
                     }
                 }
@@ -1372,9 +1384,8 @@ class Crossfade(
             val changed = t.playbackParameters.speed != 1f
             if (changed) {
                 t.setPlaybackSpeed(1f)
-                anySpeedChange = true
-            }
-            if (changed) delay(SPEED_SETTLE_MS) else if (round == 0) delay(NO_CHANGE_SETTLE_MS)
+                delay(SPEED_SETTLE_MS)
+            } else if (round == 0) delay(NO_CHANGE_SETTLE_MS)
             if (gone()) { stopTail(); return null }
             // Mediana recortada, como en el relevo: una sola lectura del reloj BT puede ir 10–20 ms desviada.
             drift = steadyError({ player.currentPosition - t.currentPosition }, gone) ?: run { stopTail(); return null }
@@ -1421,7 +1432,7 @@ class Crossfade(
         val uiRevision = mixUiRevision
         val inDurHint = incoming.mediaMetadata.durationMs?.takeIf { it > 0L }
 
-        val (aRange, bRange) = bridgeSliceRanges(spec, outgoingDurMs, inDurHint)
+        val (aRange, bRange) = spec.sliceRanges(outgoingDurMs, inDurHint)
         val aFrom = aRange.first
         val aTo = aRange.last
         val bFrom = bRange.first
@@ -1461,7 +1472,7 @@ class Crossfade(
                 var stemsA: SeparatedStems? = null
                 var stemsB: SeparatedStems? = null
                 var stemsElapsedMs = 0L
-                if (wantsStems && stemSeparator != null) {
+                if (wantsStems) {
                     // Plazo: lo que queda hasta el preRoll menos lo que cuesta renderizar y cargar el puente (antes, 10 s fijos).
                     val budget = StemTiming.budgetMs(spec.preRollStartMs - player.currentPosition, ANDROID_STEM_RENDER_RESERVE_MS)
                     val estimate = stemSeparator.msPerChunk?.let {
@@ -1498,8 +1509,8 @@ class Crossfade(
                 }
                 val dspT0 = System.nanoTime()
                 val (rendered, preRoll12k, syncRefB) = withContext(Dispatchers.Default) {
-                    val sA = sliceA!!
-                    val sB = sliceB!!
+                    val sA = sliceA
+                    val sB = sliceB
                     val r = DjBridgeRenderer.renderSliceBridge(
                         spec = spec,
                         sliceA = sA.stereoPcm,
@@ -1575,11 +1586,11 @@ class Crossfade(
                     handoffBTrackMs = rendered.handoffBTrackMs,
                     endBTrackMs = rendered.endBTrackMs,
                     bakedGainA = gainA,
-                    bakedGainB = gainB,
                     preRoll12k = preRoll12k,
                     syncRefB12k = syncRefB.first,
                     syncRefBOriginMs = syncRefB.second,
-                    sliceInfo = sliceInfo,
+                    clockA = rendered.clockA,
+                    clockB = rendered.clockB,
                 )
                 AudioLevels.tapEnabled = true
                 published = true
@@ -1615,6 +1626,7 @@ class Crossfade(
         val tailScale = (outGainNow / bridge.bakedGainA.coerceAtLeast(0.05f)).coerceIn(0.5f, 1.5f)
         // Media3 entrega los listeners dentro de seekTo en el hilo de aplicación (Main.immediate).
         var interrupted = false
+        var sought = false
         fun nowMs() = System.nanoTime() / 1_000_000L
         val sessionClock = BridgeHandoff.ContinuousPlayback().apply { update(player.isPlaying, nowMs()) }
         val wavClock = BridgeHandoff.ContinuousPlayback().apply { update(t.isPlaying, nowMs()) }
@@ -1632,7 +1644,7 @@ class Crossfade(
         val listener = object : Player.Listener {
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 sessionClock.update(false, nowMs()); sessionClock.update(player.isPlaying, nowMs())
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && !ownSeek) interrupted = true
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && !ownSeek) { interrupted = true; sought = true }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady) interrupted = true
@@ -1679,6 +1691,11 @@ class Crossfade(
         // Hasta el relevo A→WAV solo suena A: si se deja antes por algo pasajero, el puente se conserva y el siguiente
         // paso lo vuelve a cargar con desplazamiento mientras quede pre-roll para alinear (`bridgeStartOffsetMs`).
         var relayStarted = false
+        // Desde el relevo A→WAV: por dónde va la canción que se oye, que en el puente puede ir estirada.
+        fun heardSong(): Pair<String, Long> =
+            if (slots.onIncoming) bridge.incomingId to bridge.clockB.atMs(t.currentPosition)
+            else bridge.outgoingId to bridge.clockA.atMs(t.currentPosition)
+        var following = false
         handingOver = true
         try {
             t.setPlaybackSpeed(1f)
@@ -1719,8 +1736,10 @@ class Crossfade(
                     stopTail()
                     return
                 }
+                if (player.currentPosition >= bridge.spec.preRollStartMs + initialWavOffsetMs) showMixing(true)
                 delay(FRAME_MS)
             }
+            showMixing(true)
             lead = nextLeadMs(lead, player.currentPosition - pPosAtPlay, t.currentPosition - tPosAtPlay)
             val measuredShiftA = measureWaveShiftMs(
                 refMono12k = bridge.preRoll12k,
@@ -1844,7 +1863,7 @@ class Crossfade(
                     onStartError = { e -> MixLog.i("puente: A→WAV al relevar err=$e ms${if (strict) "" else " (sin margen para reajustar)"}") },
                 )
                 if (entryResult != BridgeHandoff.Result.OutOfSync || !strict || entryWavGain > 0f) break
-                tailGate?.open = false
+                tailGate.open = false
                 entryRetried = true
                 val again = alignBridgePreRoll(t, bridge.spec.preRollStartMs, shiftA, alignDeadlineWavMs - RETRY_GUARD_MS, retry = true) {
                     cancelledPre() || !stableClocks()
@@ -1871,11 +1890,12 @@ class Crossfade(
             setTailGain(t, tailScale)
             onFadeIn(0f)
             sessionGate?.open = false
+            following = true
+            BridgePosition.follow(::heardSong)
 
             // Saltar el reproductor de sesión silenciado a la canción B cerca de la entrega en seco.
             if (player.nextMediaItemIndex != slots.incoming || slots.incoming !in 0 until player.mediaItemCount) {
                 onFadeIn(1f)
-                stopTail()
                 MixLog.i("puente ${bridge.spec.style.id}: no hay siguiente en la cola, sigue A")
                 return
             }
@@ -1886,13 +1906,12 @@ class Crossfade(
             while (t.currentPosition < seekAtWav) {
                 // The WAV may already carry dry A while new lyrics arrive: it is still reversible before effects.
                 if (t.currentPosition < bridge.renderedPreRollMs && !safeBridge(bridge)) {
-                    onFadeIn(1f); stopTail(); clearBridge(onlyIf = bridge)
+                    onFadeIn(1f); clearBridge(onlyIf = bridge)
                     MixLog.i("puente ${bridge.spec.style.id}: se deja en el tramo seco (llegó letra que protege un estribillo)")
                     return
                 }
                 if (sessionCancelled(slots.outgoing)) {
                     onFadeIn(1f)
-                    stopTail()
                     MixLog.i(whyCancel("puente seco", slots.outgoing))
                     return
                 }
@@ -2164,6 +2183,15 @@ class Crossfade(
         } finally {
             // Un seek a la misma posición puede no vaciar el sink: no heredar su rampa en otra búsqueda.
             sessionGate?.clearPendingFade()
+            BridgePosition.clear()
+            // En pausa a medio puente la sesión, a 1×, no está donde se oía: al reanudar tiene que seguir desde ahí.
+            if (shouldAlignPausedSession(following, player.playWhenReady, sought, t.playerError != null, t.playbackState)) {
+                val (id, at) = heardSong()
+                if (player.currentMediaItem?.mediaId == id && abs(player.currentPosition - at) > BRIDGE_PAUSE_SEEK_MS) {
+                    MixLog.i("puente ${bridge.spec.style.id}: en pausa, la sesión pasa de ${player.currentPosition} a $at ms (lo que se oía)")
+                    seekSession(player.currentMediaItemIndex, at.coerceAtLeast(0L))
+                }
+            }
             player.removeListener(listener)
             t.removeListener(wavListener)
             handingOver = false
@@ -2473,6 +2501,15 @@ class Crossfade(
     }
 
     internal companion object {
+        internal fun shouldAlignPausedSession(
+            following: Boolean,
+            playWhenReady: Boolean,
+            sought: Boolean,
+            hasError: Boolean,
+            playbackState: Int,
+        ): Boolean = following && !playWhenReady && !sought && !hasError &&
+            playbackState != Player.STATE_ENDED && playbackState != Player.STATE_IDLE
+
         const val IDLE_MS = 500L
         private const val SLEEP_UNTIL_EVENT_MS = -1L
         private const val TAIL_IDLE_RELEASE_MS = 25_000L
@@ -2545,6 +2582,8 @@ class Crossfade(
         const val BRIDGE_LONG_PULSE_MS = 420L
         const val BRIDGE_PULSE_MAX_NUDGE = 0.25f
         const val BRIDGE_COARSE_SEEK_MS = 95L
+        /** Pausa a medio puente: por debajo, lo que se oía y la sesión son el mismo sitio. */
+        const val BRIDGE_PAUSE_SEEK_MS = 40L
 
         /** B sigue silenciada. Reservar dos rondas para afinar después de los pulsos grandes.
          * [roomMs] ya descuenta el drenaje de la puerta y el relevo. */
@@ -2582,30 +2621,6 @@ class Crossfade(
          * volver a medir, con holgura de fotogramas. Así el reintento acaba antes del límite y aún queda el relevo final
          * (permisivo) con su puerta, que ese límite ya reserva.
          */
-        /**
-         * Tramos de A y de B que lee el puente de [spec]. Los comparte la separación adelantada: decodificar lo mismo da
-         * las mismas muestras y las mismas ventanas, así sus stems valen tal cual al preparar el puente de verdad.
-         */
-        internal fun bridgeSliceRanges(spec: DjBridgeSpec, outgoingDurMs: Long, inDurHint: Long?): Pair<LongRange, LongRange> {
-            val aCrossSpan = max(spec.transitionDurationMs, (spec.transitionDurationMs * spec.outgoingTempoRatio).roundToLong())
-            val aFrom = minOf(
-                spec.preRollStartMs - 600L,
-                if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs - 600L else spec.preRollStartMs,
-            ).coerceAtLeast(0L)
-            val aTo = (maxOf(
-                spec.cueOutEndMs,
-                spec.cueOutStartMs + aCrossSpan,
-                if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs + spec.loopCellMs else 0L,
-            ) + spec.brakeDurationMs + 1_600L).coerceAtMost(outgoingDurMs)
-            val minInAnchor = min(spec.entryInMs, spec.lyricLoop?.inPhraseStartMs ?: spec.entryInMs)
-            val bFrom = (minInAnchor - 3_200L).coerceAtLeast(0L)
-            val bCrossSpan = (spec.transitionDurationMs * spec.tempoMatchRatio).roundToLong()
-            val bGlideSpan = DjTempoMatch.returnGlideSourceMs(spec.bpmA * spec.outgoingTempoRatio, spec.tempoMatchRatio)
-            val maxBTo = max(spec.dryBResumeMs + 3_500L, spec.entryInMs + bCrossSpan + bGlideSpan + spec.postRollMs + 4_500L)
-            val bTo = inDurHint?.let { min(maxBTo, it) } ?: maxBTo
-            return (aFrom..aTo) to (bFrom..bTo)
-        }
-
         internal fun companionRetryFits(wavPosMs: Long, maxWavPosMs: Long, pendingMs: Long?): Boolean {
             val settleMs = max(BRIDGE_SPEED_SETTLE_MS, (pendingMs ?: 0L).coerceIn(0L, 1_450L) + 200L)
             // Antes del reajuste: la medida del propio relevo, devolver ganancias y la primera medida del reajuste.

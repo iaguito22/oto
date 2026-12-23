@@ -48,7 +48,7 @@ internal fun LibraryCopiesSettings(prefs: Prefs, accent: Color) {
                 if (state.entries.isEmpty()) Text("Aún no hay copias automáticas: la primera se hace poco después de abrir Oto.", style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
                 state.entries.forEach { e ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !state.busy) { scope.launch { copies.choose(e) } }.padding(horizontal = 8.dp, vertical = 7.dp),
+                        Modifier.fillMaxWidth().clip(RowShape).clickable(enabled = !state.busy) { scope.launch { copies.choose(e) } }.padding(horizontal = 8.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(LibraryCopies.title(e), style = OtoType.rowTitle, modifier = Modifier.weight(1f))

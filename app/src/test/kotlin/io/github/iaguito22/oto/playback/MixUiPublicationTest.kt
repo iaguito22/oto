@@ -145,6 +145,21 @@ class MixUiPublicationTest {
         assertEquals("Corte en drop", spec.copy(phraseEndCut = false).mixUi(99_500, 100_000, MixUiState.Preparing, pair).styleLabel)
     }
 
+    @Test fun theMarkIsWhereTheBridgeStartsAndSeekingBeforeItKeepsTheMix() {
+        // Issue #10: la marca iba al cruce (100 s) y «Mezclando» entraba segundos antes.
+        val spec = io.github.iaguito22.oto.dj.DjBridgeSpec(
+            style = io.github.iaguito22.oto.dj.DjBridgeStyle.ClubMashup, preRollStartMs = 93_000, cueOutStartMs = 100_000,
+            cueOutEndMs = 114_000, entryInMs = 10_000, dryBResumeMs = 32_000, transitionDurationMs = 14_000,
+        )
+        assertEquals(93_000L, spec.mixMarkMs())
+        assertEquals(93_000L, spec.mixMarkMs(93_000))
+        // Tras saltar dentro del pre-roll el puente se carga más adelante, y la marca con él.
+        assertEquals(95_250L, spec.mixMarkMs(95_250))
+        for (ms in 80_000L..spec.mixMarkMs() + 800L step 100L) {
+            assertNotNull("se pierde al saltar a $ms", bridgeStartOffsetMs(ms, spec.preRollStartMs, 7_000, 1_200, 250))
+        }
+    }
+
     @Test fun smartPlanNotKnownDoesNotInventAProgressMarker() {
         val pending = liveMixUi(pair, 100_000, 10_000, null, true)
         assertEquals(MixUiState.Preparing, pending.state)

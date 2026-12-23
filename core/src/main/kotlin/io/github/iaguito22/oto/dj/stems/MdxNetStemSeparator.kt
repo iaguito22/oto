@@ -61,7 +61,7 @@ class MdxNetStemSeparator(
             Thread(wrapped, "oto-onnx-stems").apply {
                 isDaemon = true
                 if (setup == null) {
-                    priority = (Thread.NORM_PRIORITY - 2).coerceAtLeast(Thread.MIN_PRIORITY)
+                    priority = DjDsp.threadPriority
                 }
             }
         }
@@ -576,7 +576,7 @@ class MdxNetStemSeparator(
                     val helperExec = Executors.newSingleThreadExecutor { r ->
                         Thread(r, "oto-stems-stft").apply {
                             isDaemon = true
-                            priority = (Thread.NORM_PRIORITY - 1).coerceAtLeast(Thread.MIN_PRIORITY)
+                            priority = DjDsp.threadPriority
                         }
                     }
                     var activeFuture: java.util.concurrent.Future<*>? = null

@@ -5,7 +5,9 @@ import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.pages.PlaylistPage
+import io.github.iaguito22.oto.ExplainedException
 import io.github.iaguito22.oto.Heard
+import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.account.OTO_LIST_NOTE
 import io.github.iaguito22.oto.account.OTO_MANIFEST_TITLE
 import io.github.iaguito22.oto.toHeard
@@ -110,12 +112,12 @@ object YouTubeImport {
      */
     suspend fun fromLink(text: String): Result<SourceList> {
         val link = YouTubeLink.parse(text)
-            ?: return Result.failure(IllegalArgumentException("Eso no es un enlace de una lista de YouTube o YouTube Music"))
+            ?: return Result.failure(ExplainedException("Eso no es un enlace de una lista de YouTube o YouTube Music"))
         val list = link.list
-            ?: return Result.failure(IllegalArgumentException("Es el enlace de una canción, no de una lista. Pégalo en el buscador para abrirla."))
+            ?: return Result.failure(ExplainedException("Es el enlace de una canción, no de una lista. Pégalo en el buscador para abrirla."))
         return runCatching {
             val first = YouTube.playlist(list).getOrThrow()
-            if (first.playlist.title.isBlank()) throw IllegalStateException("YouTube no encuentra esa lista (¿es privada?)")
+            if (first.playlist.title.isBlank()) throw ExplainedException("YouTube no encuentra esa lista (¿es privada?)")
             val liked = list == LIKED
             val tracks = first.songs.distinctBy { it.id }.map(::toSourceTrack)
             val next = firstContinuation(first)
@@ -139,10 +141,10 @@ object YouTubeImport {
      * para que [Importer] baje en paralelo únicamente las que el usuario elija.
      */
     suspend fun account(excludeIds: Set<String> = emptySet()): Result<List<SourceList>> = runCatching {
-        if (YouTube.cookie.isNullOrBlank()) throw IllegalStateException("Entra con tu cuenta de YouTube Music (Ajustes → Cuenta) para ver tus listas.")
+        if (YouTube.cookie.isNullOrBlank()) throw ExplainedException("Entra con tu cuenta de YouTube Music (Ajustes → Cuenta) para ver tus listas.")
         val items = ArrayList<PlaylistItem>()
         val seenTokens = HashSet<String>()
-        var page = YouTube.library(LIBRARY_PLAYLISTS).getOrThrow()
+        val page = YouTube.library(LIBRARY_PLAYLISTS).getOrThrow()
         items += page.items.filterIsInstance<PlaylistItem>()
         var next = page.continuation
         while (next != null && seenTokens.add(next)) {
@@ -191,7 +193,7 @@ object YouTubeImport {
             next = list.pendingContinuation
         } else {
             val first = YouTube.playlist(yt).getOrThrow()
-            if (first.playlist.title.isBlank()) throw IllegalStateException("YouTube no encuentra esa lista (¿es privada?)")
+            if (first.playlist.title.isBlank()) throw ExplainedException("YouTube no encuentra esa lista (¿es privada?)")
             fromOto = yt != LIKED && first.playlist.description.orEmpty().startsWith(OTO_LIST_NOTE)
             if (fromOto) return@runCatching Fetched(emptyList(), fromOto = true)
             var added = 0
@@ -217,10 +219,12 @@ object YouTubeImport {
 
     /** Lo que hay que poner en la búsqueda al pegar un enlace: la canción, la lista o, si trae las dos, las dos. */
     suspend fun open(link: YouTubeLink): Result<List<YTItem>> = runCatching {
-        val song = link.video?.let { v -> YouTube.queue(listOf(v)).getOrNull()?.firstOrNull() }
-        val list = link.list?.let { l -> YouTube.playlist(l).getOrNull()?.playlist?.takeIf { it.title.isNotBlank() } }
-        listOfNotNull<YTItem>(song, list).ifEmpty {
-            throw IllegalStateException(if (link.video != null) "YouTube no encuentra esa canción" else "YouTube no encuentra esa lista (¿es privada?)")
+        val song = link.video?.let { v -> YouTube.queue(listOf(v)) }
+        val list = link.list?.let { l -> YouTube.playlist(l) }
+        listOfNotNull<YTItem>(song?.getOrNull()?.firstOrNull(), list?.getOrNull()?.playlist?.takeIf { it.title.isNotBlank() }).ifEmpty {
+            // Sin red no se sabe si existe.
+            listOfNotNull(song, list).firstNotNullOfOrNull { r -> r.exceptionOrNull()?.takeIf(LoadProblem::isOffline) }?.let { throw it }
+            throw ExplainedException(if (link.video != null) "YouTube no encuentra esa canción" else "YouTube no encuentra esa lista (¿es privada?)")
         }
     }
 
@@ -232,7 +236,7 @@ object YouTubeImport {
         first.songsContinuation ?: first.continuation?.takeIf { first.songs.size >= PAGE_FALLBACK_MIN }
 
     private fun toSourceTrack(s: SongItem) =
-        SourceTrack(s.title, s.artists.map { it.name }, s.album?.name, s.duration?.let { it * 1000L }, song = s.toHeard())
+        SourceTrack(s.title, s.artists.map { it.name }, s.duration?.let { it * 1000L }, song = s.toHeard())
 
     private const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
     private const val LIKED = "LM"

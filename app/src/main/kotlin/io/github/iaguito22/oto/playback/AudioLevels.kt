@@ -191,6 +191,7 @@ object AudioLevels {
 
         private var pendingBass = FloatArray(16)
         private var pendingFull = FloatArray(16)
+        private var pendingCount = 0
 
         private fun measure(buffer: ByteBuffer, ptsUs: Long) {
             val bytes = when (encoding) {
@@ -212,8 +213,9 @@ object AudioLevels {
             val b = if (buffer.order() == ByteOrder.nativeOrder()) buffer else buffer.duplicate().order(ByteOrder.nativeOrder())
             var pos = b.position()
             val invCh = 1f / ch
-            var pendingCount = 0
+            pendingCount = 0
 
+            // El camino sin tap no toma tapLock ni baja a 12 kHz (95 % de la reproducción).
             if (needTap) {
                 val trackPtsUs = (ptsUs - tapOffsetUs).coerceAtLeast(0L)
                 val tapStep = DjAlign.SYNC_TAP_SAMPLE_RATE.toLong()
@@ -229,20 +231,8 @@ object AudioLevels {
                         tapBucketCount = 0
                     }
                     for (f in 0 until count) {
-                        var mono = 0f
-                        if (bytes == 2) {
-                            for (c in 0 until ch) {
-                                mono += b.getShort(pos) * (1f / 32768f)
-                                pos += 2
-                            }
-                        } else {
-                            for (c in 0 until ch) {
-                                mono += b.getFloat(pos)
-                                pos += 4
-                            }
-                        }
-                        mono *= invCh
-                        if (!mono.isFinite()) mono = 0f
+                        val mono = monoAt(b, pos, bytes, ch, invCh)
+                        pos += frameBytes
                         tapBucketSum += mono
                         tapBucketCount++
                         tapAcc += tapStep
@@ -254,77 +244,51 @@ object AudioLevels {
                             tapBucketSum = 0f
                             tapBucketCount = 0
                         }
-                        if (uiActive) {
-                            if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / r
-                            lp1 += alpha * (mono - lp1)
-                            lp2 += alpha * (lp1 - lp2)
-                            sum += lp2 * lp2
-                            fullSum += mono * mono
-                            if (++frames == CHUNK) {
-                                val bassRms = sqrt(sum / CHUNK).toFloat()
-                                val fullRms = sqrt(fullSum / CHUNK).toFloat()
-                                push(bassRms)
-                                if (chunkCb != null) {
-                                    if (pendingCount == pendingBass.size) {
-                                        pendingBass = pendingBass.copyOf(pendingCount * 2)
-                                        pendingFull = pendingFull.copyOf(pendingCount * 2)
-                                    }
-                                    pendingBass[pendingCount] = bassRms
-                                    pendingFull[pendingCount] = fullRms
-                                    pendingCount++
-                                }
-                                sum = 0.0
-                                fullSum = 0.0
-                                frames = 0
-                            }
-                        }
+                        if (uiActive) level(mono, ptsUs, f, r, chunkCb != null)
                     }
                     expectedNextTrackUs = trackPtsUs + (count * 1_000_000L / r)
                 }
             } else {
-                // Camino rápido sin tapLock ni downsampling 12 kHz (95 % de la reproducción).
                 for (f in 0 until count) {
-                    var mono = 0f
-                    if (bytes == 2) {
-                        for (c in 0 until ch) {
-                            mono += b.getShort(pos) * (1f / 32768f)
-                            pos += 2
-                        }
-                    } else {
-                        for (c in 0 until ch) {
-                            mono += b.getFloat(pos)
-                            pos += 4
-                        }
-                    }
-                    mono *= invCh
-                    if (!mono.isFinite()) mono = 0f
-                    if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / r
-                    lp1 += alpha * (mono - lp1)
-                    lp2 += alpha * (lp1 - lp2)
-                    sum += lp2 * lp2
-                    fullSum += mono * mono
-                    if (++frames == CHUNK) {
-                        val bassRms = sqrt(sum / CHUNK).toFloat()
-                        val fullRms = sqrt(fullSum / CHUNK).toFloat()
-                        push(bassRms)
-                        if (chunkCb != null) {
-                            if (pendingCount == pendingBass.size) {
-                                pendingBass = pendingBass.copyOf(pendingCount * 2)
-                                pendingFull = pendingFull.copyOf(pendingCount * 2)
-                            }
-                            pendingBass[pendingCount] = bassRms
-                            pendingFull[pendingCount] = fullRms
-                            pendingCount++
-                        }
-                        sum = 0.0
-                        fullSum = 0.0
-                        frames = 0
-                    }
+                    level(monoAt(b, pos, bytes, ch, invCh), ptsUs, f, r, chunkCb != null)
+                    pos += frameBytes
                 }
             }
             if (chunkCb != null && pendingCount > 0) {
                 for (i in 0 until pendingCount) chunkCb(r, pendingBass[i], pendingFull[i])
             }
+        }
+
+        private fun monoAt(b: ByteBuffer, at: Int, bytes: Int, ch: Int, invCh: Float): Float {
+            var mono = 0f
+            if (bytes == 2) for (c in 0 until ch) mono += b.getShort(at + c * 2) * (1f / 32768f)
+            else for (c in 0 until ch) mono += b.getFloat(at + c * 4)
+            mono *= invCh
+            return if (mono.isFinite()) mono else 0f
+        }
+
+        /** Suma una muestra al trozo en curso; al completarlo lo guarda y, si [report], lo deja pendiente de avisar. */
+        private fun level(mono: Float, ptsUs: Long, f: Int, r: Int, report: Boolean) {
+            if (frames == 0) chunkStartUs = ptsUs + f * 1_000_000L / r
+            lp1 += alpha * (mono - lp1)
+            lp2 += alpha * (lp1 - lp2)
+            sum += lp2 * lp2
+            fullSum += mono * mono
+            if (++frames < CHUNK) return
+            val bassRms = sqrt(sum / CHUNK).toFloat()
+            push(bassRms)
+            if (report) {
+                if (pendingCount == pendingBass.size) {
+                    pendingBass = pendingBass.copyOf(pendingCount * 2)
+                    pendingFull = pendingFull.copyOf(pendingCount * 2)
+                }
+                pendingBass[pendingCount] = bassRms
+                pendingFull[pendingCount] = sqrt(fullSum / CHUNK).toFloat()
+                pendingCount++
+            }
+            sum = 0.0
+            fullSum = 0.0
+            frames = 0
         }
 
         /** Un golpe es un trozo bastante más fuerte que la media de los últimos ~2 s, no un trozo fuerte sin más. */

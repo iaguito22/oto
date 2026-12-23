@@ -1,5 +1,10 @@
 package io.github.iaguito22.oto.remote
 
+import io.github.iaguito22.oto.ui.RemoteIcon
+import io.github.iaguito22.oto.ui.RemoteDisclosure
+import io.github.iaguito22.oto.ui.DeviceIdentity
+import io.github.iaguito22.oto.ui.ContinueListening
+import io.github.iaguito22.oto.ui.RetryingImage
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -117,9 +123,11 @@ private fun DevicesContent(onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // Primero el estado del vínculo; debajo, mover la música y gestionar el enlace.
             DeviceIdentity(
-                remote?.optString("name")?.takeIf { it.isNotBlank() && it!="null" } ?: if(linked) "Oto Desktop" else "Vincula un ordenador",
+                remote?.textOrNull("name") ?: if(linked) "Oto Desktop" else "Vincula un ordenador",
                 when { connected -> "Conectado · Red local"; linked -> "Sin conexión"; else -> "Sin vincular" },
                 connected,
+                ImageVector.vectorResource(R.drawable.ic_link_devices),
+                MaterialTheme.typography.titleMedium,
             ) {
                 if (!connected) {
                     Text(if (linked) "Abre Oto en el ordenador y usa la misma red. Se reconectará automáticamente."
@@ -143,10 +151,10 @@ private fun DevicesContent(onClose: () -> Unit) {
             if (connected) {
                 // Un solo paso, según dónde esté la música: aquí se envía; en el ordenador (o siguiéndolo), se trae.
                 val other = remote!!
-                val otherSong = other.optString("id").takeIf { it.isNotBlank() && it!="null" }?.let { other.optString("title") }
+                val otherSong = other.textOrNull("id")?.let { other.text("title") }
                 val here = following == null && local.id != null
                 ContinueListening(
-                    artwork = if (here) local.artwork else other.optString("artwork").takeUnless { it.isBlank() || it == "null" },
+                    artwork = { RemoteArtwork(if (here) local.artwork else other.textOrNull("artwork"), it) },
                     song = if(here) local.title else otherSong,
                     where = when {
                         here -> if(local.playing) "Sonando en este móvil" else "En pausa en este móvil"
@@ -154,7 +162,7 @@ private fun DevicesContent(onClose: () -> Unit) {
                         else -> "Pon algo en cualquiera de los dos"
                     },
                     action = if(here) "Enviar al ordenador" else "Traer a este móvil",
-                    sending = here,
+                    arrow = ImageVector.vectorResource(if (here) R.drawable.ic_link_north_east else R.drawable.ic_link_south_west),
                     enabled = !busy && (here || otherSong != null),
                     onClick = { if(here) action { devices.transferThere();result="La música continúa en el ordenador" } else action { devices.transferHere();result="La música continúa aquí" } },
                 )
@@ -176,7 +184,7 @@ private fun DevicesContent(onClose: () -> Unit) {
             }
             Surface(shape = RoundedCornerShape(18.dp), color = Oto.colors.field) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-                    RemoteDisclosure("Red local", if (status == "Sin conexión") "Detalles" else status, details) { details = !details }
+                    RemoteDisclosure("Red local", if (status == "Sin conexión") "Detalles" else status, details, ImageVector.vectorResource(R.drawable.ic_link_expand_more)) { details = !details }
                     AnimatedVisibility(details) {
                         Text("La conexión es directa entre los dos equipos, sin pasar por internet.",
                             Modifier.padding(start = 6.dp, end = 6.dp, bottom = 12.dp), style = OtoType.rowSub, color = faint)
@@ -200,4 +208,11 @@ private fun DevicesContent(onClose: () -> Unit) {
         confirmButton={TextButton(onClick={confirmAccount=false; action { devices.sendAccount(); accountSent=true }}) { Text("Compartir") }},
         dismissButton={TextButton(onClick={confirmAccount=false}) { Text("Cancelar") }},
     )
+}
+
+@Composable private fun RemoteArtwork(url: String?, modifier: Modifier) {
+    Box(modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha=.05f)), contentAlignment=Alignment.Center) {
+        Icon(ImageVector.vectorResource(R.drawable.ic_library_music), null, tint=MaterialTheme.colorScheme.onSurface.copy(alpha=.15f))
+        RetryingImage(model=url, contentDescription=null, modifier=Modifier.fillMaxSize(), contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+    }
 }

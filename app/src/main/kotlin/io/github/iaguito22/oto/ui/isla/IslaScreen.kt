@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.ui.isla
 
+import io.github.iaguito22.oto.ui.theme.dimMatrix
+import io.github.iaguito22.oto.toHeard
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
@@ -752,10 +754,12 @@ private fun SourceHeader(source: Source?, pull: Animatable<Float, *>, onCenter: 
         verticalArrangement = Arrangement.Center,
     ) {
         val s = shown ?: return@Column
-        Text(
-            (if (s.item == null && s.local == null) s.kind else "Desde ${s.kind.lowercase()}").uppercase(),
-            style = OtoType.label.copy(fontSize = 11.sp), color = c.textMuted, maxLines = 1,
-        )
+        s.shownKind?.let { kind ->
+            Text(
+                (if (s.item == null && s.local == null) kind else "Desde ${kind.lowercase()}").uppercase(),
+                style = OtoType.label.copy(fontSize = 11.sp), color = c.textMuted, maxLines = 1,
+            )
+        }
         Text(
             s.title, style = OtoType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 48.dp),
@@ -888,7 +892,6 @@ private fun Artists(song: Shown, onArtist: (String, String, Offset) -> Unit, sea
 /** Dónde está guardada una canción: en Me gusta (corazón), solo en alguna lista tuya (marca) o en ninguna. */
 private enum class Saved { No, Listed, Liked }
 
-private fun NowPlaying.toHeard() = id?.let { Heard(it, title, artist, artwork, artists.firstOrNull()?.second) }
 
 @Composable
 private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSaved: () -> Unit) {
@@ -915,7 +918,7 @@ private fun Cover(artwork: String?, side: Dp, paused: Float, saved: Saved, onSav
                 fallback = artwork.takeIf { sharp != null },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                colorFilter = if (paused > 0.001f) ColorFilter.colorMatrix(dim(sat, bright)) else null,
+                colorFilter = if (paused > 0.001f) ColorFilter.colorMatrix(dimMatrix(sat, bright)) else null,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1002,11 +1005,6 @@ private fun HeartBurst(key: Int, side: Dp, modifier: Modifier) {
             tint = Color.White,
         )
     }
-}
-
-private fun dim(saturation: Float, brightness: Float) = ColorMatrix().apply {
-    setToSaturation(saturation)
-    timesAssign(ColorMatrix(floatArrayOf(brightness, 0f, 0f, 0f, 0f, 0f, brightness, 0f, 0f, 0f, 0f, 0f, brightness, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
 }
 
 @Composable

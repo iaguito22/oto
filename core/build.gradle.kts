@@ -4,6 +4,8 @@ plugins {
 }
 
 kotlin {
+    // Lo que comparten las pruebas de :core y las del escritorio.
+    sourceSets["test"].kotlin.srcDir("src/testShared/kotlin")
     jvmToolchain(21)
 }
 
@@ -14,6 +16,11 @@ dependencies {
     api(libs.org.json)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
+    // Solo para compilar `dj/ort`: la biblioteca nativa la pone cada aplicación.
+    compileOnly(libs.onnxruntime.jvm)
     testImplementation(libs.junit)
+    testImplementation(libs.ktor.client.mock)
+    testImplementation(libs.ktor.client.content.negotiation)
+    testImplementation(libs.ktor.serialization.json)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

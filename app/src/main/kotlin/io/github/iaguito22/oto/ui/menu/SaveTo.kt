@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.songCount
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -70,6 +71,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -136,7 +140,7 @@ fun ColumnScope.SaveTo(what: Saving, onDone: () -> Unit, onStartDj: (() -> Unit)
         }
         lists.forEach { p ->
             val inside = remember(p.songs, ids) { p.songs.count { it.id in ids } == ids.size }
-            ToggleRow({ Mosaic(p.songs, 40.dp) }, p.name, count(p.songs.size), inside) {
+            ToggleRow({ Mosaic(p.songs, 40.dp) }, p.name, songCount(p.songs.size), inside) {
                 tick(!inside)
                 if (!inside) songs.forEach { app.player.reactDj(it.id, io.github.iaguito22.oto.dj.DjReaction.Save) }
                 scope.launch { if (inside) prefs.removeAllFromPlaylist(p.id, ids) else prefs.addAllToPlaylist(p.id, songs) }
@@ -237,6 +241,11 @@ internal fun Check(on: Boolean) {
     }
 }
 
+/** Por qué no vale el nombre que se está escribiendo, bajo su campo. */
+@Composable
+internal fun NameProblem(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = OtoType.rowSub, color = DANGER)
+
 /** «Nueva lista…» se convierte en el campo del nombre sin salir de la tarjeta. */
 class NewListState(suggested: String) {
     var naming by mutableStateOf(false)
@@ -244,7 +253,8 @@ class NewListState(suggested: String) {
 }
 
 @Composable
-fun NewListRow(suggested: String, label: String = "Nueva lista…", icon: Int = R.drawable.ic_add, state: NewListState = remember { NewListState(suggested) }, onCreate: (String) -> Unit) {
+fun NewListRow(suggested: String, label: String = "Nueva lista…", icon: Int = R.drawable.ic_add, state: NewListState = remember { NewListState(suggested) },
+    problem: (String) -> String? = { null }, onCreate: (String) -> Unit) {
     val c = Oto.colors
     var naming by remember { state::naming }
     AnimatedContent(
@@ -270,8 +280,10 @@ fun NewListRow(suggested: String, label: String = "Nueva lista…", icon: Int = 
             var name by remember { state::name }
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { delay(120); focus.requestFocus() }
-            val ok = name.text.isNotBlank()
+            val wrong = if (naming) problem(name.text) else null
+            val ok = name.text.isNotBlank() && wrong == null
             val done = { if (ok) { onCreate(name.text); naming = false } }
+            Column {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = Space.xs).height(50.dp).clip(CircleShape).background(c.field)
                     .padding(start = 18.dp, end = 5.dp),
@@ -302,6 +314,8 @@ fun NewListRow(suggested: String, label: String = "Nueva lista…", icon: Int = 
                 ) {
                     Icon(painterResource(R.drawable.ic_check), null, Modifier.size(20.dp), tint = c.onAccent)
                 }
+            }
+            if (wrong != null) NameProblem(wrong, Modifier.padding(bottom = Space.xs))
             }
         }
     }
@@ -351,7 +365,6 @@ fun Mosaic(songs: List<Heard>, size: Dp, corner: Dp = if (size < 64.dp) Radius.s
     }
 }
 
-fun count(n: Int) = if (n == 1) "1 canción" else "$n canciones"
 
 /** La cabecera de todas las tarjetas flotantes: portada de 48, nombre y una línea; a la derecha, si hace falta, un botón. */
 @Composable

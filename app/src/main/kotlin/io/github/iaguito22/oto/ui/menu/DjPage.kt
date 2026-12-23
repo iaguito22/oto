@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.DJ_EMPTY_TITLE
+import io.github.iaguito22.oto.DJ_EMPTY_HINT
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -55,6 +57,7 @@ import io.github.iaguito22.oto.ui.theme.Space
 internal fun DjPage(
     connection: PlayerConnection,
     playing: Boolean,
+    hasMusic: Boolean,
     onBack: () -> Unit,
     onStart: (DjMode) -> Unit,
 ) {
@@ -66,10 +69,7 @@ internal fun DjPage(
     val fullOnce by connection.djFullOnce.collectAsStateWithLifecycle()
     val moodGenre = djGenreLabel(tanda)
     val genres = rememberDjGenres()
-    val modeLabel = when (mode) {
-        DjMode.Adhd -> "DJ rápido"
-        DjMode.Club, DjMode.Normal -> "DJ"
-    }
+    val modeLabel = mode.sessionMode.label
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -216,13 +216,13 @@ internal fun DjPage(
                         .padding(Space.md),
                 ) {
                     Text(
-                        "Buscando tus géneros entre lo que más escuchas…",
+                        if (hasMusic) "Buscando tus géneros entre lo que más escuchas…" else DJ_EMPTY_TITLE,
                         style = OtoType.rowTitle,
                         color = c.text,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "La primera vez tarda unos minutos. Mientras tanto puedes empezar con «Todo».",
+                        if (hasMusic) "La primera vez tarda unos minutos. Mientras tanto puedes empezar con «Todo»." else DJ_EMPTY_HINT,
                         style = OtoType.rowSub,
                         color = c.textMuted,
                     )

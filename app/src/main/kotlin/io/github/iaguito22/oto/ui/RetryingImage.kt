@@ -8,13 +8,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import io.github.iaguito22.oto.playback.ArtworkRetry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Las imágenes que llegan de la red entran suaves (la búsqueda). Las que ya están en memoria salen sin fundido. */
+val LocalArtFade = staticCompositionLocalOf { false }
+
+private const val ART_FADE_MS = 180
 
 /**
  * Como `AsyncImage`, pero si la imagen no llega (mala conexión) la vuelve a pedir sola, cada vez más espaciado y en
@@ -39,9 +48,11 @@ fun RetryingImage(
         failed = false
         attempt++
     }
+    val fade = LocalArtFade.current
+    val context = LocalContext.current
     key(current, attempt) {
         AsyncImage(
-            model = current,
+            model = if (fade) remember(context, current) { ImageRequest.Builder(context).data(current).crossfade(ART_FADE_MS).build() } else current,
             contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale,

@@ -155,7 +155,7 @@ class DjConcurrencyTest {
             val first = dj.start()!!
             val up = dj.prepareNextUp(3)
             probing.set(true)
-            dj.transitionPlan(first, up.first().track, 200_000L, 8_000L, autoLength = true, incomingDurationMs = 200_000L)
+            dj.prepareTransitionPlan(first, up.first().track, 200_000L, 8_000L, autoLength = true, incomingDurationMs = 200_000L)()
             probing.set(false)
             assertTrue("no se miró la letra al planificar", probed.get())
             assertNull(blocked.get())

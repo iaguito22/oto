@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.ui.UpdateState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -8,22 +9,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,8 +34,6 @@ import androidx.compose.ui.unit.dp
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.desktop.ui.HoverAction
-import io.github.iaguito22.oto.desktop.ui.OtoType
-import io.github.iaguito22.oto.update.OtoRelease
 import io.github.iaguito22.oto.update.OtoUpdates
 import io.github.iaguito22.oto.update.UpdatePlatform
 import io.github.iaguito22.oto.update.downloadUpdate
@@ -61,18 +54,11 @@ internal val desktopVersion: String by lazy {
     resource.use { Properties().apply { load(it) }.getProperty("version") }
 }
 
-internal class DesktopUpdateState {
-    var release by mutableStateOf<OtoRelease?>(null)
-    var progress by mutableStateOf<Float?>(null)
-    var feedback by mutableStateOf<String?>(null)
-    var onUpdate: () -> Unit = {}
-}
-
-internal val LocalDesktopUpdate = staticCompositionLocalOf<DesktopUpdateState?> { null }
+internal val LocalDesktopUpdate = staticCompositionLocalOf<UpdateState?> { null }
 
 @Composable
-internal fun rememberDesktopUpdates(prefs: Prefs, quit: () -> Unit): DesktopUpdateState {
-    val state = remember { DesktopUpdateState() }
+internal fun rememberDesktopUpdates(prefs: Prefs, quit: () -> Unit): UpdateState {
+    val state = remember { UpdateState() }
     val scope = rememberCoroutineScope()
     val mock = remember { System.getenv("OTO_UPDATE_PREVIEW_JSON")?.let(::File) }
     val linux = System.getProperty("os.name").startsWith("Linux", ignoreCase = true)
@@ -157,6 +143,7 @@ private fun launchInstallerAfterExit(installer: File) {
         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD)
         .apply {
+            JavaMode.clean(environment())
             environment()["OTO_UPDATE_PARENT_PID"] = ProcessHandle.current().pid().toString()
             environment()["OTO_UPDATE_MSI"] = installer.absolutePath
             if (relaunch != null) environment()["OTO_UPDATE_RELAUNCH"] = relaunch
@@ -185,22 +172,16 @@ internal fun DesktopUpdateButton(accent: Color, size: Dp = 36.dp, modifier: Modi
             isWindowsDesktop -> "Actualizar a Oto $version"
             else -> "Ver Oto $version en GitHub"
         }
-        key(LocalWindowTooltipEpoch.current) {
-            TooltipArea(tooltip = {
-                Surface(color = Color(0xFF30362F), shape = RoundedCornerShape(8.dp)) {
-                    Text(label, Modifier.padding(8.dp), style = OtoType.rowSub)
+        WindowTooltip(label) {
+            if (progress != null) {
+                Box(Modifier.size(size).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(minOf(21.dp, size - 4.dp)), color = accent, strokeWidth = 2.dp)
                 }
-            }) {
-                if (progress != null) {
-                    Box(Modifier.size(size).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(minOf(21.dp, size - 4.dp)), color = accent, strokeWidth = 2.dp)
-                    }
-                } else {
-                    HoverAction(
-                        if (state.feedback?.startsWith("No se pudo") == true) Icons.Rounded.ErrorOutline else Icons.Rounded.SystemUpdateAlt,
-                        label, onClick = state.onUpdate, tint = accent, size = size,
-                    )
-                }
+            } else {
+                HoverAction(
+                    if (state.feedback?.startsWith("No se pudo") == true) Icons.Rounded.ErrorOutline else Icons.Rounded.SystemUpdateAlt,
+                    label, onClick = state.onUpdate, tint = accent, size = size,
+                )
             }
         }
     }

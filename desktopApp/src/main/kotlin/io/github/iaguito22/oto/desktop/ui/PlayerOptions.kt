@@ -33,8 +33,16 @@ import java.awt.Toolkit
 import java.awt.Rectangle
 import java.awt.Point
 
+/** Encima o debajo del reproductor; al lado si es más alto que ancho. Siempre dentro de [area]. */
 internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270, height:Int=380): Point {
     val anchor=parent ?: Rectangle(area.x+area.width/2,area.y+area.height/2,0,0)
+    if(anchor.height>anchor.width) {
+        val right=anchor.x+anchor.width+8
+        val left=anchor.x-width-8
+        val side=if(right+width<=area.x+area.width) right else left
+        return Point(side.coerceIn(area.x,(area.x+area.width-width).coerceAtLeast(area.x)),
+            anchor.y.coerceIn(area.y,(area.y+area.height-height).coerceAtLeast(area.y)))
+    }
     val x=(anchor.x+(anchor.width-width)/2).coerceIn(area.x,(area.x+area.width-width).coerceAtLeast(area.x))
     val above=anchor.y-height-8
     val below=anchor.y+anchor.height+8
@@ -61,6 +69,8 @@ internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270,
     onPlayFullOnce:(()->Unit)?=null,
 ) {
     if(!open)return
+    // El horizontal y el vertical son demasiado pequeños para el menú: sale en su propia ventana.
+    val ownWindow = form != PlayerForm.Full
     val hasStartDj = canStartDjHere && onStartDjHere != null
     val hasFullOnce = showFullOnce && onPlayFullOnce != null
     val extraHeight = (if(hasStartDj) 44 else 0) + (if(hasFullOnce) 44 else 0)
@@ -69,7 +79,7 @@ internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270,
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Vista del reproductor",Modifier.weight(1f),style=OtoType.rowSub,color=Color.White.copy(alpha=.45f))
-                    if(form==PlayerForm.Horizontal) HoverAction(MobileIcons.close,"Cerrar opciones",onClick=dismiss,size=28.dp)
+                    if(ownWindow) HoverAction(MobileIcons.close,"Cerrar opciones",onClick=dismiss,size=28.dp)
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     PlayerForm.entries.forEach {f->
@@ -108,7 +118,7 @@ internal fun optionsPosition(parent: Rectangle?, area: Rectangle, width:Int=270,
             }
         }
     }
-    if(form==PlayerForm.Horizontal) {
+    if(ownWindow) {
         val dialogHeight = 430 + extraHeight
         val position = remember(dialogHeight) {
             val parent=parentBounds()

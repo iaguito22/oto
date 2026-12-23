@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.sp
 import io.github.iaguito22.oto.lyrics.Lyrics
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -65,8 +64,8 @@ private val STOP = ("a al de del el la las los lo y o u e en un una unos unas qu
 private val COMPOS = listOf("izquierda", "derecha", "escalera", "centro")
 
 private class PWord(val w: LWord, val k: Int, val role: String, val f: String, var size: Float, val txt: String, val sp: Float, var wpx: Float,
-                    val treat: String, val seed: Float, var x: Float = 0f, var y: Float = 0f, var layout: TextLayoutResult? = null)
-private class PLine(val words: List<PWord>, val key: String, val zone: Zone, val tilt: Float, val cx: Float, val cy: Float) {
+                    val treat: String, var x: Float = 0f, var y: Float = 0f, var layout: TextLayoutResult? = null)
+private class PLine(val words: List<PWord>, val key: String, val tilt: Float, val cx: Float, val cy: Float) {
     val cosTilt: Float = cos(tilt)
     val sinTilt: Float = sin(tilt)
 }
@@ -119,7 +118,7 @@ internal class WallpaperLyrics {
             val r = when (role) { "hero" -> st.hero; "small" -> st.small; else -> st.normal }
             val size = base * r.sc * (if (role == "hero" && plain[k].length > 9) .8f else 1f); val txt = if (r.upper) w.w.uppercase() else w.w
             val lay = tm.measure(txt, style(r.f, size, density, r.sp))
-            PWord(w, k, role, r.f, size, txt, r.sp, lay.size.width.toFloat(), if (role == "hero") treatHero else "fill", h01(i, k + 20), layout = lay)
+            PWord(w, k, role, r.f, size, txt, r.sp, lay.size.width.toFloat(), if (role == "hero") treatHero else "fill", layout = lay)
         }
         val zone = pickZone(i, g, p) ?: return null
         prevZone = zone.id
@@ -151,7 +150,7 @@ internal class WallpaperLyrics {
             for (w in r) { w.x = x + w.wpx / 2; w.y = y + h / 2; x += w.wpx + gap }
             y += h
         }
-        return PLine(words, key, zone, (h01(i, 7) - .5f) * 2 * st.tilt, zone.x0 + zone.w / 2, y0 + blockH / 2)
+        return PLine(words, key, (h01(i, 7) - .5f) * 2 * st.tilt, zone.x0 + zone.w / 2, y0 + blockH / 2)
     }
 
     /** Pinta la letra en el instante [t] (segundos). */
@@ -178,7 +177,7 @@ internal class WallpaperLyrics {
                 if (t < l.t - .05f) { if (t > l.t - .8f) cache.getOrPut(i) { layoutLine(i, g, p, sc.U.energy, tm, density) }; continue }
                 if (t > l.end + 1.2f) continue
                 val L = cache.getOrPut(i) { layoutLine(i, g, p, sc.U.energy, tm, density) } ?: continue
-                for (w in L.words) drawWord(sc, g, p, w, L, t, l.end, false, addBox)
+                for (w in L.words) drawWord(sc, g, p, w, L, t, l.end, addBox)
             }
         }
         val raw = if (bx0 < bx1) Rect(bx0, by0, bx1, by1) else null
@@ -191,12 +190,12 @@ internal class WallpaperLyrics {
         box = boxSmooth
     }
 
-    private fun DrawScope.drawWord(sc: WallpaperScene, g: Geometry, p: WallpaperSettings, w: PWord, L: PLine, t: Float, exitAt: Float, explode: Boolean,
+    private fun DrawScope.drawWord(sc: WallpaperScene, g: Geometry, p: WallpaperSettings, w: PWord, L: PLine, t: Float, exitAt: Float,
                                    addBox: (Float, Float, Float, Float) -> Unit) {
         val st = STYLES[L.key] ?: STYLES.getValue("editorial"); val a = t - w.w.t; if (a < 0f) return
         val lay = w.layout ?: return; val U = sc.U
         val hero = w.role == "hero"
-        var sx = 1f; var dx = 0f; var dy = 0f; var rot = 0f; var alpha: Float; var shake = 0f
+        var sx = 1f; var dy = 0f; var alpha: Float; var shake = 0f
         when (st.enter) {
             "rise" -> { val s = spring(a, 10f, 14f); dy = (1 - s) * w.size * .6f; alpha = clamp(a * 7, 0f, 1f); if (hero) sx = lerp(.55f, 1f, s) }
             "zoom" -> { val s = spring(a, 14f, 7f); sx = lerp(if (hero) 1.7f else 1.3f, 1f, s); alpha = clamp(a * 6, 0f, 1f) }
@@ -208,9 +207,8 @@ internal class WallpaperLyrics {
         if (st.enter == "slam") shake += U.kick * 2
         val e = t - exitAt - w.k * .03f
         if (e > 0f) {
-            val q = clamp(e / (if (explode) .9f else .5f), 0f, 1f); if (q >= 1f) return
-            if (explode) { val ox = w.x - g.cx; val oy = w.y - g.cy; val l = hypot(ox, oy) + 1; dx += ox / l * q * q * g.W * .4f; dy += oy / l * q * q * g.W * .4f; sx *= 1 + q * 1.2f; rot += (w.seed - .5f) * q * 2 }
-            else { dy -= q * w.size * .45f; sx *= 1 + q * .12f }
+            val q = clamp(e / .5f, 0f, 1f); if (q >= 1f) return
+            dy -= q * w.size * .45f; sx *= 1 + q * .12f
             alpha *= (1 - q) * (1 - q)
         } else addBox(w.x, w.y, w.wpx * sx / 2, w.size * sx * .55f)
         if (alpha <= .002f) return
@@ -218,8 +216,8 @@ internal class WallpaperLyrics {
         val px = L.cx + rx * cs - ry * sn; val py = L.cy + rx * sn + ry * cs
         val accent = hsl(sc.h1, if (sc.greyCover) 0f else min(.9f, sc.sat + .1f), .68f); val glowC = hsl(sc.h1, if (sc.greyCover) 0f else .9f, .6f)
         val tl = Offset(-lay.size.width / 2f, -lay.size.height / 2f)
-        translate(px + dx + (rnd.nextFloat() - .5f) * shake, py + dy + (rnd.nextFloat() - .5f) * shake) {
-            rotate((L.tilt + rot) * 57.2958f, Offset.Zero) { scale(sx, sx, Offset.Zero) {
+        translate(px + (rnd.nextFloat() - .5f) * shake, py + dy + (rnd.nextFloat() - .5f) * shake) {
+            rotate(L.tilt * 57.2958f, Offset.Zero) { scale(sx, sx, Offset.Zero) {
                 when (w.treat) {
                     "box" -> { val pad = w.size * .14f
                         drawRect(accent, Offset(-w.wpx / 2 - pad, -w.size * .52f), Size(w.wpx + pad * 2, w.size * 1.04f), alpha = alpha)

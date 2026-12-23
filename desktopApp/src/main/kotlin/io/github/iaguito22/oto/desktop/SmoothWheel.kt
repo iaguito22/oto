@@ -34,7 +34,7 @@ import kotlin.math.sign
  */
 internal object SmoothWheel {
     /** Constante de tiempo de la curva: ~95 % del recorrido en 3τ. */
-    private const val TAU_MS = 62.0
+    private const val TAU_MS = 44.0
 
     private class Motion(val window: Window) {
         var target: Component? = null

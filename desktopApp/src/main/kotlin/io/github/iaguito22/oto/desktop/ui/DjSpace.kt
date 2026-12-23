@@ -1,6 +1,11 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.DJ_EMPTY_HINT
+import io.github.iaguito22.oto.DJ_EMPTY_TITLE
+import io.github.iaguito22.oto.djStartFailed
+import io.github.iaguito22.oto.songCount
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -73,7 +78,7 @@ import io.github.iaguito22.oto.dj.DjMode
  * Pestaña del DJ: la cabina (empieza, pausa o cambia de ambiente desde ahí), cómo mezcla y qué pincha.
  */
 @Composable
-internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, onBack: () -> Unit, onFail: (String) -> Unit, embedded: Boolean = false) {
+internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, onBack: () -> Unit, onFail: (String) -> Unit, onImport: () -> Unit = {}, embedded: Boolean = false) {
     val accent = palette.primary
     val active by player.djActive.collectAsState()
     val mode by player.djMode.collectAsState()
@@ -82,16 +87,9 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
     val now by player.state.collectAsState()
     val shownTanda = djMoodPillLabel(tanda).takeIf { it != "Otro ambiente" }
     val genres by produceState(emptyList<DjGenre>()) { player.djGenres { value = it } }
+    val hasMusic by player.hasOwnMusic.collectAsState(initial = true)
     val start = { m: DjMode ->
-        player.playDj(m) {
-            onFail(
-                when (m) {
-                    DjMode.Adhd -> "No se pudo iniciar DJ rápido"
-                    DjMode.Club -> "No se pudo iniciar el DJ"
-                    DjMode.Normal -> "No se pudo iniciar el DJ"
-                },
-            )
-        }
+        player.playDj(m) { onFail(djStartFailed(hasMusic)) }
     }
     val playing = active && now.playing
     var studioOpen by remember { mutableStateOf(false) }
@@ -108,7 +106,7 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
     val covers by produceState(emptyMap<String, String>()) { value = player.djArtwork() }
     DjStage(
         DjStageState(active, playing, mode, genre, shownTanda, now.title, now.artist, now.artwork, genres,
-            remember(genres, covers) { genres.associate { it.name to djGenreCover(it, covers) } }),
+            remember(genres, covers) { genres.associate { it.name to djGenreCover(it, covers) } }, empty = !hasMusic && !active),
         accent, onBack = onBack,
         onPlay = { if (active) player.toggle() else start(mode) },
         onRestart = { start(player.savedDjMode) },
@@ -116,14 +114,15 @@ internal fun DjSpace(player: DesktopPlayerConnection, palette: ArtworkPalette, o
         onStudio = { studioOpen = true },
         onMode = { chosen -> if (active || embedded) player.setDjMode(chosen) else start(chosen) },
         onGenre = { player.setDjGenre(it) },
+        onImport = onImport,
     )
 }
 
-/** Lo que enseña la pestaña. [covers]: una carátula tuya por género; lo que no la tiene va con el icono. */
+/** Lo que enseña la pestaña. [covers]: una carátula tuya por género; lo que no la tiene va con el icono. [empty]: aún no hay nada tuyo que pinchar. */
 internal data class DjStageState(
     val active: Boolean, val playing: Boolean, val mode: DjMode, val genre: String?, val mood: String?,
     val title: String, val artist: String, val artwork: String?,
-    val genres: List<DjGenre>, val covers: Map<String, String?>,
+    val genres: List<DjGenre>, val covers: Map<String, String?>, val empty: Boolean = false,
 )
 
 /** La primera canción de [covers] (van por orden de gusto) que es de este género. */
@@ -134,7 +133,7 @@ internal fun djGenreCover(genre: DjGenre, covers: Map<String, String>): String? 
 @Composable
 internal fun DjStage(
     state: DjStageState, accent: Color, onBack: () -> Unit, onPlay: () -> Unit, onRestart: () -> Unit, onSkipMood: () -> Unit,
-    onStudio: () -> Unit, onMode: (DjMode) -> Unit, onGenre: (String?) -> Unit,
+    onStudio: () -> Unit, onMode: (DjMode) -> Unit, onGenre: (String?) -> Unit, onImport: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -145,7 +144,7 @@ internal fun DjStage(
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 32.dp + LocalFloatingDockInset.current),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
-            item(key = "cabina") { DjBooth(state, accent, onPlay, onRestart, onSkipMood) }
+            item(key = "cabina") { DjBooth(state, accent, onPlay, onRestart, onSkipMood, onImport) }
             item(key = "modos") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Cómo mezcla", style = OtoType.section)
@@ -168,38 +167,60 @@ internal fun DjStage(
             item(key = "generos") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Qué pincha", style = OtoType.section)
-                    if (state.genres.isEmpty()) DjSearchingGenres(accent) else DjGenreGrid(state, accent, onGenre)
+                    if (state.empty) Text("Tus géneros saldrán aquí cuando tengas música.", style = OtoType.rowSub, color = LocalDesktopColors.current.textMuted)
+                    else if (state.genres.isEmpty()) DjSearchingGenres(accent) else DjGenreGrid(state, accent, onGenre)
                 }
             }
         }
     }
 }
 
+/** Medidas de la cabina. En marcha, si los tres botones no caben al lado del disco ([below]), bajan a una fila propia. */
+internal data class DjBoothSize(val height: Dp, val disc: Dp, val discEnd: Dp, val below: Boolean, val label: Boolean)
+
+internal fun djBoothSize(width: Dp, active: Boolean): DjBoothSize {
+    val disc = when { width >= 400.dp -> 192.dp; !active || width >= 340.dp -> 156.dp; else -> 132.dp }
+    val below = active && width < 600.dp
+    // El disco se queda donde estaba, centrado en los 208 de arriba; la fila va 8 por debajo de él.
+    val height = if (below) DjBoothHeight / 2 + disc / 2 + 8.dp + DjBigButtonHeight + 16.dp else DjBoothHeight
+    return DjBoothSize(height, disc, if (width >= 400.dp) 10.dp else 12.dp, below, label = !active || width >= 380.dp)
+}
+
+private val DjBoothHeight = 208.dp
+private val DjBigButtonHeight = 46.dp
+
 /** La cabina: qué pincha (o qué va a pinchar) y el vinilo, con la carátula de lo que suena en la galleta. */
 @Composable
-private fun DjBooth(state: DjStageState, accent: Color, onPlay: () -> Unit, onRestart: () -> Unit, onSkipMood: () -> Unit) {
+private fun DjBooth(state: DjStageState, accent: Color, onPlay: () -> Unit, onRestart: () -> Unit, onSkipMood: () -> Unit, onImport: () -> Unit) {
     val shape = RoundedCornerShape(24.dp)
     val muted = LocalDesktopColors.current.textMuted
     BoxWithConstraints(
-        Modifier.fillMaxWidth().height(208.dp).clip(shape)
+        Modifier.fillMaxWidth().clip(shape)
             .background(Brush.linearGradient(listOf(accent.copy(alpha = .10f), accent.copy(alpha = .26f))))
             .border(1.dp, accent.copy(alpha = .22f), shape),
     ) {
         val wide = maxWidth >= 400.dp
-        val disc = if (wide) 192.dp else 156.dp
+        val size = djBoothSize(maxWidth, state.active)
+        val disc = size.disc
+        val height by animateDpAsState(size.height, spring(.8f, 380f), label = "djBooth")
         // Parado asoma por el borde; al empezar entra en la cabina con un rebote.
-        val slide = animateFloatAsState(if (state.active) 0f else 1f, spring(.58f, 190f), label = "djDisc")
+        val slide = animateFloatAsState(if (state.active) 0f else 1f, spring(.6f, 320f), label = "djDisc")
         val art = if (state.active) state.artwork else state.genre?.let { state.covers[it] }
-        DjVinylDesktop(disc, accent, state.playing, Modifier.align(Alignment.CenterEnd).offset(x = if (wide) (-10).dp else 16.dp)
-            .graphicsLayer { translationX = slide.value * disc.toPx() * .3f }, artwork = art)
-        Column(Modifier.fillMaxHeight().padding(20.dp)) {
-            Column(Modifier.width((this@BoxWithConstraints.maxWidth - 40.dp - if (state.active) disc else disc * .72f).coerceAtLeast(140.dp)),
+        DjVinylDesktop(disc, accent, state.playing, Modifier.align(Alignment.TopEnd).offset(x = -size.discEnd, y = (DjBoothHeight - disc) / 2)
+            .graphicsLayer { translationX = slide.value * (disc.toPx() * .3f + if (wide) 0f else 28.dp.toPx()) }, artwork = art)
+        Column(Modifier.height(height).padding(16.dp)) {
+            Column(Modifier.width(if (state.active) (this@BoxWithConstraints.maxWidth - 26.dp - size.discEnd - disc).coerceAtLeast(110.dp)
+                else (this@BoxWithConstraints.maxWidth - 32.dp - disc * .72f).coerceAtLeast(140.dp)),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (state.active) {
                     Text((if (state.playing) "En directo" else "En pausa") + (state.mood?.let { " · $it" } ?: ""),
                         style = OtoType.rowSub.copy(fontWeight = FontWeight.SemiBold), color = lerp(accent, Color.White, .3f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(state.title, style = OtoType.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(state.artist, style = OtoType.rowSub, color = Color.White.copy(.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.artist, Modifier.steadyLine(OtoType.rowSub), style = OtoType.rowSub, color = Color.White.copy(.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else if (state.empty) {
+                    Text(DJ_EMPTY_TITLE, style = OtoType.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(DJ_EMPTY_HINT,
+                        style = OtoType.rowSub, color = muted.copy(alpha = .78f), maxLines = 4, overflow = TextOverflow.Ellipsis)
                 } else {
                     Text(state.genre ?: "Toda tu música", style = OtoType.title.copy(fontSize = 26.sp, lineHeight = 30.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (state.genre != null) "Lo tuyo de este género, mezclado como en una cabina." else "Por tandas, con algo nuevo de vez en cuando.",
@@ -208,10 +229,11 @@ private fun DjBooth(state: DjStageState, accent: Color, onPlay: () -> Unit, onRe
             }
             Spacer(Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DjBigButton(when { !state.active -> "Empezar"; state.playing -> "Pausar"; else -> "Seguir" }, showLabel = wide || !state.active,
+                if (state.empty) DjBigButton("Importar tus listas", icon = MobileIcons.playlistAdd, accent = accent, onClick = onImport)
+                else DjBigButton(when { !state.active -> "Empezar"; state.playing -> "Pausar"; else -> "Seguir" }, showLabel = size.label,
                     icon = if (state.playing) MobileIcons.pause else MobileIcons.play, accent = accent, onClick = onPlay)
                 if (state.active) {
-                    DjButton("Otro ambiente", MobileIcons.skipNext, solid = true, onClick = onSkipMood)
+                    DjButton("Otro ambiente", MobileIcons.skipNext, Modifier.weight(1f, fill = false), onClick = onSkipMood)
                     PanelIconButton(MobileIcons.refresh, "Empezar otra sesión", 36.dp, onClick = onRestart)
                 }
             }
@@ -229,9 +251,9 @@ private fun DjPick(selected: Boolean, accent: Color, modifier: Modifier, onClick
     val fill by animateColorAsState(when {
         selected -> accent.copy(alpha = if (hovered) .24f else .18f)
         else -> Color.White.copy(alpha = if (hovered) .11f else .06f)
-    }, tween(150), label = "djPick")
-    val rim by animateColorAsState(if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .08f), tween(150), label = "djPickRim")
-    val scale = animateFloatAsState(if (pressed) .97f else 1f, spring(.5f, 600f), label = "djPickScale")
+    }, tween(90), label = "djPick")
+    val rim by animateColorAsState(if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .08f), tween(90), label = "djPickRim")
+    val scale = animateFloatAsState(if (pressed) .97f else 1f, spring(.5f, 1000f), label = "djPickScale")
     Box(modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }.clip(shape).background(fill).border(1.dp, rim, shape)
         .pointerHoverIcon(PointerIcon.Hand).selectable(selected, interactionSource = source, indication = null, role = Role.RadioButton, onClick = onClick),
         content = content)
@@ -240,7 +262,7 @@ private fun DjPick(selected: Boolean, accent: Color, modifier: Modifier, onClick
 @Composable
 private fun DjModeCard(label: String, text: String, quick: Boolean, selected: Boolean, accent: Color, modifier: Modifier, onClick: () -> Unit) {
     DjPick(selected, accent, modifier, onClick) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
             DjModeDrawing(quick, if (selected) accent else Color.White.copy(alpha = .55f), Modifier.fillMaxWidth().height(38.dp))
             Spacer(Modifier.height(12.dp))
             Text(label, style = OtoType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold))
@@ -289,7 +311,7 @@ private fun DjGenreGrid(state: DjStageState, accent: Color, onGenre: (String?) -
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (row == 0) DjGenreTile("Todo", "Sin filtrar por género", null, state.genre == null, accent, Modifier.weight(span + 0f), vinyl = true) { onGenre(null) }
                     group.forEach { g ->
-                        DjGenreTile(g.name, if (g.songs.size == 1) "1 canción" else "${g.songs.size} canciones", state.covers[g.name],
+                        DjGenreTile(g.name, songCount(g.songs.size), state.covers[g.name],
                             state.genre == g.name, accent, Modifier.weight(1f)) { onGenre(g.name) }
                     }
                 }
@@ -306,7 +328,7 @@ private fun DjGenreTile(name: String, detail: String, cover: String?, selected: 
             if (vinyl) DjCover(accent, Modifier.fillMaxHeight().width(64.dp))
             else LibraryArt(cover, Modifier.fillMaxHeight().width(64.dp), rounded = false)
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
-                Text(name, style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, Modifier.steadyLine(OtoType.rowTitle), style = OtoType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(detail, style = OtoType.rowSub, color = LocalDesktopColors.current.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (selected) Icon(MobileIcons.check, null, Modifier.padding(end = 12.dp).size(18.dp), tint = lerp(accent, Color.White, .25f))
@@ -339,7 +361,7 @@ private fun DjSearchingGenres(accent: Color) {
 private fun DjBigButton(label: String, icon: ImageVector, accent: Color, showLabel: Boolean = true, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val bg by animateColorAsState(if (hovered) lerp(accent, Color.White, .18f) else accent, tween(150), label = "djGrande")
+    val bg by animateColorAsState(if (hovered) lerp(accent, Color.White, .18f) else accent, tween(90), label = "djGrande")
     val fg = djContrastOn(accent)
     Row(
         Modifier.clip(CircleShape).background(bg).hoverable(src).clickable(onClick = onClick)
@@ -401,22 +423,21 @@ internal fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier
     }
 }
 
-/** Botón secundario. [solid]: fondo opaco, para cuando va encima del vinilo. */
 @Composable
-private fun DjButton(label: String, icon: ImageVector, solid: Boolean = false, onClick: () -> Unit) {
+private fun DjButton(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val src = remember(LocalHoverEpoch.current) { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val bg by animateColorAsState(if (solid) Color(if (hovered) 0xFF3A3C42 else 0xFF2B2D32) else Color.White.copy(alpha = if (hovered) .17f else .09f),
+    val bg by animateColorAsState(Color.White.copy(alpha = if (hovered) .17f else .09f),
         tween(150), label = "djButtonBg")
     Row(
-        Modifier.subtleHoverScale(src).clip(CircleShape).background(bg).border(1.dp, Color.White.copy(alpha = .14f), CircleShape)
+        modifier.subtleHoverScale(src).clip(CircleShape).background(bg).border(1.dp, Color.White.copy(alpha = .14f), CircleShape)
             .pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource = src, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         val fg = LocalDesktopColors.current.text
         Icon(icon, null, Modifier.size(16.dp), tint = fg)
-        Text(label, style = OtoType.rowTitle.copy(fontSize = 13.5.sp), color = fg, maxLines = 1)
+        Text(label, style = OtoType.rowTitle.copy(fontSize = 13.5.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

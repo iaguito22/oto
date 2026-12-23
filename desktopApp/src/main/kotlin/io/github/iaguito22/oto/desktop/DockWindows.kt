@@ -408,7 +408,7 @@ internal class DockSession(val layout: DockLayout, val supportsMaximize: Boolean
         // desde la que se abre. Antes se metía en la pantalla del reproductor aunque se cerrase en la otra.
         val home = layout.homes[id]
         val alone = home != null && layout.groups.none { g -> g.members.any { it != id && it in home.siblings } }
-        val area = if (alone) desktopArea(Point(home!!.rect.x + home.rect.width / 2, home.rect.y + 20))
+        val area = if (alone) desktopArea(Point(home.rect.x + home.rect.width / 2, home.rect.y + 20))
             else desktopArea(anchor?.let { Point(it.x,it.y) } ?: MouseInfo.getPointerInfo().location)
         val before = layout.bounds.toMap()
         if (!layout.open(id,origin,area)) message = "La ventana se abre suelta porque no cabe acoplada."

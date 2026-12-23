@@ -2,20 +2,16 @@ package io.github.iaguito22.oto.playback
 
 import android.media.AudioFormat
 import android.media.MediaCodec
-import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.annotation.OptIn
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import io.github.iaguito22.oto.dj.AudioAnalysisCache
 import io.github.iaguito22.oto.dj.AudioAnalyzer
 import io.github.iaguito22.oto.dj.AudioMetrics
+import io.github.iaguito22.oto.dj.LongAudio
 import io.github.iaguito22.oto.dj.beat.BeatCancelHandle
 import android.os.Process
 import kotlinx.coroutines.CancellationException
@@ -83,7 +79,9 @@ class AndroidAudioAnalyzer(
                     val before = triedBytes[trackId]
                     val total = ContentMetadata.getContentLength(sourceCache.getContentMetadata(key))
                     // Máximo 1 análisis parcial al principio y el definitivo al completarse (evita 6–10 decodificaciones completas por tema).
-                    if (!shouldAnalyzePrefix(needsUpgrade, have, total, before)) return@withContext existing
+                    // De una de horas basta el principio: no llega a estar entera.
+                    val longHead = existing?.let { LongAudio.headBytes(total, it.durationMs) }
+                    if (!shouldAnalyzePrefix(needsUpgrade, have, total, before, longHead)) return@withContext existing
                     val metrics = decodeAndAnalyze(trackId, sourceCache, key) ?: return@withContext existing
                     currentCoroutineContext().ensureActive()
                     triedBytes[trackId] = have
@@ -138,14 +136,12 @@ class AndroidAudioAnalyzer(
         if (prefixLen < MIN_ANALYZE_BYTES) return null
         val readableLimit = if (totalLen > 0) minOf(totalLen, prefixLen) else prefixLen
 
-        val dataSource = CacheMediaDataSource(cache, key, readableLimit, totalLen)
+        val dataSource = PrefixMediaDataSource(cache, key, readableLimit, sizeOrUnknown = if (totalLen > 0) totalLen else -1L)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
             extractor.setDataSource(dataSource)
-            val audioTrackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
-                extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return null
+            val audioTrackIndex = extractor.audioTrack() ?: return null
 
             extractor.selectTrack(audioTrackIndex)
             val format = extractor.getTrackFormat(audioTrackIndex)
@@ -173,30 +169,9 @@ class AndroidAudioAnalyzer(
                 currentCoroutineContext().ensureActive()
                 var progressed = false
                 while (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(0L)
-                    if (inIdx < 0) break
+                    val fed = codec.feedFrom(extractor) { pts -> pts >= MAX_ANALYZE_SECONDS * 1_000_000L } ?: break
                     progressed = true
-                    val buf = codec.getInputBuffer(inIdx)!!
-                    val sampleSize = extractor.readSampleData(buf, 0)
-                    if (sampleSize < 0) {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        val pts = extractor.sampleTime.coerceAtLeast(0L)
-                        val reachedCap = pts >= MAX_ANALYZE_SECONDS * 1_000_000L
-                        codec.queueInputBuffer(
-                            inIdx,
-                            0,
-                            sampleSize,
-                            pts,
-                            if (reachedCap) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                        )
-                        if (reachedCap) {
-                            inputDone = true
-                        } else {
-                            extractor.advance()
-                        }
-                    }
+                    inputDone = !fed
                 }
 
                 var outTimeout = if (progressed) 0L else TIMEOUT_US
@@ -205,7 +180,6 @@ class AndroidAudioAnalyzer(
                     outTimeout = 0L
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            progressed = true
                             val outFmt = codec.outputFormat
                             val newRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                             val newCh = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
@@ -222,7 +196,6 @@ class AndroidAudioAnalyzer(
                             }
                         }
                         outIdx >= 0 -> {
-                            progressed = true
                             eosIdleTries = 0
                             if (info.size > 0) {
                                 val outBuf = codec.getOutputBuffer(outIdx)
@@ -288,58 +261,6 @@ class AndroidAudioAnalyzer(
         }
     }
 
-    private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
-        if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(default) else default
-
-    private class CacheMediaDataSource(
-        cache: Cache,
-        private val cacheKey: String,
-        private val readableLimit: Long,
-        private val totalLength: Long,
-    ) : MediaDataSource() {
-        private val source = CacheDataSource(
-            cache,
-            /* upstream = */ null,
-            FileDataSource(),
-            /* cacheWriteDataSink = */ null,
-            CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
-            /* eventListener = */ null,
-        )
-        private var currentPos = -1L
-
-        override fun getSize(): Long = if (totalLength > 0) totalLength else -1L
-
-        @Synchronized
-        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (size == 0) return 0
-            if (position < 0 || position >= readableLimit) return -1
-            val toRead = minOf(size.toLong(), readableLimit - position).toInt()
-            if (toRead <= 0) return -1
-            if (currentPos != position) {
-                runCatching { source.close() }
-                val spec = DataSpec.Builder()
-                    .setUri(cacheKey)
-                    .setKey(cacheKey)
-                    .setPosition(position)
-                    .setLength(C.LENGTH_UNSET.toLong())
-                    .build()
-                val opened = runCatching { source.open(spec) }.getOrElse { return -1 }
-                if (opened == 0L) return -1
-                currentPos = position
-            }
-            val read = runCatching { source.read(buffer, offset, toRead) }.getOrElse { return -1 }
-            if (read == C.RESULT_END_OF_INPUT || read < 0) return -1
-            currentPos += read
-            return read
-        }
-
-        @Synchronized
-        override fun close() {
-            currentPos = -1L
-            runCatching { source.close() }
-        }
-    }
-
     companion object {
         private const val MIN_ANALYZE_BYTES = 384L * 1024L
         private const val MIN_ANALYZE_SECONDS = 10L
@@ -347,8 +268,9 @@ class AndroidAudioAnalyzer(
         private const val TIMEOUT_US = 5_000L
         private const val MAX_EOS_IDLE_TRIES = 400
 
-        internal fun shouldAnalyzePrefix(needsUpgrade: Boolean, have: Long, total: Long, before: Long?): Boolean {
+        internal fun shouldAnalyzePrefix(needsUpgrade: Boolean, have: Long, total: Long, before: Long?, longHead: Long? = null): Boolean {
             if (needsUpgrade || before == null) return true
+            if (longHead != null) return have >= longHead && before < longHead
             val whole = total > 0 && have >= total
             return whole && have > before
         }
@@ -364,4 +286,14 @@ class AndroidAudioAnalyzer(
             return pos
         }
     }
+}
+
+private const val LONG_HEAD_VBR_MARGIN_MS = 30_000L
+
+/** Bytes del principio de un audio largo con margen de cabecera/VBR (como el + 30_000L del PC). */
+internal fun longAudioHeadLength(total: Long?, knownDurationMs: Long): Long? {
+    val head = LongAudio.headBytes(total, knownDurationMs) ?: return null
+    val known = total?.takeIf { it > 0L } ?: return head
+    val ms = LongAudio.estimateMs(knownDurationMs, known, null)
+    return maxOf(head, LongAudio.bytesFor(LongAudio.EDGE_MS + LONG_HEAD_VBR_MARGIN_MS, known, ms))
 }

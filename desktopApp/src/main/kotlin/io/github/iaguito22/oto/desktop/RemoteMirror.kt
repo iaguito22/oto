@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop
 
+import io.github.iaguito22.oto.remote.toNowPlaying
+import io.github.iaguito22.oto.remote.transferredSource
 import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.playback.Source
 import io.github.iaguito22.oto.remote.RemoteNow
@@ -77,16 +79,7 @@ internal class RemoteMirror(remote: StateFlow<JSONObject?>, local: StateFlow<Now
     }
 
     companion object {
-        fun parse(state: JSONObject): Mirrored {
-            fun text(key: String) = state.optString(key).takeUnless { it == "null" }.orEmpty()
-            val artist = text("artist")
-            val now = NowPlaying(
-                id = text("id").ifBlank { null }, title = text("title"), artist = artist, artists = listOf(artist to text("artistId").ifBlank { null }),
-                artwork = text("artwork").ifBlank { null }, playing = state.optBoolean("playing"), buffering = state.optBoolean("buffering"),
-                durationMs = state.optLong("duration").coerceAtLeast(0), index = state.optInt("index").coerceAtLeast(0),
-            )
-            val source = text("sourceTitle").takeIf { it.isNotBlank() }?.let { Source(text("sourceKind").ifBlank { "Lista" }, it) }
-            return Mirrored(now, state.optBoolean("shuffle"), state.optBoolean("loop"), source)
-        }
+        // Sin [Source.local]: la lista se abre en el móvil, no aquí.
+        fun parse(state: JSONObject) = Mirrored(state.toNowPlaying(), state.optBoolean("shuffle"), state.optBoolean("loop"), state.transferredSource()?.copy(local = null))
     }
 }

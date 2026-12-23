@@ -20,27 +20,22 @@ data class StructuralSection(
     val endMs: Long,
     val kind: StructuralKind,
     val avgEnergy: Double,
-    val avgVocal: Double,
-    val barRange: IntRange,
 )
 
 data class BuildupDrop(
     val buildupStartMs: Long,
-    val buildupEndMs: Long,
     val dropStartMs: Long,
     val strength: Double,
-    val hasHeavyVocals: Boolean,
 )
 
 data class SongStructureMap(
     val sections: List<StructuralSection>,
-    val boundariesMs: List<Long>,
     val climaxRanges: List<LongRange>,
     val buildupDrops: List<BuildupDrop>,
     val loopableBars: List<BarFeature>,
 ) {
     companion object {
-        val EMPTY = SongStructureMap(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val EMPTY = SongStructureMap(emptyList(), emptyList(), emptyList(), emptyList())
     }
 }
 
@@ -77,19 +72,16 @@ object SongStructure {
                 }
             }
             val mergedClimaxes = mergeRanges(climaxes, 1_500L)
-            val fallbackSections = lyricsSections.mapIndexed { idx, s ->
+            val fallbackSections = lyricsSections.map { s ->
                 StructuralSection(
                     startMs = s.startMs,
                     endMs = s.endMs,
                     kind = if (s.isChorus) StructuralKind.DropChorus else StructuralKind.Verse,
                     avgEnergy = if (s.isChorus) 0.78 else 0.50,
-                    avgVocal = 0.85,
-                    barRange = idx..idx,
                 )
             }
             return SongStructureMap(
                 sections = fallbackSections,
-                boundariesMs = fallbackSections.map { it.startMs },
                 climaxRanges = mergedClimaxes,
                 buildupDrops = emptyList(),
                 loopableBars = emptyList(),
@@ -189,7 +181,6 @@ object SongStructure {
             val slice = bars.subList(b0, b1 + 1)
             val avgLufs = slice.map { it.lufs }.average()
             val avgDrum = slice.map { it.drumEnergy }.average()
-            val avgVoc = slice.map { it.effectiveVocal }.average()
             val relEnergy = when {
                 pSpan >= 2.0 -> ((avgLufs - p15Lufs) / pSpan).coerceIn(0.0, 1.0)
                 fullSpan >= 3.0 -> ((avgLufs - minLufs) / fullSpan).coerceIn(0.0, 1.0)
@@ -223,8 +214,6 @@ object SongStructure {
                 endMs = endMs,
                 kind = kind,
                 avgEnergy = relEnergy,
-                avgVocal = avgVoc,
-                barRange = b0..b1,
             )
         }
 
@@ -260,13 +249,10 @@ object SongStructure {
             val entersChorus = lyricsSections.any { it.isChorus && abs(it.startMs - cur.startMs) <= cur.durationMs }
             if ((dl >= 1.1 || (dd >= 0.12 && dl >= 0.3) || entersChorus) && lift >= 0.24) {
                 val buildupIdx = max(0, k - 2)
-                val heavyVocals = prevWindow.any { it.effectiveVocal >= 0.55 }
                 buildupDrops += BuildupDrop(
                     buildupStartMs = bars[buildupIdx].startMs,
-                    buildupEndMs = cur.startMs,
                     dropStartMs = cur.startMs,
                     strength = if (entersChorus) max(lift, 0.75) else lift,
-                    hasHeavyVocals = heavyVocals,
                 )
             }
         }
@@ -278,7 +264,6 @@ object SongStructure {
 
         return SongStructureMap(
             sections = sections,
-            boundariesMs = sections.map { it.startMs },
             climaxRanges = climaxRanges,
             buildupDrops = buildupDrops,
             loopableBars = loopableBars,

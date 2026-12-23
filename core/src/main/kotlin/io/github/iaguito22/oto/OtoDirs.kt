@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto
 
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -8,9 +9,11 @@ import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -48,7 +51,7 @@ object OtoDirs {
     internal fun safeStore(
         name: String, file: File, vault: LibraryVault, migrations: List<DataMigration<Preferences>> = emptyList(),
         scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-    ): DataStore<Preferences> = PreferenceDataStoreFactory.createWithPath(
+    ): DataStore<Preferences> = PatientStore(PreferenceDataStoreFactory.createWithPath(
         corruptionHandler = ReplaceFileCorruptionHandler {
             // La sesión de YouTube no se deja suelta en otra carpeta.
             if (name != "oto_account") runCatching { vault.setAside(name, file.readBytes()) }
@@ -57,7 +60,23 @@ object OtoDirs {
         migrations = migrations,
         scope = scope,
         produceFile = { file.toOkioPath() },
-    )
+    ))
+
+    /**
+     * En Windows, el antivirus o el indexador tienen el archivo abierto un instante y no deja sustituirlo. Sin reintentar,
+     * el ajuste se perdía y el error, lanzado desde un gesto, sacaba un aviso de fallo y cerraba la ventana de Oto.
+     */
+    private class PatientStore(private val store: DataStore<Preferences>) : DataStore<Preferences> by store {
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            var wait = 20L
+            while (wait <= 1_280) {
+                try { return store.updateData(transform) } catch (e: IOException) { if (e is CorruptionException) throw e }
+                delay(wait)
+                wait *= 2
+            }
+            return store.updateData(transform)
+        }
+    }
 
     private val kvStores = ConcurrentHashMap<String, KeyValueFile>()
 
@@ -83,7 +102,7 @@ object OtoDirs {
         return desktopCacheDirectory(os, base).apply { mkdirs() }
     }
 
-    private const val DJ_BYTES = 20L shl 20
+    const val DJ_BYTES = 20L shl 20
     private const val DJ_MAX_AGE_MS = 8L * 7 * 24 * 3600 * 1000
 
     /** Lo del DJ: fuera lo caducado y, si aun así pasa del tope, lo más viejo. */
@@ -125,7 +144,8 @@ class KeyValueFile(private val file: File) {
             file.parentFile?.mkdirs()
             val tmp = File(file.path + ".tmp")
             tmp.writeText(o.toString())
-            if (!tmp.renameTo(file)) {
+            // `renameTo` no sustituye en Windows: se escribía siempre encima, y un corte a medias dejaba el archivo roto.
+            try { replaceFile(tmp, file) } catch (_: IOException) {
                 file.writeText(o.toString())
                 tmp.delete()
             }
@@ -163,7 +183,7 @@ class KeyValueFile(private val file: File) {
 }
 
 /** Caché LRU en memoria seguro entre hilos (reemplaza `android.util.LruCache` en `:core`). */
-class MemCache<K : Any, V : Any>(private var maxSize: Int) {
+class MemCache<K : Any, V : Any>(private val maxSize: Int) {
     private val map = object : LinkedHashMap<K, V>(maxSize, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxSize
     }
@@ -176,15 +196,4 @@ class MemCache<K : Any, V : Any>(private var maxSize: Int) {
 
     @Synchronized
     fun remove(key: K): V? = map.remove(key)
-
-    @Synchronized
-    fun clear() = map.clear()
-
-    @Synchronized
-    fun resize(limit: Int) {
-        require(limit > 0)
-        maxSize = limit
-        val entries = map.entries.iterator()
-        while (map.size > maxSize && entries.hasNext()) { entries.next(); entries.remove() }
-    }
 }

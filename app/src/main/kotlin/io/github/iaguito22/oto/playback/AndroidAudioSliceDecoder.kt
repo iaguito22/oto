@@ -10,9 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import io.github.iaguito22.oto.dj.DjDsp
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +27,9 @@ import kotlin.math.roundToLong
 data class DecodedAudioSlice(
     val stereoPcm: FloatArray,
     val originMs: Long,
-    val sampleRate: Int,
-    val mime: String = "",
-    val sourceSampleRate: Int = sampleRate,
-    val encoderDelay: Int = 0,
+    val mime: String,
+    val sourceSampleRate: Int,
+    val encoderDelay: Int,
 )
 
 /**
@@ -99,7 +96,7 @@ class AndroidAudioSliceDecoder(
             val totalLen = ContentMetadata.getContentLength(downloads.cache.getContentMetadata(trackId))
             val readLen = if (totalLen > 0) totalLen else AndroidAudioAnalyzer.contiguousCachedPrefix(downloads.cache, trackId)
             if (readLen <= 0L) return null
-            return CacheOnlyMediaDataSource(downloads.cache, trackId, readLen, totalLen)
+            return PrefixMediaDataSource(downloads.cache, trackId, readLen, sizeOrUnknown = if (totalLen > 0) totalLen else readLen)
         }
         val activeKey = when {
             audioCache.getCachedBytes(cacheKey, 0L, C.LENGTH_UNSET.toLong()) > 0L -> cacheKey
@@ -111,7 +108,7 @@ class AndroidAudioSliceDecoder(
             if (totalLen <= 0L) return null
             val prefix = AndroidAudioAnalyzer.contiguousCachedPrefix(audioCache, activeKey)
             if (prefix <= 0L && !audioCache.isCached(activeKey, 0L, min(64_000L, totalLen))) return null
-            return SparseCacheOnlyMediaDataSource(audioCache, activeKey, totalLen)
+            return SparseMediaDataSource(audioCache, activeKey, totalLen)
         }
         return UpstreamDataSourceMediaDataSource(trackId, activeKey, totalLen, dataSourceFactory)
     }
@@ -126,9 +123,7 @@ class AndroidAudioSliceDecoder(
         var codec: MediaCodec? = null
         try {
             extractor.setDataSource(dataSource)
-            val trackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
-                extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return null
+            val trackIndex = extractor.audioTrack() ?: return null
 
             extractor.selectTrack(trackIndex)
             val format = extractor.getTrackFormat(trackIndex)
@@ -194,26 +189,9 @@ class AndroidAudioSliceDecoder(
                 currentCoroutineContext().ensureActive()
                 var progressed = false
                 while (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(0L)
-                    if (inIdx < 0) break
+                    val fed = codec.feedFrom(extractor) { pts -> pts > stopUsWithPad + 150_000L } ?: break
                     progressed = true
-                    val buf = codec.getInputBuffer(inIdx)!!
-                    val sampleSize = extractor.readSampleData(buf, 0)
-                    if (sampleSize < 0) {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        val pts = extractor.sampleTime.coerceAtLeast(0L)
-                        val pastEnd = pts > stopUsWithPad + 150_000L
-                        codec.queueInputBuffer(
-                            inIdx,
-                            0,
-                            sampleSize,
-                            pts,
-                            if (pastEnd) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                        )
-                        if (pastEnd) inputDone = true else extractor.advance()
-                    }
+                    inputDone = !fed
                 }
 
                 var outTimeout = if (progressed) 0L else TIMEOUT_US
@@ -222,14 +200,12 @@ class AndroidAudioSliceDecoder(
                     outTimeout = 0L
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            progressed = true
                             val outFmt = codec.outputFormat
                             sampleRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                             channels = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
                             pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                         }
                         outIdx >= 0 -> {
-                            progressed = true
                             eosIdleTries = 0
                             if (info.size > 0) {
                                 val outBuf = codec.getOutputBuffer(outIdx)
@@ -315,7 +291,6 @@ class AndroidAudioSliceDecoder(
             return DecodedAudioSlice(
                 stereoPcm = resampled,
                 originMs = (actualOriginUs / 1_000.0).roundToLong().coerceAtLeast(0L),
-                sampleRate = targetSampleRate,
                 mime = mime,
                 sourceSampleRate = sourceSampleRate,
                 encoderDelay = encoderDelay,
@@ -325,87 +300,6 @@ class AndroidAudioSliceDecoder(
             runCatching { codec?.release() }
             runCatching { extractor.release() }
             runCatching { dataSource.close() }
-        }
-    }
-
-    private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
-        if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(default) else default
-
-    private class CacheOnlyMediaDataSource(
-        cache: Cache,
-        private val cacheKey: String,
-        private val readableLimit: Long,
-        private val totalLength: Long,
-    ) : MediaDataSource() {
-        private val source = CacheDataSource(cache, null, FileDataSource(), null, CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR, null)
-        private var currentPos = -1L
-
-        override fun getSize(): Long = if (totalLength > 0) totalLength else readableLimit
-
-        @Synchronized
-        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (size == 0) return 0
-            if (position < 0 || position >= readableLimit) return -1
-            val toRead = min(size.toLong(), readableLimit - position).toInt()
-            if (toRead <= 0) return -1
-            if (currentPos != position) {
-                runCatching { source.close() }
-                val spec = DataSpec.Builder().setUri(cacheKey).setKey(cacheKey).setPosition(position).setLength(C.LENGTH_UNSET.toLong()).build()
-                if (runCatching { source.open(spec) }.getOrElse { return -1 } == 0L) return -1
-                currentPos = position
-            }
-            val read = runCatching { source.read(buffer, offset, toRead) }.getOrElse { return -1 }
-            if (read == C.RESULT_END_OF_INPUT || read < 0) return -1
-            currentPos += read
-            return read
-        }
-
-        @Synchronized
-        override fun close() {
-            currentPos = -1L
-            runCatching { source.close() }
-        }
-    }
-
-    private class SparseCacheOnlyMediaDataSource(
-        private val cache: Cache,
-        private val cacheKey: String,
-        private val totalLength: Long,
-    ) : MediaDataSource() {
-        private val source = CacheDataSource(cache, null, FileDataSource(), null, CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR, null)
-        private var currentPos = -1L
-        private var lastSpan: androidx.media3.datasource.cache.CacheSpan? = null
-
-        override fun getSize(): Long = totalLength
-
-        @Synchronized
-        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (size == 0) return 0
-            if (position < 0 || position >= totalLength) return -1
-            val toRead = min(size.toLong(), totalLength - position).toInt()
-            val span = lastSpan?.takeIf { s -> s.isCached && position >= s.position && position < s.position + s.length }
-                ?: cache.getCachedSpans(cacheKey).firstOrNull { s ->
-                    s.isCached && position >= s.position && position < s.position + s.length
-                }?.also { lastSpan = it }
-                ?: return -1
-            val cachedSpan = min(toRead.toLong(), span.position + span.length - position).toInt()
-            if (cachedSpan <= 0) return -1
-            if (currentPos != position) {
-                runCatching { source.close() }
-                val spec = DataSpec.Builder().setUri(cacheKey).setKey(cacheKey).setPosition(position).setLength(C.LENGTH_UNSET.toLong()).build()
-                if (runCatching { source.open(spec) }.getOrElse { return -1 } == 0L) return -1
-                currentPos = position
-            }
-            val read = runCatching { source.read(buffer, offset, cachedSpan) }.getOrElse { return -1 }
-            if (read == C.RESULT_END_OF_INPUT || read < 0) return -1
-            currentPos += read
-            return read
-        }
-
-        @Synchronized
-        override fun close() {
-            currentPos = -1L
-            runCatching { source.close() }
         }
     }
 

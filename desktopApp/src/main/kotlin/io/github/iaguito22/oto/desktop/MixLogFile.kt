@@ -8,7 +8,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
- * La consola de siempre y, además, las líneas de las mezclas (`oto.mix`) y del DJ (`dj`) en `mix.log`, en la carpeta de
+ * La consola de siempre y, además, las líneas de las mezclas (`oto.mix`), del DJ (`dj`) y de lo que no cargó (`oto.red`) en `mix.log`, en la carpeta de
  * datos de Oto (junto a `plays.jsonl` y `errores.log`). El instalado no tiene consola: sin esto no había forma de saber
  * qué plan salió en una sesión real (issue #5). Al pasar de [maxBytes] el archivo pasa a `mix.1.log` (y se pierde el
  * anterior): como mucho 2 × [maxBytes] en disco. Se escribe en un hilo aparte para no frenar el audio.
@@ -42,7 +42,7 @@ internal class MixLogTree(
 
     companion object {
         const val MAX_BYTES = 2_000_000L
-        private val TAGS = setOf("oto.mix", "dj")
+        private val TAGS = setOf("oto.mix", "dj", io.github.iaguito22.oto.LoadProblem.TAG)
         private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
         private val background: Executor by lazy {
             Executors.newSingleThreadExecutor { r -> Thread(r, "oto-mix-log").apply { isDaemon = true } }

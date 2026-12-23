@@ -166,7 +166,7 @@ class TransitionUpgradesTest {
     /** A: drop de ocho compases (60–75) y después calma. B: intro floja y parte fuerte desde el compás 14. */
     private val dropA = (0 until 100).map { if (it in 60..67) bar(it) else bar(it, lufs = -18.0, low = 0.05, drums = 0.3) }
     private val strongB = (0 until 100).map { if (it < 14) bar(it, lufs = -16.0, drums = 0.35) else bar(it) }
-    private val drops = listOf(BuildupDrop(112_000L, 120_000L, 120_000L, 0.8, false))
+    private val drops = listOf(BuildupDrop(112_000L, 120_000L, 0.8))
 
     private fun cut(swap: Float, barsB: List<BarFeature> = strongB, entry: Long = 8_000L) = DjBridgePlanner.dropCut(
         drops, dropA, barsB, startOut = 112_000L, len = 28_000L, ratioA = 1.0, ratioB = 1.0, entryIn = entry, swapFrac = swap,

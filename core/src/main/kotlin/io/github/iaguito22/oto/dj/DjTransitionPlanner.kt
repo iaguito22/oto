@@ -86,7 +86,6 @@ data class DjTransitionPlan(
     val echoOutWet: Float = 0f,
     val echoDelayMs: Long = 320L,
     val echoFeedback: Float = 0.35f,
-    val bpmDiffPercent: Double? = null,
     val reason: String = "",
     /**
      * Bucle de la saliente: empieza en [loopStartMs] (un tiempo fuerte; también es donde arranca el fundido), dura
@@ -114,10 +113,6 @@ object DjTransitionPlanner {
 
     private const val BEAT_MATCH_MAX_PCT = 6.0
     private const val ECHO_OUT_MIN_PCT = 10.0
-    /** Lo que se deja sonar tras el último verso antes de empezar a mezclar (la última sílaba y su cola). */
-    private const val VOCAL_TAIL_MS = 600L
-    /** Lo mínimo que se acorta un fundido para que no se pisen dos voces. */
-    private const val MIN_VOICE_FADE_MS = 5_000L
     /** Con menos mezcla que esto no da para un bucle que se oiga repetir. */
     private const val MIN_LOOP_FADE_MS = 4_000L
     /** Lo que tiene que quedar de canción tras la mezcla con bucle (sigue avanzando por debajo). */
@@ -152,10 +147,6 @@ object DjTransitionPlanner {
         tandaChanged: Boolean = false,
         outgoingAdhd: AdhdSegment? = null,
         incomingAdhd: AdhdSegment? = null,
-        /** Cuándo deja de cantar la saliente (fin del último verso de su letra sincronizada), si se sabe. */
-        outgoingVocalEndMs: Long? = null,
-        /** Cuándo empieza a cantar la entrante, si se sabe. */
-        incomingVocalStartMs: Long? = null,
         /** Dónde canta la saliente (bloques de su letra sincronizada); vacío si no se sabe. */
         outgoingVocals: List<SongSection> = emptyList(),
         /** Dónde canta la entrante; vacío si no se sabe. */
@@ -309,7 +300,7 @@ object DjTransitionPlanner {
             }
             else -> tailStart
         }
-        val outgoingFadeStartMs = (if (outgoingAudio != null && fadeDurationMs > 0L) {
+        val outgoingFadeStartMs = if (outgoingAudio != null && fadeDurationMs > 0L) {
             val window = minOf(650L, fadeDurationMs / 4L)
             val snapped = outgoingAudio.snapBeatMs(
                 targetMs = rawFadeStart,
@@ -322,20 +313,6 @@ object DjTransitionPlanner {
             if (baseStats != null && snapStats != null && snapStats.first > baseStats.first + 12.0) rawFadeStart else snapped
         } else {
             rawFadeStart
-        }).let { start ->
-            // Con letra: si la voz de la que se va acaba poco antes del fundido, se empieza justo al acabar la voz
-            // (el fundido se alarga hasta el doble): la cola instrumental se mezcla con la entrada de la otra.
-            val vocalEnd = outgoingVocalEndMs
-            if (outgoingAdhd == null && vocalEnd != null && fadeDurationMs > 0L &&
-                vocalEnd < start && vocalEnd + VOCAL_TAIL_MS >= rawOutEnd - fadeDurationMs * 2L
-            ) {
-                val afterVoice = (vocalEnd + VOCAL_TAIL_MS).coerceAtMost(start)
-                val snapped = outgoingAudio?.snapBeatMs(afterVoice, afterVoice, (afterVoice + 1_000L).coerceAtMost(start), preferDownbeat = true) ?: afterVoice
-                fadeDurationMs = (rawOutEnd - snapped).coerceAtLeast(fadeDurationMs)
-                snapped
-            } else {
-                start
-            }
         }
 
         // Punto de entrada en entrante: en ADHD entra en la respiración suave previa al drop; en normal busca pocket suave tras intro.
@@ -398,17 +375,6 @@ object DjTransitionPlanner {
             bpmInfo.first.coerceIn(0.94, 1.06)
         } else 1.0
 
-        // Si la entrante empieza a cantar mientras la otra aún canta, las dos voces se pisan: se acorta el fundido para
-        // que la nueva voz llegue cuando la otra ya está casi apagada (60 % del fundido).
-        val inVoice = incomingVocalStartMs?.let { it - incomingStartMs }
-        val outSingsAtEnd = outgoingVocalEndMs != null && outgoingVocalEndMs > outgoingFadeStartMs + fadeDurationMs / 3L
-        val fadeStartManual = if (inVoice != null && inVoice > 0L && outSingsAtEnd && inVoice < fadeDurationMs * 6L / 10L) {
-            val shorter = (inVoice * 10L / 6L).coerceAtLeast(minOf(fadeDurationMs, MIN_VOICE_FADE_MS))
-            val delta = fadeDurationMs - shorter
-            fadeDurationMs = shorter
-            outgoingFadeStartMs + delta
-        } else outgoingFadeStartMs
-
         // Con el DJ decidiendo: se prueban varios puntos de salida (en compases) y duraciones (en beats) y se queda el
         // que mejor suena: sin dos voces a la vez, saliendo cuando acaba una parte y no encima de un estribillo.
         val fadeStartFinal = if (auto && safeOutDur > 0L) {
@@ -419,13 +385,13 @@ object DjTransitionPlanner {
                 outDurMs = safeOutDur,
                 outAdhd = outgoingAdhd,
                 incomingStartMs = incomingStartMs,
-                outVoice = Voice.of(outgoingVocals, untilMs = outgoingVocalEndMs),
-                inVoice = Voice.of(incomingVocals, fromMs = incomingVocalStartMs),
+                outVoice = Voice.of(outgoingVocals),
+                inVoice = Voice.of(incomingVocals),
                 outSpeed = if (nudge != 1.0) (1.0 / nudge).coerceIn(0.94, 1.06) else 1.0,
             )
             fadeDurationMs = pick.second
             pick.first
-        } else fadeStartManual
+        } else outgoingFadeStartMs
 
         // Bucle: arranca en el tiempo fuerte más cercano al inicio del fundido (y el fundido con él), dura un compás de
         // ese trozo de la canción (dos si el compás es muy corto) y se repite hasta el final de la mezcla.
@@ -525,7 +491,6 @@ object DjTransitionPlanner {
             echoOutWet = echoWet,
             echoDelayMs = echoDelayMs ?: 0L,
             echoFeedback = 0.32f,
-            bpmDiffPercent = bpmDiffPct,
             reason = reason,
             loopStartMs = loopStartMs,
             loopBeats = loopBeats,
@@ -546,7 +511,6 @@ object DjTransitionPlanner {
             DjBridgeStyle.FilterEcho, DjBridgeStyle.WashOutFade -> DjTransitionStyle.EchoOutFilterSweep
             DjBridgeStyle.SmartFade, DjBridgeStyle.OutroTail -> DjTransitionStyle.SmoothEqualPower
         }
-        val bpmRel = if (spec.bpmA > 0.0 && spec.bpmB > 0.0) DjHarmonic.bpmRelation(spec.bpmA, spec.bpmB).relDiffPct else null
         return DjTransitionPlan(
             style = mappedStyle,
             fadeDurationMs = if (spec.transitionDurationMs == 0L) 0L else spec.transitionDurationMs.coerceAtLeast(350L),
@@ -574,7 +538,6 @@ object DjTransitionPlanner {
             echoOutWet = if ((spec.style == DjBridgeStyle.FilterEcho || spec.style == DjBridgeStyle.WashOutFade) && spec.echoDelayMs > 1.0) 0.28f else 0f,
             echoDelayMs = spec.echoDelayMs.roundToLong(),
             echoFeedback = 0.35f,
-            bpmDiffPercent = bpmRel,
             reason = spec.reason,
             loopStartMs = spec.lyricLoop?.outLoopStartMs ?: -1L,
             loopBeats = spec.lyricLoop?.repeats ?: 0,
@@ -590,12 +553,8 @@ object DjTransitionPlanner {
 
         companion object {
             /** null si no se sabe nada de la voz. */
-            fun of(sections: List<SongSection>, untilMs: Long? = null, fromMs: Long? = null): Voice? = when {
-                sections.isNotEmpty() -> Voice(sections.map { it.startMs..it.endMs })
-                untilMs != null -> Voice(listOf(0L..untilMs))
-                fromMs != null -> Voice(listOf(fromMs..Long.MAX_VALUE / 4))
-                else -> null
-            }
+            fun of(sections: List<SongSection>): Voice? =
+                if (sections.isEmpty()) null else Voice(sections.map { it.startMs..it.endMs })
         }
     }
 
@@ -673,7 +632,7 @@ object DjTransitionPlanner {
             val latest = (hardEnd - songSpan - LOOP_END_MARGIN_MS).coerceAtLeast(0L)
             val natural = (naturalEnd - songSpan).coerceIn(0L, latest).let { n ->
                 // Con pulso, en el último tiempo fuerte que cabe.
-                if (outBeat != null && outAudio != null) {
+                if (outBeat != null) {
                     val bar = (outBeat * 4.0).roundToLong()
                     val snapped = outAudio.snapBeatMs(n, (n - bar).coerceAtLeast(0L), n, preferDownbeat = true)
                     (outAudio.nearestBeatMs(snapped)?.roundToLong() ?: snapped).coerceAtMost(n)
@@ -687,7 +646,7 @@ object DjTransitionPlanner {
                 maxOf(naturalEnd / 2L, naturalEnd - FULL_REACH_MS).coerceAtMost(latest) to latest
             }
             val candidates = ArrayList<Long>()
-            if (outBeat != null && outAudio != null) {
+            if (outBeat != null) {
                 val bar = outBeat * 4.0
                 var t = outAudio.snapBeatMs(lo, lo, (lo + bar).roundToLong(), preferDownbeat = true).toDouble()
                 while (t <= hi) {
@@ -710,17 +669,17 @@ object DjTransitionPlanner {
             for (t in candidates.distinct()) {
                 if (t < 0L || t + songSpan > outDurMs) continue
                 var cost = 0.0
-                val loopSings = looped && outVoice != null && outVoice.overlapMs(t, t + loopLen!!) > LOOP_VOICE_MS
+                val loopSings = looped && outVoice != null && outVoice.overlapMs(t, t + loopLen) > LOOP_VOICE_MS
                 // Voces: lo que se oye de cada una a cada paso de la mezcla.
                 if (outVoice != null && inVoice != null) {
                     var clash = 0.0
                     var p = 0f
                     while (p <= CLASH_UNTIL) {
-                        val gOut = DjGains.outgoing(style, p, swapAt, echo = false)
+                        val gOut = DjGains.outgoing(style, p, swapAt)
                         val gIn = DjGains.incoming(style, p, swapAt)
                         if (gOut >= AUDIBLE && gIn >= AUDIBLE) {
                             val songAt = (p * d * outSpeed).toLong()
-                            val outSings = if (looped && songAt >= loopLen!!) loopSings else outVoice.at(t + songAt)
+                            val outSings = if (looped && songAt >= loopLen) loopSings else outVoice.at(t + songAt)
                             if (outSings && inVoice.at(inStart + (p * d).toLong())) clash += CLASH_STEP * d
                         }
                         p += CLASH_STEP

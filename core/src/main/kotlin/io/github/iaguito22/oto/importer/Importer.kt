@@ -43,7 +43,6 @@ sealed interface ImportState {
      * [list]: la que se está procesando ahora, la [index]+1 de [lists]. [done] de [total] canciones.
      * [savedLists]: listas ya guardadas en «Tus listas» (el usuario puede empezar a escucharlas ya).
      * [startedAtMs]: instante de inicio para calcular tiempo restante en vivo.
-     * [fetching]: verdadero mientras se descargan páginas de YouTube Music (donde [total] puede ajustarse en vivo).
      */
     data class Running(
         val list: String,
@@ -55,7 +54,6 @@ sealed interface ImportState {
         val savedLists: Int = 0,
         val startedAtMs: Long = 0L,
         val source: ImportSource = ImportSource.Spotify,
-        val fetching: Boolean = false,
         /** Sin buscar por la conexión: no se sabe si existen. */
         val unreachable: Int = 0,
     ) : ImportState
@@ -181,7 +179,6 @@ class Importer(
             savedLists = 0,
             startedAtMs = startedAt,
             source = ImportSource.YouTube,
-            fetching = lists.any { it.pendingYouTubeId != null },
         )
 
         suspend fun flushBatch(force: Boolean) {
@@ -205,6 +202,9 @@ class Importer(
             _state.update { s -> if (s is ImportState.Running) s.copy(savedLists = maxOf(s.savedLists, savedNow)) else s }
         }
 
+        fun progress(list: String, done: Int) = _state.update { s ->
+            if (s is ImportState.Running) s.copy(list = list, done = maxOf(s.done, done), total = maxOf(s.total, done)) else s
+        }
         val gate = Semaphore(PARALLEL_YT)
         try {
             coroutineScope {
@@ -214,10 +214,7 @@ class Importer(
                             val ready = l.tracks.mapNotNull { it.song }.distinctBy { it.id }
                             if (ready.isNotEmpty()) {
                                 val d = doneSongs.addAndGet(ready.size)
-                                _state.update { s ->
-                                    if (s is ImportState.Running) s.copy(list = l.name, done = maxOf(s.done, d), total = maxOf(s.total, d))
-                                    else s
-                                }
+                                progress(l.name, d)
                             }
                             YouTubeImport.Fetched(ready)
                         } else {
@@ -225,10 +222,7 @@ class Importer(
                                 _state.update { s -> if (s is ImportState.Running) s.copy(list = l.name) else s }
                                 fetchYouTube(l) { added ->
                                     val d = doneSongs.addAndGet(added)
-                                    _state.update { s ->
-                                        if (s is ImportState.Running) s.copy(list = l.name, done = maxOf(s.done, d), total = maxOf(s.total, d))
-                                        else s
-                                    }
+                                    progress(l.name, d)
                                 }.getOrElse { err ->
                                     if (err is CancellationException) throw err
                                     failed.add(l.id)
@@ -365,7 +359,7 @@ class Importer(
                 val perList = classified.map { listTracks ->
                     listTracks.map { (t, instant) ->
                         if (instant != null) {
-                            TrackSlot.Ready(t, instant)
+                            TrackSlot.Ready(instant)
                         } else {
                             val key = trackKey(t)
                             val weight = keyOccurrences[key] ?: 1
@@ -381,7 +375,7 @@ class Importer(
                                     r
                                 }
                             }
-                            TrackSlot.Pending(t, deferred)
+                            TrackSlot.Pending(deferred)
                         }
                     }
                 }
@@ -460,8 +454,8 @@ class Importer(
     }
 
     private sealed interface TrackSlot {
-        class Ready(val track: SourceTrack, val heard: Heard) : TrackSlot
-        class Pending(val track: SourceTrack, val deferred: Deferred<Result<Heard?>>) : TrackSlot
+        class Ready(val heard: Heard) : TrackSlot
+        class Pending(val deferred: Deferred<Result<Heard?>>) : TrackSlot
     }
 
     private suspend fun buildLocalIndex(): Map<String, Heard> {

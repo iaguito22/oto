@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
 import io.github.iaguito22.oto.Prefs
+import io.github.iaguito22.oto.SmartMixMode
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.desktop.ui.*
 import kotlinx.coroutines.CoroutineScope
@@ -52,10 +53,12 @@ internal fun StemUpdate(player: DesktopPlayerConnection, prefs: Prefs, existing:
                                 modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp, top = 6.dp))
                         }
                     }
+                    val mixMode by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
+                    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                        SmartMixSettings(player, prefs, accent)
+                        SmartMixSettings(player, prefs, mixMode, ramSaver, accent)
                         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Color.White.copy(alpha = 0.09f))
-                        StemSettings(player, prefs, accent)
+                        StemSettings(player, mixMode, ramSaver, accent)
                     }
                     Text("Listo", style = OtoType.rowTitle, color = accent,
                         modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 16.dp)

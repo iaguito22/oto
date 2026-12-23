@@ -21,7 +21,7 @@ class MatchHarness {
         assumeTrue(input != null)
         val tracks = File(input!!).readLines().filter { it.isNotBlank() }.map { l ->
             val (t, a, d) = l.split('\t')
-            SourceTrack(t, a.split('|').filter { it.isNotEmpty() }, null, d.toLongOrNull())
+            SourceTrack(t, a.split('|').filter { it.isNotEmpty() }, d.toLongOrNull())
         }
         val gate = Semaphore(6)
         val start = System.currentTimeMillis()

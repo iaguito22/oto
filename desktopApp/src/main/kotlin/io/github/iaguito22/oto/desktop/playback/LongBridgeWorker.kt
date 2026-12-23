@@ -1,10 +1,12 @@
 package io.github.iaguito22.oto.desktop.playback
 
+import io.github.iaguito22.oto.desktop.JavaMode
+import io.github.iaguito22.oto.dj.sliceRanges
+import io.github.iaguito22.oto.dj.BridgeClock
 import io.github.iaguito22.oto.dj.DjAlign
 import io.github.iaguito22.oto.dj.DjBridgeRenderer
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
-import io.github.iaguito22.oto.dj.DjTempoMatch
 import io.github.iaguito22.oto.dj.LyricLoopPlanSpec
 import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.dj.RenderedDjBridge
@@ -26,9 +28,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
-import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlin.system.exitProcess
 
 /** Tramos de A y B que necesita el puente [spec] (los mismos en Oto y en [LongBridgeWorker]); `null` si falta audio. */
@@ -39,30 +39,10 @@ internal suspend fun decodeBridgeSlices(
     outgoingDurMs: Long,
     inDurMs: Long,
 ): Pair<DecodedSlice, DecodedSlice>? {
-    val aCrossSpan = max(spec.transitionDurationMs, (spec.transitionDurationMs * spec.outgoingTempoRatio).roundToLong())
-    val aFrom = minOf(
-        spec.preRollStartMs - 600L,
-        if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs - 600L else spec.preRollStartMs,
-    ).coerceAtLeast(0L)
-    val aEnd = maxOf(
-        spec.cueOutEndMs,
-        spec.cueOutStartMs + aCrossSpan,
-        if (spec.loopCellStartMs >= 0L) spec.loopCellStartMs + spec.loopCellMs else 0L,
-    ) + spec.brakeDurationMs + 1_600L
-    val aTo = if (outgoingDurMs > 0L) aEnd.coerceAtMost(outgoingDurMs) else aEnd
-
-    val bCrossSpan = (spec.transitionDurationMs * spec.tempoMatchRatio).roundToLong()
-    val bGlideSpan = DjTempoMatch.returnGlideSourceMs(spec.bpmA * spec.outgoingTempoRatio, spec.tempoMatchRatio)
-    val minInAnchor = minOf(spec.entryInMs, spec.lyricLoop?.inPhraseStartMs ?: spec.entryInMs)
-    val bFrom = (minInAnchor - 3_200L).coerceAtLeast(0L)
-    val bEnd = maxOf(
-        spec.dryBResumeMs + 3_500L,
-        spec.entryInMs + bCrossSpan + bGlideSpan + spec.postRollMs + 4_500L,
-    )
-    val bTo = if (inDurMs > 0L) bEnd.coerceAtMost(inDurMs) else bEnd
+    val (a, b) = spec.sliceRanges(outgoingDurMs, inDurMs)
     val (sliceA, sliceB) = coroutineScope {
-        val defA = async { DesktopSliceDecoder.decodeWindow(outFile, aFrom, aTo) }
-        val defB = async { DesktopSliceDecoder.decodeWindow(inFile, bFrom, bTo) }
+        val defA = async { DesktopSliceDecoder.decodeWindow(outFile, a.first, a.last) }
+        val defB = async { DesktopSliceDecoder.decodeWindow(inFile, b.first, b.last) }
         defA.await() to defB.await()
     }
     return if (sliceA != null && sliceB != null) sliceA to sliceB else null
@@ -126,6 +106,21 @@ internal object LongBridgeCodec {
     private fun range(a: JSONArray): LongRange = a.getLong(0)..a.getLong(1)
     private fun ranges(v: List<LongRange>): JSONArray = JSONArray().apply { v.forEach { put(range(it)) } }
     private fun ranges(a: JSONArray): List<LongRange> = List(a.length()) { range(a.getJSONArray(it)) }
+
+    fun clock(c: BridgeClock): JSONObject = JSONObject()
+        .put("sampleRate", c.sampleRate)
+        .put("frames", JSONArray().apply { c.frames.forEach { put(it) } })
+        .put("songMs", JSONArray().apply { c.songMs.forEach { put(it.toRawBits()) } })
+
+    fun clock(o: JSONObject): BridgeClock {
+        val frames = o.getJSONArray("frames")
+        val songMs = o.getJSONArray("songMs")
+        return BridgeClock(
+            o.getInt("sampleRate"),
+            IntArray(frames.length()) { frames.getInt(it) },
+            DoubleArray(songMs.length()) { Double.fromBits(songMs.getLong(it)) },
+        )
+    }
 
     fun loop(l: LyricLoopPlanSpec): JSONObject = JSONObject()
         .put("phraseText", l.phraseText)
@@ -322,6 +317,16 @@ internal object LongBridgeWorker {
 
     /** Cómo lanzar otro Oto: el lanzador del paquete tal cual (1,5 GB por `_JAVA_OPTIONS`) o, en desarrollo, `java`. */
     internal class Launch(val exe: String, val classPath: String?, val env: Map<String, String>) {
+        /**
+         * El entorno del proceso aparte: el heredado sin las opciones del ahorro de RAM (el ajuste se puede quitar sin cerrar Oto,
+         * y entonces este Oto aún las lleva) y, encima, lo de [env]. [HEAP_OPTION] va la última, que es la que vale.
+         */
+        fun prepare(environment: MutableMap<String, String>, dir: File) {
+            environment[ENV_JOB] = dir.absolutePath
+            environment.putAll(env - JavaMode.ENV)
+            JavaMode.clean(environment, own = env[JavaMode.ENV].orEmpty())
+        }
+
         fun command(dir: File): List<String> {
             if (classPath == null) return listOf(exe)
             // Por archivo: en Windows el classpath de desarrollo no cabe en la línea de órdenes.
@@ -349,6 +354,7 @@ internal object LongBridgeWorker {
     /** Si este proceso es el renderizador, hace el trabajo y sale (código 0 si dejó el puente). */
     fun runIfAsked() {
         val dir = System.getenv(ENV_JOB)?.takeIf { it.isNotBlank() } ?: return
+        PrepWork.lowerThisProcess()
         val code = try {
             work(File(dir))
         } catch (t: Throwable) {
@@ -455,6 +461,8 @@ internal object LongBridgeWorker {
                 .put("handoffBTrackMs", r.handoffBTrackMs)
                 .put("endBTrackMs", r.endBTrackMs)
                 .put("note", r.note)
+                .put("clockA", LongBridgeCodec.clock(r.clockA))
+                .put("clockB", LongBridgeCodec.clock(r.clockB))
                 .put("syncRefOriginMs", syncOrigin)
                 .put("stemsMs", stemsMs)
                 .put("msPerChunk", perChunk ?: -1L)
@@ -507,8 +515,7 @@ internal object LongBridgeWorker {
             val pb = ProcessBuilder(launch.command(dir))
                 .redirectErrorStream(true)
                 .redirectOutput(File(dir, LOG))
-            pb.environment()[ENV_JOB] = dir.absolutePath
-            pb.environment().putAll(launch.env)
+            launch.prepare(pb.environment(), dir)
             pb.start()
         }
         try {
@@ -551,6 +558,8 @@ internal object LongBridgeWorker {
             endBTrackMs = o.getLong("endBTrackMs"),
             spec = LongBridgeCodec.spec(o.getJSONObject("spec")),
             note = o.getString("note"),
+            clockA = LongBridgeCodec.clock(o.getJSONObject("clockA")),
+            clockB = LongBridgeCodec.clock(o.getJSONObject("clockB")),
         )
         return LongBridgeResult(
             bridge = bridge,

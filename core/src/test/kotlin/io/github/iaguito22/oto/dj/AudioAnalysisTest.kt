@@ -226,18 +226,6 @@ class AudioAnalysisTest {
     }
 
     @Test
-    fun lyricsMoveTheMixToTheInstrumentalTail() {
-        // La voz acaba a 180 s de 200: con 10 s de fundido se empieza al acabar la voz y se alarga sobre la cola.
-        val plan = DjTransitionPlanner.plan(
-            outgoingDurationMs = 200_000L,
-            configuredFadeMs = 10_000L,
-            outgoingVocalEndMs = 180_000L,
-        )
-        assertEquals(180_600L, plan.outgoingFadeStartMs)
-        assertEquals(19_400L, plan.fadeDurationMs)
-    }
-
-    @Test
     fun beatGridGivesLocalPhase() {
         // 120 BPM (500 ms) pero el tema se adelanta 40 ms a mitad: la rejilla local lo sigue.
         val m = AudioMetrics("g", bpm = 120.0, bpmConfidence = 0.9, beatGrid = listOf(100L, 8_100L, 16_140L, 24_140L))

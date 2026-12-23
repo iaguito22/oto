@@ -36,6 +36,9 @@ private val SIZE_PARAM = Regex("=w\\d+-h\\d+")
 internal fun artworkUrl(url:String,size:Int):String =
     url.replace(SIZE_PARAM,"=w$size-h$size")
 
+/** La misma carátula a cualquier tamaño da la misma clave. */
+internal fun artworkKey(url:String):String = videoArtwork(url,big=true) ?: url.replace(SIZE_PARAM,"")
+
 /** URLs a probar en orden: en las de vídeo, la nítida y, si no existe, la original. */
 internal fun artworkCandidates(url:String,size:Int):List<String> =
     videoArtwork(url,big=size>=544)?.let { listOf(it,url) } ?: listOf(artworkUrl(url,size))

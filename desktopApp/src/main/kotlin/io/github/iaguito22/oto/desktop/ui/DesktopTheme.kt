@@ -1,5 +1,9 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import org.jetbrains.skia.MipmapMode
+import org.jetbrains.skia.FilterMode
+import org.jetbrains.skia.FilterMipmap
+import java.io.File
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -10,7 +14,10 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import io.github.iaguito22.oto.OtoDirs
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,17 +46,12 @@ internal val LocalWindowDrawing = compositionLocalOf { true }
  */
 @Immutable
 data class DesktopColors(
-    val veil: Color = Color(0x800B0B0B),
     val bgSurface: Color = Color(0xFF121212),
     val bgCardHover: Color = Color(0x1AFFFFFF),
     val text: Color = Color.White,
     val textMuted: Color = Color(0x9EFFFFFF),
-    val textFaint: Color = Color(0x5CFFFFFF),
     val accent: Color = DefaultAccent,
-    val accentWarm: Color = DefaultAccent,
-    val accentCool: Color = DefaultAccent,
     val onAccent: Color = Color(0xFF101010),
-    val glass: Color = Color(0x8F181818),
     val field: Color = Color(0x14FFFFFF),
     val border: Color = Color(0x17FFFFFF),
 )
@@ -73,7 +75,12 @@ data class ArtworkPalette(
  * y el acento dinámico (sin depender de `androidx.palette` de Android).
  */
 object ArtworkLoader {
-    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(12L shl 20, 48) {
+    // «Tu música» y el panel izquierdo enseñan unas 100 miniaturas a la vez (cada mosaico son cuatro): con 48 se
+    // expulsaban unas a otras y cada cambio de vista las volvía a bajar.
+    private const val NORMAL_BYTES = 32L shl 20
+    private const val NORMAL_ENTRIES = 400
+    private const val DISK_BYTES = 64L shl 20
+    private val cache = ArtworkCache<Pair<ImageBitmap, ArtworkPalette>>(NORMAL_BYTES, NORMAL_ENTRIES) {
         it.first.width.toLong()*it.first.height*4L
     }
     // Single-flight por clave exacta: las portadas distintas descargan en paralelo sin bloquearse entre sí,
@@ -85,11 +92,27 @@ object ArtworkLoader {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
+            // En disco: al volver a abrir Oto o a una vista, las carátulas salen sin esperar a la red.
+            .cache(okhttp3.Cache(java.io.File(OtoDirs.cacheDir, "covers"), DISK_BYTES))
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                // La dirección de una carátula cambia con la imagen: vale 30 días aunque el servidor diga un día o nada.
+                if (response.isSuccessful) response.newBuilder().removeHeader("Pragma").removeHeader("Expires").removeHeader("Vary").header("Cache-Control", "public, max-age=2592000").build() else response
+            }
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .build()
     }
     fun setRamSaver(enabled: Boolean) {
-        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(12L shl 20, 48)
+        if (enabled) cache.resize(3L shl 20, 32) else cache.resize(NORMAL_BYTES, NORMAL_ENTRIES)
+    }
+
+    /** Las de lo descargado están en disco (`SavedArtwork`): se ven sin conexión y no se vuelven a pedir. */
+    @Volatile var saved: (String) -> File? = { null }
+
+    /** El archivo de la carátula tal como lo da YouTube; `null` si no existe. Sin red lanza IOException. */
+    fun download(url: String, size: Int = 544): ByteArray? = artworkCandidates(url, size).firstNotNullOfOrNull { candidate ->
+        val req = Request.Builder().url(candidate).get().build()
+        httpClient.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body.bytes() else null }
     }
 
     /** Suelta todas las carátulas guardadas; las vistas abiertas conservan sus propias referencias. */
@@ -108,15 +131,21 @@ object ArtworkLoader {
         val key = "$targetSize:${candidates.first()}"
         cache.get(key)?.let { return it }
         val own = CompletableDeferred<Pair<ImageBitmap?, ArtworkPalette>>()
-        val existing = inFlight.putIfAbsent(key, own)
-        if (existing != null) return existing.await()
+        while (true) {
+            val existing = inFlight.putIfAbsent(key, own) ?: break
+            try {
+                return existing.await()
+            } catch (e: CancellationException) {
+                // Se fue quien la había pedido (un panel que se pliega o cambia de tamaño), no quien espera: se pide otra vez.
+                currentCoroutineContext().ensureActive()
+                cache.get(key)?.let { return it }
+            }
+        }
         val result = try {
             cache.get(key) ?: withContext(Dispatchers.IO) {
                 try {
-                    val bytes = candidates.firstNotNullOfOrNull { candidate ->
-                        val req = Request.Builder().url(candidate).get().build()
-                        httpClient.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.bytes() else null }
-                    } ?: return@withContext null to ArtworkPalette()
+                    val bytes = saved(url)?.let { runCatching { it.readBytes() }.getOrNull() }
+                        ?: download(url, targetSize) ?: return@withContext null to ArtworkPalette()
                     Image.makeFromEncoded(bytes).use { skiaImg ->
                         val pal = if (targetSize == 544) extractPaletteFromSkia(skiaImg) else ArtworkPalette()
                         val scaled = artworkScaledSize(skiaImg.width, skiaImg.height, targetSize)
@@ -127,7 +156,8 @@ object ArtworkLoader {
                                     skiaImg,
                                     org.jetbrains.skia.Rect.makeWH(skiaImg.width.toFloat(), skiaImg.height.toFloat()),
                                     org.jetbrains.skia.Rect.makeWH(dstW.toFloat(), dstH.toFloat()),
-                                    org.jetbrains.skia.SamplingMode.LINEAR,
+                                    // La del disco es grande: reducirla mucho sin mipmap la deja dentada.
+                                    if (dstW * 2 < skiaImg.width) FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR) else SamplingMode.LINEAR,
                                     null,
                                     true,
                                 )
@@ -205,12 +235,7 @@ object ArtworkLoader {
             // Buscamos colores vivos con presencia cromática (descartando blancos quemados o negros puros)
             if (lum in 0.12f..0.88f && sat > 0.18f && delta >= 0.10f) {
                 chromaticCount++
-                val hue = when {
-                    delta < 0.001f -> 0f
-                    mx == rf -> 60f * (((gf - bf) / delta) % 6f)
-                    mx == gf -> 60f * (((bf - rf) / delta) + 2f)
-                    else -> 60f * (((rf - gf) / delta) + 4f)
-                }.let { if (it < 0f) it + 360f else it }
+                val hue = hueOf(rf, gf, bf, mx, delta)
 
                 val bin = ((hue / 30f).toInt()).coerceIn(0, numBins - 1)
                 // Ponderar por saturación y equilibrio de luminosidad
@@ -241,12 +266,7 @@ object ArtworkLoader {
             val mx = max(rf, max(gf, bf))
             val mn = min(rf, min(gf, bf))
             val delta = mx - mn
-            val hue = when {
-                delta < 0.001f -> 0f
-                mx == rf -> 60f * (((gf - bf) / delta) % 6f)
-                mx == gf -> 60f * (((bf - rf) / delta) + 2f)
-                else -> 60f * (((rf - gf) / delta) + 4f)
-            }.let { if (it < 0f) it + 360f else it }
+            val hue = hueOf(rf, gf, bf, mx, delta)
             val curLum = (mx + mn) / 2f
             val curSat = if (delta < 0.001f) 0f else delta / (1f - abs(2f * curLum - 1f))
             val finalSat = curSat.coerceIn(targetSatFloor, 0.85f)
@@ -284,3 +304,11 @@ object ArtworkLoader {
         )
     }
 }
+
+/** El tono (0–360) de un color, con su máximo y su diferencia ya calculados. */
+private fun hueOf(r: Float, g: Float, b: Float, max: Float, delta: Float): Float = when {
+    delta < 0.001f -> 0f
+    max == r -> 60f * (((g - b) / delta) % 6f)
+    max == g -> 60f * (((b - r) / delta) + 2f)
+    else -> 60f * (((r - g) / delta) + 4f)
+}.let { if (it < 0f) it + 360f else it }

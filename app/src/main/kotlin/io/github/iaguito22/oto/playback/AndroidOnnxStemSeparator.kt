@@ -1,27 +1,19 @@
 package io.github.iaguito22.oto.playback
 
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
+import io.github.iaguito22.oto.dj.ort.OrtTensorRunner
+import io.github.iaguito22.oto.dj.ort.openSession
+import io.github.iaguito22.oto.dj.ort.ortOptions
+import io.github.iaguito22.oto.dj.stems.DelegatedStemSeparator
 import ai.onnxruntime.OrtSession
-import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.providers.NNAPIFlags
 import android.os.Build
 import android.os.Process
 import android.system.Os
 import io.github.iaguito22.oto.dj.stems.MdxNetStemSeparator
-import io.github.iaguito22.oto.dj.stems.OnnxTensorRunner
-import io.github.iaguito22.oto.dj.stems.SeparatedStems
 import io.github.iaguito22.oto.dj.stems.StemDiskCache
 import io.github.iaguito22.oto.dj.stems.StemModelManager
-import io.github.iaguito22.oto.dj.stems.StemModelState
-import io.github.iaguito22.oto.dj.stems.StemSeparator
-import kotlinx.coroutines.flow.StateFlow
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
 import java.util.EnumSet
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Separador de stems vocales para Android con ONNX Runtime.
@@ -42,26 +34,22 @@ class AndroidOnnxStemSeparator(
     private val nativeLibDir: String? = null,
     diskCache: StemDiskCache? = null,
     timingFile: File? = null,
-) : StemSeparator {
+) : DelegatedStemSeparator() {
     @Volatile private var activeBackendName: String? = null
 
     private fun expectedBackendName(): String {
         val modelFile = modelManager.modelPathIfReady() ?: return "UNKNOWN"
-        fun unsupported(tag: String): Boolean {
-            val f = File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.$tag.unsupported")
-            val stamp = "${Build.FINGERPRINT.orEmpty()}|${modelFile.length()}|${modelFile.lastModified()}"
-            return runCatching { f.isFile && f.readText().trim() == stamp }.getOrDefault(false)
-        }
         return when {
-            !qnnFailed && !unsupported("qnn_htp") -> Backend.QNN_HTP.name
-            !qnnGpuFailed && !unsupported("qnn_gpu") -> Backend.QNN_GPU.name
+            !qnnFailed && !isEpMarkedUnsupported(modelFile, "qnn_htp") -> Backend.QNN_HTP.name
+            !qnnGpuFailed && !isEpMarkedUnsupported(modelFile, "qnn_gpu") -> Backend.QNN_GPU.name
             !xnnpackFailed -> Backend.XNNPACK.name
             !nnapiFailed -> Backend.NNAPI_FP16.name
             else -> Backend.CPU.name
         }
     }
 
-    private lateinit var delegate: MdxNetStemSeparator
+    override lateinit var delegate: MdxNetStemSeparator
+        private set
 
     init {
         delegate = MdxNetStemSeparator(
@@ -84,25 +72,6 @@ class AndroidOnnxStemSeparator(
         )
     }
 
-    override val isAvailable: Boolean get() = delegate.isAvailable
-    override val modelState: StateFlow<StemModelState> get() = delegate.modelState
-    override val msPerChunk: Long? get() = delegate.msPerChunk
-    override val lastTimingBreakdown: String? get() = delegate.lastTimingBreakdown
-    override fun hasCached(cacheKey: String, sampleRate: Int): Boolean = delegate.hasCached(cacheKey, sampleRate)
-
-    override suspend fun separate(
-        stereoPcm: FloatArray,
-        sampleRate: Int,
-        cacheKey: String?,
-        timeoutMs: Long,
-    ): SeparatedStems? = delegate.separate(stereoPcm, sampleRate, cacheKey, timeoutMs)
-
-    override suspend fun warmUp() = delegate.warmUp()
-
-    override fun unload() = delegate.unload()
-
-    override fun close() = delegate.close()
-
     private enum class Backend(val label: String) {
         QNN_HTP("QNN HTP FP16"),
         QNN_GPU("QNN GPU FP16"),
@@ -115,58 +84,27 @@ class AndroidOnnxStemSeparator(
         private val modelFile: File,
         private val nativeLibDir: String?,
         private val onBackendChanged: (Backend) -> Unit,
-    ) : OnnxTensorRunner {
-        private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    ) : OrtTensorRunner() {
         // Máximo 3 hilos: aprovecha los núcleos grandes en ARM big.LITTLE sin disparar el núcleo Prime de alto consumo.
         private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
-        private var session: OrtSession
         private var backend: Backend
         private var qnnVerified = false
-        private val inputName: String
-        private val activeRunOpts = AtomicReference<OrtSession.RunOptions?>(null)
-        private var directInputBuf: FloatBuffer? = null
-        override val inputShape: LongArray
 
         init {
             val (created, chosen) = createBestSession(allowQnn = !qnnFailed)
-            session = created
+            use(created)
             backend = chosen
             onBackendChanged(chosen)
-            val entry = session.inputInfo.entries.first()
-            inputName = entry.key
-            val info = entry.value.info as? TensorInfo
-            inputShape = info?.shape ?: longArrayOf(1L, 4L, 3072L, 256L)
         }
 
         private fun qnnContextFile(): File =
             File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.qnn_htp_ctx.onnx")
 
-        private fun epFailMarker(tag: String): File =
-            File(modelFile.parentFile, "${modelFile.nameWithoutExtension}.$tag.unsupported")
-
-        private fun epStamp(): String = "${Build.FINGERPRINT.orEmpty()}|${modelFile.length()}|${modelFile.lastModified()}"
-
-        private fun isEpMarkedUnsupported(tag: String): Boolean = runCatching {
-            val f = epFailMarker(tag)
-            f.isFile && f.readText().trim() == epStamp()
-        }.getOrDefault(false)
-
-        private fun markEpUnsupported(tag: String) {
-            runCatching { epFailMarker(tag).writeText(epStamp()) }
-        }
-
-        private fun baseOptions(intraThreads: Int, optLevel: OrtSession.SessionOptions.OptLevel): OrtSession.SessionOptions =
-            OrtSession.SessionOptions().apply {
-                setInterOpNumThreads(1)
-                setIntraOpNumThreads(intraThreads)
-                setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-                setOptimizationLevel(optLevel)
-                runCatching {
-                    addConfigEntry("session.intra_op.allow_spinning", "0")
-                    addConfigEntry("session.inter_op.allow_spinning", "0")
-                    addConfigEntry("session.set_denormal_as_zero", "1")
-                }
-            }
+        private fun openSession(
+            file: File = modelFile,
+            intraThreads: Int = threads,
+            provider: OrtSession.SessionOptions.() -> Unit,
+        ): OrtSession = ortOptions(intraThreads).openSession(provider) { createSession(file.absolutePath, it) }
 
         private fun configureQnnEnv() {
             val dir = nativeLibDir?.takeIf { it.isNotBlank() } ?: return
@@ -191,9 +129,10 @@ class AndroidOnnxStemSeparator(
 
         private fun createBestSession(allowQnn: Boolean): Pair<OrtSession, Backend> {
             val t0 = System.nanoTime()
+            fun ready(what: String) = MixLog.i("stems: sesión $what en ${(System.nanoTime() - t0) / 1_000_000L} ms")
 
             // 1. QNN HTP FP16 (Hexagon NPU, p. ej. Snapdragon 8+ Gen 1)
-            if (allowQnn && !isEpMarkedUnsupported("qnn_htp")) {
+            if (allowQnn && !isEpMarkedUnsupported(modelFile, "qnn_htp")) {
                 configureQnnEnv()
                 val ctxFile = qnnContextFile()
                 val hasCachedCtx = ctxFile.isFile && ctxFile.length() > 0L && ctxFile.lastModified() >= modelFile.lastModified()
@@ -205,32 +144,21 @@ class AndroidOnnxStemSeparator(
                 )
                 if (hasCachedCtx) {
                     val cached = runCatching {
-                        val opts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                        try {
-                            opts.addQnn(qnnMap)
-                            env.createSession(ctxFile.absolutePath, opts)
-                        } finally {
-                            runCatching { opts.close() }
-                        }
+                        openSession(ctxFile) { addQnn(qnnMap) }
                     }.onFailure {
                         MixLog.i("stems: QNN HTP caché falló (${it.message?.take(120)})")
                     }.getOrNull()
                     if (cached != null) {
-                        val ms = (System.nanoTime() - t0) / 1_000_000L
-                        MixLog.i("stems: sesión ${Backend.QNN_HTP.label} (caché) lista en $ms ms")
+                        ready("${Backend.QNN_HTP.label} (caché) lista")
                         return cached to Backend.QNN_HTP
                     }
                     runCatching { ctxFile.delete() }
                 }
                 val compiled = runCatching {
-                    val opts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    try {
-                        opts.addConfigEntry("ep.context_enable", "1")
-                        opts.addConfigEntry("ep.context_file_path", ctxFile.absolutePath)
-                        opts.addQnn(qnnMap)
-                        env.createSession(modelFile.absolutePath, opts)
-                    } finally {
-                        runCatching { opts.close() }
+                    openSession {
+                        addConfigEntry("ep.context_enable", "1")
+                        addConfigEntry("ep.context_file_path", ctxFile.absolutePath)
+                        addQnn(qnnMap)
                     }
                 }.onFailure {
                     MixLog.i("stems: QNN HTP (con caché) falló (${it.message?.take(120)})")
@@ -238,8 +166,7 @@ class AndroidOnnxStemSeparator(
                 if (compiled != null) {
                     // Si `ep.context_enable` no escribió el contexto, QNN SetupBackend falló silenciosamente y cayó a CPU.
                     if (ctxFile.isFile && ctxFile.length() > 1024L) {
-                        val ms = (System.nanoTime() - t0) / 1_000_000L
-                        MixLog.i("stems: sesión ${Backend.QNN_HTP.label} lista en $ms ms (ctx=${ctxFile.length() / 1024} KB)")
+                        ready("${Backend.QNN_HTP.label} (ctx=${ctxFile.length() / 1024} KB) lista")
                         return compiled to Backend.QNN_HTP
                     }
                     MixLog.i("stems: QNN HTP no generó contexto (cayó a CPU), pruebo QNN GPU")
@@ -249,46 +176,32 @@ class AndroidOnnxStemSeparator(
                     runCatching { ctxFile.delete() }
                 }
                 qnnFailed = true
-                markEpUnsupported("qnn_htp")
+                markEpUnsupported(modelFile, "qnn_htp")
             }
 
             // 2. QNN GPU FP16 (Adreno GPU en Snapdragon)
-            if (!qnnGpuFailed && !isEpMarkedUnsupported("qnn_gpu")) {
+            if (!qnnGpuFailed && !isEpMarkedUnsupported(modelFile, "qnn_gpu")) {
                 configureQnnEnv()
                 val gpu = runCatching {
-                    val opts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    try {
-                        opts.addQnn(mapOf("backend_path" to qnnBackendPath("libQnnGpu.so")))
-                        env.createSession(modelFile.absolutePath, opts)
-                    } finally {
-                        runCatching { opts.close() }
-                    }
+                    openSession { addQnn(mapOf("backend_path" to qnnBackendPath("libQnnGpu.so"))) }
                 }.onFailure {
                     MixLog.i("stems: QNN GPU falló (${it.message?.take(120)})")
                 }.getOrNull()
                 if (gpu != null) {
-                    val ms = (System.nanoTime() - t0) / 1_000_000L
-                    MixLog.i("stems: sesión ${Backend.QNN_GPU.label} lista en $ms ms")
+                    ready("${Backend.QNN_GPU.label} lista")
                     return gpu to Backend.QNN_GPU
                 }
                 qnnGpuFailed = true
-                markEpUnsupported("qnn_gpu")
+                markEpUnsupported(modelFile, "qnn_gpu")
             }
 
             // 3. XNNPACK multi-hilo (NEON/FP16 en cores grandes ARM64; intra_op=1 en ORT para evitar contienda de hilos)
             if (!xnnpackFailed) {
                 val xnn = runCatching {
-                    val opts = baseOptions(1, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    try {
-                        opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-                        env.createSession(modelFile.absolutePath, opts)
-                    } finally {
-                        runCatching { opts.close() }
-                    }
+                    openSession(intraThreads = 1) { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
                 }.getOrNull()
                 if (xnn != null) {
-                    val ms = (System.nanoTime() - t0) / 1_000_000L
-                    MixLog.i("stems: sesión ${Backend.XNNPACK.label} (${threads}h) lista en $ms ms")
+                    ready("${Backend.XNNPACK.label} (${threads}h) lista")
                     return xnn to Backend.XNNPACK
                 }
                 xnnpackFailed = true
@@ -297,74 +210,40 @@ class AndroidOnnxStemSeparator(
             // 3. NNAPI FP16 (respaldo si XNNPACK no existe)
             if (!nnapiFailed) {
                 val nnapi = runCatching {
-                    val opts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    try {
-                        opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
-                        env.createSession(modelFile.absolutePath, opts)
-                    } finally {
-                        runCatching { opts.close() }
-                    }
+                    openSession { addNnapi(EnumSet.of(NNAPIFlags.USE_FP16)) }
                 }.getOrNull()
                 if (nnapi != null) {
-                    val ms = (System.nanoTime() - t0) / 1_000_000L
-                    MixLog.i("stems: sesión ${Backend.NNAPI_FP16.label} (${threads}h) lista en $ms ms")
+                    ready("${Backend.NNAPI_FP16.label} (${threads}h) lista")
                     return nnapi to Backend.NNAPI_FP16
                 }
                 nnapiFailed = true
             }
 
             // 4. CPU multi-hilo
-            val cpuOpts = baseOptions(threads, OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            val cpu = try {
-                env.createSession(modelFile.absolutePath, cpuOpts)
-            } finally {
-                runCatching { cpuOpts.close() }
-            }
-            val ms = (System.nanoTime() - t0) / 1_000_000L
-            MixLog.i("stems: sesión ${Backend.CPU.label} (${threads}h) lista en $ms ms")
+            val cpu = openSession {}
+            ready("${Backend.CPU.label} (${threads}h) lista")
             return cpu to Backend.CPU
         }
 
-        private fun reusableDirectBuffer(size: Int): FloatBuffer {
-            val cur = directInputBuf
-            if (cur != null && cur.capacity() == size) {
-                cur.clear()
-                return cur
-            }
-            val created = ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            directInputBuf = created
-            return created
-        }
-
-        override fun run(inputNchw: FloatArray, shape: LongArray): FloatArray =
-            runInternal(inputNchw, shape, outputNchw = null, shrinkArena = false)
-
-        override fun runInto(
-            inputNchw: FloatArray,
-            shape: LongArray,
-            outputNchw: FloatArray,
-            shrinkArena: Boolean,
-        ): FloatArray = runInternal(inputNchw, shape, outputNchw, shrinkArena)
-
-        private fun runInternal(
+        override fun infer(
             inputNchw: FloatArray,
             shape: LongArray,
             outputNchw: FloatArray?,
             shrinkArena: Boolean,
         ): FloatArray {
             val result = try {
-                executeOnce(inputNchw, shape, outputNchw, shrinkArena)
+                execute(inputNchw, shape, outputNchw, shrinkArena)
             } catch (t: Throwable) {
                 if (backend == Backend.QNN_HTP || backend == Backend.QNN_GPU) {
                     fallbackFromQnn("error en inferencia (${t.message?.take(80)})")
-                    return executeOnce(inputNchw, shape, outputNchw, shrinkArena)
+                    return execute(inputNchw, shape, outputNchw, shrinkArena)
                 }
                 throw t
             }
             if ((backend == Backend.QNN_HTP || backend == Backend.QNN_GPU) && !qnnVerified) {
                 if (!outputLooksValid(inputNchw, result)) {
                     fallbackFromQnn("salida no válida o vacía")
-                    return executeOnce(inputNchw, shape, outputNchw, shrinkArena)
+                    return execute(inputNchw, shape, outputNchw, shrinkArena)
                 }
                 qnnVerified = true
             }
@@ -375,15 +254,15 @@ class AndroidOnnxStemSeparator(
             MixLog.i("stems: ${backend.label} descartado ($reason), cambio a respaldo")
             if (backend == Backend.QNN_HTP) {
                 qnnFailed = true
-                markEpUnsupported("qnn_htp")
+                markEpUnsupported(modelFile, "qnn_htp")
                 runCatching { qnnContextFile().delete() }
             } else if (backend == Backend.QNN_GPU) {
                 qnnGpuFailed = true
-                markEpUnsupported("qnn_gpu")
+                markEpUnsupported(modelFile, "qnn_gpu")
             }
-            runCatching { session.close() }
+            release()
             val (nextSession, nextBackend) = createBestSession(allowQnn = false)
-            session = nextSession
+            use(nextSession)
             backend = nextBackend
             onBackendChanged(nextBackend)
         }
@@ -404,46 +283,9 @@ class AndroidOnnxStemSeparator(
             return inEnergy <= 1e-10 || outEnergy > 1e-10
         }
 
-        private fun executeOnce(
-            inputNchw: FloatArray,
-            shape: LongArray,
-            outputNchw: FloatArray?,
-            shrinkArena: Boolean,
-        ): FloatArray {
-            val bufIn = reusableDirectBuffer(inputNchw.size)
-            bufIn.put(inputNchw)
-            bufIn.flip()
-            val runOpts = OrtSession.RunOptions()
-            if (shrinkArena) {
-                runCatching { runOpts.addRunConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0") }
-            }
-            activeRunOpts.set(runOpts)
-            try {
-                OnnxTensor.createTensor(env, bufIn, shape).use { tensor ->
-                    session.run(mapOf(inputName to tensor), runOpts).use { results ->
-                        val outTensor = results[0] as OnnxTensor
-                        val buf = outTensor.floatBuffer
-                        val rem = buf.remaining()
-                        val out = if (outputNchw != null && outputNchw.size == rem) outputNchw else FloatArray(rem)
-                        buf.get(out)
-                        return out
-                    }
-                }
-            } finally {
-                activeRunOpts.compareAndSet(runOpts, null)
-                runCatching { runOpts.close() }
-                if (shrinkArena) directInputBuf = null
-            }
-        }
-
-        override fun cancelActive() {
-            runCatching { activeRunOpts.get()?.setTerminate(true) }
-        }
-
         override fun close() {
             cancelActive()
-            directInputBuf = null
-            runCatching { session.close() }
+            release()
         }
     }
 
@@ -453,5 +295,19 @@ class AndroidOnnxStemSeparator(
         @Volatile private var qnnGpuFailed = false
         @Volatile private var xnnpackFailed = false
         @Volatile private var nnapiFailed = false
+
+        // Un proveedor que falló se recuerda en disco mientras no cambien ni el sistema ni el modelo.
+        private fun epFailMarker(model: File, tag: String) = File(model.parentFile, "${model.nameWithoutExtension}.$tag.unsupported")
+
+        private fun epStamp(model: File) = "${Build.FINGERPRINT.orEmpty()}|${model.length()}|${model.lastModified()}"
+
+        private fun isEpMarkedUnsupported(model: File, tag: String): Boolean = runCatching {
+            val f = epFailMarker(model, tag)
+            f.isFile && f.readText().trim() == epStamp(model)
+        }.getOrDefault(false)
+
+        private fun markEpUnsupported(model: File, tag: String) {
+            runCatching { epFailMarker(model, tag).writeText(epStamp(model)) }
+        }
     }
 }

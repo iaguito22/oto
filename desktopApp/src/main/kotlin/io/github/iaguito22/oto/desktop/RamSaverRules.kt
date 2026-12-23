@@ -31,6 +31,8 @@ internal object RamSaverRules {
      */
     fun useDedicatedGpu(dedicated: Boolean, ramSaver: Boolean, singleWindow: Boolean): Boolean = dedicated && !(ramSaver && singleWindow)
 
+    /** Lo que se espera a que la música aguante una limpieza antes de dejarla para la siguiente. */
+    const val PAUSE_WAIT_MS = 30_000L
     const val VISIBLE_SETTLE_MS = 10_000L
     const val VISIBLE_CHECK_MS = 4_000L
     const val VISIBLE_LIMIT_MB = 150L
@@ -59,8 +61,11 @@ internal object RamSaverRules {
  */
 internal object RamSaverState {
     private val store get() = OtoDirs.keyValue("ram_saver")
-    private val _active = MutableStateFlow(runCatching { store.getString("on") == "true" }.getOrDefault(false))
+    private val _active = MutableStateFlow(read(store))
     val active: StateFlow<Boolean> = _active.asStateFlow()
+
+    /** Se lee antes de abrir el perfil. Si el archivo falta o está roto, sin ahorro: Oto tiene que abrirse igual. */
+    internal fun read(store: io.github.iaguito22.oto.KeyValueFile): Boolean = runCatching { store.getString("on") == "true" }.getOrDefault(false)
 
     fun set(on: Boolean) {
         if (_active.value == on) return

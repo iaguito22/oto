@@ -12,23 +12,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.iaguito22.oto.LocalPlaylist
-import io.github.iaguito22.oto.Shelved
-
-/**
- * Tras recolocar [row] (una parte de [shelf], en su nuevo orden), el orden de todas las listas: las movidas vuelven
- * a los mismos huecos entre todas y cada carpeta lleva sus listas consigo. Es lo que hace el móvil.
- */
-internal fun reorderedIds(shelf: List<Shelved>, row: List<Shelved>): List<String> {
-    val moved = row.filter { it.special == null && it.lists.isNotEmpty() }.iterator()
-    val keys = row.mapTo(HashSet()) { it.key }
-    return shelf.filter { it.lists.isNotEmpty() }
-        .map { if (it.key in keys && moved.hasNext()) moved.next() else it }
-        .flatMap { e -> e.lists.map { it.id } }
-}
-
-/** Dónde quedan el DJ y Me gusta en la fila de arriba tras recolocarla. */
-internal fun spotsOf(row: List<Shelved>): Map<String, Int> =
-    row.withIndex().filter { it.value.special != null }.associate { (i, e) -> e.special!! to i }
 
 /** Cuatro listas en cuadrícula (cada una, su primera carátula) y la carpeta en una esquina, como en el móvil. */
 @Composable

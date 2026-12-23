@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.sizeLabel
 import io.github.iaguito22.oto.desktop.ShellMode
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
@@ -48,6 +50,7 @@ import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
 import io.github.iaguito22.oto.desktop.supportsDesktopShortcut
 import io.github.iaguito22.oto.desktop.isWindowsDesktop
 import io.github.iaguito22.oto.desktop.DesktopGraphics
+import io.github.iaguito22.oto.desktop.JavaMode
 import io.github.iaguito22.oto.desktop.RamSaverState
 import io.github.iaguito22.oto.desktop.desktopVersion
 import io.github.iaguito22.oto.desktop.DesktopPreferences
@@ -64,12 +67,12 @@ import kotlinx.coroutines.withContext
 
 /** Ajustes con el aspecto y los textos del móvil; lo exclusivo del ordenador (atajo, fondo, RAM) en su sitio. */
 @Composable
-internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:ArtworkPalette,session:Session?,importState:ImportState,artworkBackground:Boolean,onArtworkBackground:(Boolean)->Unit,backdropOpacity:Float,onBackdropOpacity:(Float)->Unit,shortcut:String,shortcutIssue:String?,onShortcut:(String)->Unit,onAccount:()->Unit,onImport:()->Unit,onQuit:(()->Unit)?=null,onImportYouTube:()->Unit={},sessionLocked:Boolean=false) {
+internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:ArtworkPalette,session:Session?,importState:ImportState,artworkBackground:Boolean,onArtworkBackground:(Boolean)->Unit,backdropOpacity:Float,onBackdropOpacity:(Float)->Unit,shortcut:String,shortcutIssue:String?,onShortcut:(String)->Unit,onAccount:()->Unit,onImport:()->Unit,onQuit:(()->Unit)?=null,onImportYouTube:()->Unit={},sessionLocked:Boolean=false,extras:Boolean=false,onExtras:(Boolean)->Unit={}) {
     val scope=rememberCoroutineScope()
     val accent=palette.primary
     val quality by prefs.quality.collectAsState(initial=QualityMode.Auto)
     val saver by prefs.dataSaver.collectAsState(initial=false)
-    val ramSaver by prefs.ramSaver.collectAsState(initial=false)
+    val ramSaver by prefs.ramSaver.collectAsState(initial=RamSaverState.active.value)
     val checkUpdates by prefs.checkUpdates.collectAsState(initial=true)
     // Como en el móvil: aleatorio y bucle de Ajustes son los de las listas nuevas; cada lista recuerda los suyos.
     val shuffle by prefs.shuffle.collectAsState(initial=true)
@@ -78,17 +81,17 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
     val remaining by prefs.showRemaining.collectAsState(initial=false)
     val romanize by prefs.romanize.collectAsState(initial=true)
     val crossfade by prefs.crossfade.collectAsState(initial = DEFAULT_CROSSFADE)
+    // Fuera de la lista: leído en su sección, valdría «Siempre» un instante cada vez que entra, y la página daría un salto.
+    val mixMode by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
     val np by player.state.collectAsState()
     val nowId=np.id
-    var extras by remember { mutableStateOf(false) }
     var reportOpen by remember { mutableStateOf(false) }
-    if (reportOpen) DesktopReportDialog { reportOpen = false }
+    if (reportOpen) DesktopReportDialog(accent) { reportOpen = false }
     // Extras (beta): las luces del laboratorio y el fondo de escritorio vivo
     // Las luces solo salen si este PC tiene el laboratorio, o si ya estaban encendidas (para poder apagarlas).
     val lights = remember { VisualsBridge.labDir() != null || VisualsBridge.enabled }
-    if (extras) { ExtrasSpace(accent, onBack = { extras = false }) { if (lights) item { LightsExtrasSettings(accent) } }; return }
+    if (extras) { ExtrasSpace(accent, onBack = { onExtras(false) }) { if (lights) item { LightsExtrasSettings(accent) } }; return }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=32.dp+LocalFloatingDockInset.current)) {
-        item { CostLegend() }
         item { SettingsHeading("Interfaz") }
         item {
             SettingsGroup {
@@ -124,13 +127,14 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
         item { SettingsHeading("Reproducción") }
         settingsRow(first = true) {
             // Siempre a la vista y juntas: sin el modelo, las mejores transiciones no salen.
-            SmartMixSettings(player, prefs, accent)
-            StemSettings(player, prefs, accent)
+            SmartMixSettings(player, prefs, mixMode, ramSaver, accent)
+            StemSettings(player, mixMode, ramSaver, accent)
         }
         settingsRow {
             SettingFrame(MobileIcons.timer, accent) {
                 Text("Fundido entre canciones", style = OtoType.rowTitle)
                 FadingText("Se usa al final de una canción cuando no se aplica la mezcla inteligente.")
+                PausedBySaver(ramSaver && crossfade > 0)
                 val durations = remember(crossfade) { (CROSSFADE_CHOICES + crossfade).distinct().sorted() }
                 ChoiceSelector(durations.map { if (it == 0) "No" else "$it s" }, durations.indexOf(crossfade), 52.dp, accent) { index ->
                     scope.launch { prefs.setCrossfade(durations[index]) }
@@ -153,28 +157,38 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
         settingsRow(last = !artworkBackground) {SettingsToggle(MobileIcons.libraryMusic,"Fondo con la carátula","La carátula de lo que suena, de fondo.",artworkBackground,accent,SettingCosts.artworkBackground){onArtworkBackground(!artworkBackground)}}
         if(artworkBackground) settingsRow(last = true) {SettingFrame(MobileIcons.libraryMusic,accent) { Text("Intensidad del fondo · ${(backdropOpacity*100).toInt()} %",style=OtoType.rowTitle); Slider(backdropOpacity,onBackdropOpacity,colors=SliderDefaults.colors(thumbColor=accent,activeTrackColor=accent)) }}
         item { SettingsHeading("Rendimiento y almacenamiento") }
-        settingsRow(first = true) {SettingsToggle(MobileIcons.hardDrive,"Ahorro de RAM","Lo mínimo, también con Oto a la vista: suelta lo que no se usa, casi sin caché, «Una ventana» sin la gráfica dedicada y el fondo vivo, la hora y los controles de Extras en pausa. Sin mezclas, fundidos ni voces separadas. Las portadas y volver a una vista pueden tardar un poco más.",ramSaver,accent,SettingCosts.ramSaver){scope.launch{prefs.setRamSaver(!ramSaver)}}}
+        settingsRow(first = true) {SettingsToggle(MobileIcons.hardDrive,"Ahorro de RAM",ramSaverText(ramSaver),ramSaver,accent,SettingCosts.ramSaver){scope.launch{prefs.setRamSaver(!ramSaver)}}}
         if(isWindowsDesktop) settingsRow { DedicatedGpuSetting(accent) }
         settingsRow(last = true) { SpaceRow(nowId,accent) }
         item { SettingsHeading("Oto") }
-        settingsRow(first = true) { ExtrasLink(accent) { extras = true } }
+        settingsRow(first = true) { ExtrasLink(accent) { onExtras(true) } }
         if(supportsDesktopShortcut) settingsRow { ShortcutSetting(shortcut,shortcutIssue,accent,onShortcut) }
-        settingsRow(last = !BugReport.enabled) {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
+        settingsRow(last = !BugReport.enabled && onQuit == null) {SettingFrame(MobileIcons.settings,accent){Text("Atajos de teclado",style=OtoType.rowTitle);Text(if(ShellMode.startedSingle) "Ctrl + K: buscar · Ctrl + L: letra · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: mini reproductor · Ctrl + B: guardar"
             else "Espacio: reproducir o pausar · Ctrl + ← / →: canción anterior o siguiente · Ctrl + ↑ / ↓: volumen · Ctrl + Mayús + M: cambiar reproductor · Ctrl + B: guardar",style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))}}
-        if (BugReport.enabled) settingsRow(last = true) {
-            SettingsLink(Icons.Rounded.BugReport, "Reportar un error", "Publica un reporte con tu cuenta de GitHub", accent) {
+        if (BugReport.enabled) settingsRow(last = onQuit == null) {
+            SettingsLink(Icons.Rounded.BugReport, "Reportar un error", "Verás todo lo que se envía antes de publicarlo en GitHub", accent) {
                 reportOpen = true
+            }
+        }
+        if (onQuit != null) settingsRow(last = true) {
+            HoverRow(onQuit) {
+                SettingIcon(Icons.Rounded.PowerSettingsNew, accent)
+                Column(Modifier.weight(1f)) {
+                    Text("Salir de Oto", style = OtoType.rowTitle)
+                    Text("Cierra Oto del todo, también en la bandeja. La música se para.", style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
+                }
             }
         }
         item {
             Text("Oto $desktopVersion · GPL-3.0\nCon InnerTubeX y partes de Metrolist.\nLetras de lyricsplus, NetEase, LRCLIB y YouTube Music.\ngithub.com/iaguito22/oto",
-                Modifier.padding(16.dp,24.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.3f))
+                Modifier.padding(12.dp,24.dp),style=OtoType.rowSub,color=Color.White.copy(alpha=.3f))
         }
+        item { CostLegend() }
     }
 }
 
 /**
- * Lo que ocupa la caché en el ordenador. Se vacía con su botón y un segundo toque; lo de la canción que suena se
+ * Lo que ocupa la caché en el ordenador. Se vacía con su botón y una segunda pulsación; lo de la canción que suena se
  * queda (se está leyendo) y las descargas no se tocan. Como en el móvil.
  */
 @Composable private fun SpaceRow(playingId:String?,accent:Color) {
@@ -189,7 +203,7 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
             Text("Espacio en el ordenador",style=OtoType.rowTitle,modifier=Modifier.weight(1f))
             val fg by animateColorAsState(if(confirm) Danger else Color.White,tween(150),label="clearFg")
             val enabled=!clearing && (used ?: 0L)>0L
-            Text(if(confirm)"Toca otra vez" else "Vaciar",style=OtoType.rowTitle,color=fg,
+            Text(if(confirm)"Pulsa otra vez" else "Vaciar",style=OtoType.rowTitle,color=fg,
                 modifier=Modifier.graphicsLayer { alpha=if(enabled) 1f else .4f }.clip(CircleShape).background(Color.White.copy(alpha=.06f))
                     .clickable(enabled=enabled) {
                         if(!confirm){confirm=true;return@clickable}
@@ -197,11 +211,10 @@ internal fun SettingsSpace(prefs:Prefs,player:DesktopPlayerConnection,palette:Ar
                         scope.launch { withContext(Dispatchers.IO){ io.github.iaguito22.oto.desktop.DesktopCache.clearUserCache(playingId = playingId) };clearing=false }
                     }.padding(horizontal=14.dp,vertical=8.dp))
         }
-        Text(when { clearing->"Vaciando…"; used==null->"Midiendo…"; else->"${formatSize(used!!)} de caché. Descargas, letras y análisis del DJ no se tocan." },style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
+        Text(when { clearing->"Vaciando…"; used==null->"Midiendo…"; else->"${sizeLabel(used!!)} de caché. Descargas, letras y análisis del DJ no se tocan." },style=OtoType.rowSub,color=Color.White.copy(alpha=.5f))
     }
 }
 
-private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).toDouble()) else "${(n+(1L shl 19)) shr 20} MB"
 
 
 /** Una ventana (islas y dock) o varias ventanas acopladas. Se aplica al reiniciar Oto. */
@@ -232,7 +245,8 @@ private fun formatSize(n:Long)=if(n>=1L shl 30) "%.1f GB".format(n/(1L shl 30).t
         }
             else if(single) "Abre la letra con Ctrl+L."
             else "Ventanas separadas que se acoplan entre sí (reproductor, biblioteca, letra y cola).")
-        if (onQuit != null) TextButton(onClick = onQuit, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Salir de Oto") }
+        // Con un cambio pendiente, salir está aquí mismo; el botón de siempre va al final de Ajustes.
+        if (onQuit != null && single != startedSingle) TextButton(onClick = onQuit, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Salir de Oto") }
     }
 }
 
@@ -336,7 +350,7 @@ private fun LazyListScope.settingsRow(first: Boolean = false, last: Boolean = fa
 }
 
 @Composable private fun SettingsDivider() {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(LocalDesktopColors.current.border))
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(LocalDesktopColors.current.border))
 }
 
 @Composable internal fun SettingFrame(icon:ImageVector,accent:Color,content:@Composable ColumnScope.()->Unit) {
@@ -345,13 +359,12 @@ private fun LazyListScope.settingsRow(first: Boolean = false, last: Boolean = fa
     }
 }
 
-private val HoverRowShape = RoundedCornerShape(16.dp)
 
 @Composable internal fun HoverRow(onClick:()->Unit,content:@Composable RowScope.()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val highlight = animateFloatAsState(if(hovered).055f else 0f,tween(180),label="settingsHover")
-    Row(Modifier.fillMaxWidth().cascadeIn().clip(HoverRowShape).drawBehind { val a = highlight.value; if (a > 0.001f) drawRect(Color.White.copy(alpha = a)) }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=12.dp,vertical=10.dp),
+    Row(Modifier.fillMaxWidth().cascadeIn().clip(RowShape).drawBehind { val a = highlight.value; if (a > 0.001f) drawRect(Color.White.copy(alpha = a)) }.hoverable(interaction).clickable(interactionSource=interaction,indication=null,onClick=onClick).padding(horizontal=12.dp,vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp),content=content)
 }
 
@@ -401,27 +414,35 @@ private val HoverRowShape = RoundedCornerShape(16.dp)
     }
 }
 
+private fun ramSaverText(on: Boolean) =
+    (if (JavaMode.pending(on)) "Se aplica del todo al volver a abrir Oto (Salir de Oto, abajo en Ajustes). " else "") +
+        "Casi sin caché. En pausa: mezclas, fundidos, voces separadas, Extras y la gráfica dedicada en «Una ventana». Las portadas pueden tardar más."
+
 /** La gráfica dedicada: se elige al arrancar, así que el cambio vale al volver a abrir Oto. */
 @Composable private fun DedicatedGpuSetting(accent:Color) {
     var on by remember { mutableStateOf(runCatching { DesktopGraphics.dedicated }.getOrDefault(false)) }
     val ramSaver by RamSaverState.active.collectAsState()
     val saving = ramSaver && ShellMode.startedSingle
     val subtitle = when {
-        on && saving && DesktopGraphics.activeDedicated -> "Con el ahorro de RAM se usará la integrada al volver a abrir Oto (Salir de Oto desde la bandeja)."
-        on && saving -> "En pausa por el ahorro de RAM: Oto dibuja con la integrada."
-        on != DesktopGraphics.activeDedicated -> "Se aplica al volver a abrir Oto (Salir de Oto desde la bandeja)."
+        on && saving && DesktopGraphics.activeDedicated -> "Oto pasará a la integrada al volver a abrirlo."
+        !(on && saving) && on != DesktopGraphics.activeDedicated -> "Se aplica al volver a abrir Oto (Salir de Oto, abajo en Ajustes)."
         on -> "Dibuja con la gráfica dedicada: sin los parones que tienen algunos portátiles con dos gráficas. Gasta más batería y calienta más."
         else -> "Dibuja con la gráfica que elige Windows, normalmente la integrada, que gasta menos. En algunos portátiles con dos gráficas, la letra y las animaciones se paran un instante cada pocos segundos: actívalo si te pasa."
     }
-    SettingsToggle(Icons.Rounded.Tune,"Gráfica dedicada",subtitle,on,accent,SettingCosts.dedicatedGpu) {
+    SettingsToggle(Icons.Rounded.Tune,"Gráfica dedicada",subtitle,on,accent,SettingCosts.dedicatedGpu,paused = on && saving) {
         on = !on
         DesktopGraphics.dedicated = on
     }
 }
 
-@Composable internal fun SettingsToggle(icon:ImageVector,title:String,subtitle:String,on:Boolean,accent:Color,cost:ResourceCost?=null,onClick:()->Unit) {
+/** El mismo aviso en todo lo que el ahorro de RAM deja en pausa: se suma a la explicación, que sigue diciendo qué hace. */
+@Composable internal fun PausedBySaver(paused:Boolean) {
+    if (paused) Text("En pausa por el ahorro de RAM.", style = OtoType.rowSub, color = Color.White.copy(alpha = .8f))
+}
+
+@Composable internal fun SettingsToggle(icon:ImageVector,title:String,subtitle:String,on:Boolean,accent:Color,cost:ResourceCost?=null,paused:Boolean=false,onClick:()->Unit) {
     HoverRow(onClick) {
-        SettingIcon(icon,accent);Column(Modifier.weight(1f)){SettingTitle(title,cost,active=on);FadingText(subtitle)}
+        SettingIcon(icon,accent);Column(Modifier.weight(1f)){SettingTitle(title,cost,active=on && !paused);FadingText(subtitle);PausedBySaver(paused)}
         val position by animateFloatAsState(if (on) 1f else 0f, Motion.toggle(), label = "settingSwitch")
         val track by animateColorAsState(if (on) accent else Color.White.copy(.19f), tween(160), label = "settingTrack")
         Box(Modifier.size(36.dp, 21.dp).clip(CircleShape).background(track).drawBehind {
@@ -433,12 +454,10 @@ private val HoverRowShape = RoundedCornerShape(16.dp)
 
 
 @Composable
-internal fun StemSettings(player: DesktopPlayerConnection, prefs: Prefs, accent: Color) {
-    val smart by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
+internal fun StemSettings(player: DesktopPlayerConnection, smart: SmartMixMode, ramSaver: Boolean, accent: Color) {
     val enabled = smart != SmartMixMode.Off
     val stemMixMode by player.stemMixMode.collectAsState()
     val stemState by player.stemModelState.collectAsState()
-    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
     SettingFrame(MobileIcons.graphicEq, accent) {
         SettingTitle("Separación vocal", SettingCosts.stems,
             active = enabled && !ramSaver && stemMixMode != StemMixMode.Off && stemState is StemModelState.Ready)
@@ -449,14 +468,17 @@ internal fun StemSettings(player: DesktopPlayerConnection, prefs: Prefs, accent:
                 "Separa la voz de la música para que no se pisen dos cantantes al mezclar. En aleatorio, acerca un poco las canciones que encajan."
                 else "Separa la voz de la música para que no se pisen dos cantantes al mezclar."
         })
+        PausedBySaver(ramSaver && enabled && stemMixMode != StemMixMode.Off)
         BoxWithConstraints {
             ChoiceSelector(StemMixMode.entries.map { it.label }, stemMixMode.ordinal, minOf(108.dp, maxWidth / StemMixMode.entries.size), accent, enabled) { index ->
                 player.setStemMixMode(StemMixMode.entries[index])
             }
         }
-        Spacer(Modifier.height(6.dp))
+        // Sin mezclas o sin separar voces, el modelo no hace falta: no se pide.
+        val wanted = enabled && stemMixMode != StemMixMode.Off
+        if (wanted || stemState !is StemModelState.NotInstalled) Spacer(Modifier.height(6.dp))
         when (val s = stemState) {
-            StemModelState.NotInstalled -> MissingStemModel(accent) { player.downloadStemModel() }
+            StemModelState.NotInstalled -> if (wanted) MissingStemModel(accent) { player.downloadStemModel() }
             is StemModelState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -483,7 +505,7 @@ internal fun StemSettings(player: DesktopPlayerConnection, prefs: Prefs, accent:
             }
             is StemModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(MobileIcons.check, null, Modifier.size(16.dp), tint = accent)
-                Text("Modelo instalado (${formatSize(s.sizeBytes)})", style = OtoType.rowSub, color = accent, modifier = Modifier.weight(1f))
+                Text("Modelo instalado (${sizeLabel(s.sizeBytes)})", style = OtoType.rowSub, color = accent, modifier = Modifier.weight(1f))
                 Text(
                     "Eliminar",
                     style = OtoType.rowSub,
@@ -529,18 +551,16 @@ private fun MissingStemModel(accent: Color, onDownload: () -> Unit) {
 }
 
 @Composable
-internal fun SmartMixSettings(player: DesktopPlayerConnection, prefs: Prefs, accent: Color) {
+internal fun SmartMixSettings(player: DesktopPlayerConnection, prefs: Prefs, mixMode: SmartMixMode, ramSaver: Boolean, accent: Color) {
     val scope = rememberCoroutineScope()
-    val ramSaver by prefs.ramSaver.collectAsState(initial = false)
     val crossfadeSupported = remember(player) { player.supportsCrossfade }
-    val mixMode by prefs.smartMixMode.collectAsState(initial = SmartMixMode.Always)
     SettingFrame(MobileIcons.graphicEq, accent) {
         SettingTitle("Mezcla inteligente", SettingCosts.smartMix, active = crossfadeSupported && !ramSaver && mixMode != SmartMixMode.Off)
         FadingText(when {
             !crossfadeSupported -> "Disponible cuando FFmpeg y la salida de audio PCM están disponibles."
-            ramSaver -> "Se aplicará al desactivar el ahorro de RAM."
             else -> "Une las canciones al ritmo, con filtros y cruce de graves."
         })
+        PausedBySaver(crossfadeSupported && ramSaver && mixMode != SmartMixMode.Off)
         BoxWithConstraints {
             ChoiceSelector(SmartMixMode.entries.map { it.label }, mixMode.ordinal, minOf(108.dp, maxWidth / SmartMixMode.entries.size), accent) { index ->
                 scope.launch { prefs.setSmartMixMode(SmartMixMode.entries[index]) }

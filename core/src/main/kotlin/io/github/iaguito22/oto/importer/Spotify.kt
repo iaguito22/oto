@@ -1,9 +1,10 @@
 package io.github.iaguito22.oto.importer
 
+import io.github.iaguito22.oto.ExplainedException
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.FileNotFoundException
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -62,7 +63,6 @@ object Spotify {
                     SourceTrack(
                         t.optString("t"),
                         (0 until a.length()).map(a::getString),
-                        t.optString("al").takeIf { it.isNotEmpty() && it != "null" },
                         t.optLong("d").takeIf { it > 0 },
                     )
                 }.filter { it.title.isNotBlank() },
@@ -89,13 +89,12 @@ object Spotify {
      * Spotify ahí solo enseña las 100 primeras.
      */
     fun fromLink(link: String): Result<SourceList> = runCatching {
-        val (type, id) = parseLink(link) ?: throw IllegalArgumentException("Eso no es un enlace de una lista o un álbum de Spotify")
-        val html = get("https://open.spotify.com/embed/$type/$id") ?: throw IOException("Spotify no encuentra esa lista (¿es privada?)")
+        val (type, id) = parseLink(link) ?: throw ExplainedException("Eso no es un enlace de una lista o un álbum de Spotify")
+        val html = get("https://open.spotify.com/embed/$type/$id") ?: throw ExplainedException("Spotify no encuentra esa lista (¿es privada?)")
         val data = Regex("""<script id="__NEXT_DATA__" type="application/json">(.*?)</script>""", RegexOption.DOT_MATCHES_ALL).find(html)
-            ?.groupValues?.get(1) ?: throw IOException("Spotify ha cambiado su página")
+            ?.groupValues?.get(1) ?: throw ExplainedException(UNREADABLE)
         val e = JSONObject(data).getJSONObject("props").getJSONObject("pageProps").getJSONObject("state").getJSONObject("data").getJSONObject("entity")
         val list = e.getJSONArray("trackList")
-        val album = if (type == "album") e.optString("name") else null
         SourceList(
             id = "spotify:$type:$id",
             name = e.optString("name").ifEmpty { e.optString("title") },
@@ -106,12 +105,11 @@ object Spotify {
                 SourceTrack(
                     t.optString("title"),
                     t.optString("subtitle").split(',').map { it.replace(' ', ' ').trim() }.filter { it.isNotEmpty() },
-                    album,
                     t.optLong("duration").takeIf { it > 0 },
                 )
             }.filter { it.title.isNotBlank() },
         )
-    }
+    }.recoverCatching { throw if (it is JSONException) ExplainedException(UNREADABLE, cause = it) else it }
 
     /** El cuerpo, o null si es un 404. */
     private fun get(url: String): String? {
@@ -123,7 +121,7 @@ object Spotify {
         try {
             val code = c.responseCode
             if (code == 404) return null
-            if (code !in 200..299) throw IOException("HTTP $code")
+            if (code !in 200..299) throw ExplainedException("Spotify no ha respondido bien. Prueba otra vez en unos minutos.", retry = true, cause = IllegalStateException("HTTP $code"))
             return c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
         } catch (e: FileNotFoundException) {
             return null
@@ -132,6 +130,7 @@ object Spotify {
         }
     }
 
+    private const val UNREADABLE = "Oto no ha podido leer esa lista de Spotify"
     private const val EMBED_LIMIT = 100
     private const val IMAGES = "https://i.scdn.co/image/"
 }

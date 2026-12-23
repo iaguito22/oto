@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.playback
 
+import com.google.common.collect.ImmutableList
+import io.github.iaguito22.oto.dj.sliceRanges
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -78,6 +80,7 @@ import io.github.iaguito22.oto.dj.Memory
 import io.github.iaguito22.oto.dj.Play
 import io.github.iaguito22.oto.dj.Profile
 import io.github.iaguito22.oto.dj.ListMixOrder
+import io.github.iaguito22.oto.dj.LongAudio
 import io.github.iaguito22.oto.dj.RadioTempoOrder
 import io.github.iaguito22.oto.dj.SongSections
 import io.github.iaguito22.oto.dj.Track
@@ -387,8 +390,11 @@ class PlaybackService : MediaLibraryService() {
             sectionsFor = { sectionsOf(it).orEmpty() },
             sessionGate = captureGate,
             audioSessionId = { player.audioSessionId },
+            onMixingShown = { shown ->
+                isMixing = shown
+                publishDjSessionExtras()
+            },
             onMixingChanged = { active ->
-                isMixing = active
                 if (active) {
                     val cur = player.currentMediaItem
                     val next = if (player.hasNextMediaItem()) player.getMediaItemAt(player.nextMediaItemIndex) else null
@@ -820,7 +826,7 @@ class PlaybackService : MediaLibraryService() {
         // La actual entera si entró sin terminar de bajar (p. ej. tras un puente que aparcó su descarga o al abrir una
         // lista): sin esto, ExoPlayer solo baja su buffer y `análisis entero A` no llega nunca, dejando la cola en
         // «Escuchando el pulso...» hasta caer en «Enlace al final». No gasta datos extra: la canción ya se va a oír.
-        if (wantWhole && currentId != null && analysisCache.get(currentId)?.isCurrentWhole != true) {
+        if (wantWhole && currentId != null && !LongAudio.analyzedEnough(analysisCache.get(currentId))) {
             prefetchWholeCurrent(currentId)
         } else {
             cancelWholeCurrent()
@@ -881,6 +887,35 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Lo que hay que bajar para analizar [id]: entera o, si dura horas, su principio ([LongAudio]). */
+    private suspend fun wholeSpec(id: String, what: String): DataSpec? {
+        val known = withContext(Dispatchers.Main) { durations[id] ?: timelineDurationOf(id) } ?: 0L
+        return runCatching {
+            val spec = resolve(DataSpec.Builder().setUri(id).setKey(id).setLength(C.LENGTH_UNSET.toLong()).build())
+            if (spec.uri.toString() == id) return@runCatching spec
+            val total = spec.uri.getQueryParameter("clen")?.toLongOrNull()
+            val head = longAudioHeadLength(total, known) ?: return@runCatching spec
+            // Sin abrirla entera, la caché no sabría cuánto mide y el análisis no sabría que ya tiene lo que necesita.
+            if (total != null) spec.key?.let { cache.applyContentMetadataMutations(it, ContentMetadataMutations.setContentLength(ContentMetadataMutations(), total)) }
+            spec.buildUpon().setLength(head).build()
+        }.onFailure { Timber.w(it, "$what %s", id) }.getOrNull()
+    }
+
+    /** Lo ya bajado de [id] se analiza entero, si falta, y se avisa a la mezcla. [onAnalyzed]: antes de avisar. */
+    private suspend fun analyzeWhole(id: String, downloaded: Boolean, onAnalyzed: () -> Unit = {}) {
+        val updated = if (!LongAudio.analyzedEnough(analysisCache.get(id))) runCatching { audioAnalyzer.analyzeIfCached(id, keyOf(id)) }.getOrNull() else null
+        if (LongAudio.analyzedEnough(updated)) {
+            withContext(Dispatchers.Main) {
+                onAnalyzed()
+                publishDjSessionExtras()
+                crossfade.notifyTrackDataReady()
+                maybeWarmUpStems()
+            }
+        } else if (downloaded) {
+            withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
+        }
+    }
+
     /**
      * Con DJ / mezcla inteligente, la inmediatamente siguiente entera antes del puente, para que llegue ya analizada
      * entera (BPM fiable, rejilla completa y barras reales antes de renderizar el WAV). Sigue aunque cambie el resto de
@@ -893,10 +928,8 @@ class PlaybackService : MediaLibraryService() {
         wholeNextJob = scope.launch(Dispatchers.IO) {
             delay(WHOLE_TRACK_DEBOUNCE_MS)
             var downloaded = false
-            if (!app.downloads.has(nextId) && analysisCache.get(nextId)?.isCurrentWhole != true) {
-                val fullSpec = runCatching {
-                    resolve(DataSpec.Builder().setUri(nextId).setKey(nextId).setLength(C.LENGTH_UNSET.toLong()).build())
-                }.onFailure { Timber.w(it, "precarga completa %s", nextId) }.getOrNull()
+            if (!app.downloads.has(nextId) && !LongAudio.analyzedEnough(analysisCache.get(nextId))) {
+                val fullSpec = wholeSpec(nextId, "precarga completa")
                 // `resolve` bloquea: si nos cancelaron mientras, no se empieza a bajar.
                 if (!isActive) return@launch
                 if (fullSpec != null && fullSpec.uri.toString() != nextId) {
@@ -912,20 +945,7 @@ class PlaybackService : MediaLibraryService() {
                     if (wholeNextWriter === w) wholeNextWriter = null
                 }
             }
-            if (isActive && analysisCache.get(nextId)?.isCurrentWhole != true) {
-                val updated = runCatching { audioAnalyzer.analyzeIfCached(nextId, keyOf(nextId)) }.getOrNull()
-                if (updated?.coversWholeSong == true) {
-                    withContext(Dispatchers.Main) {
-                        publishDjSessionExtras()
-                        crossfade.notifyTrackDataReady()
-                        maybeWarmUpStems()
-                    }
-                } else if (downloaded) {
-                    withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
-                }
-            } else if (isActive && downloaded) {
-                withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
-            }
+            if (isActive) analyzeWhole(nextId, downloaded)
             // Su tempo (entero) cuenta para juzgar la de después.
             if (isActive && dj != null) withContext(Dispatchers.Main) { retuneDjTempo() }
             if (isActive) withContext(Dispatchers.Main) { lookaheadStems() }
@@ -944,11 +964,9 @@ class PlaybackService : MediaLibraryService() {
             delay(WHOLE_TRACK_DEBOUNCE_MS)
             var downloaded = false
             if (!app.downloads.has(currentId) && !isWhole(keyOf(currentId)) &&
-                analysisCache.get(currentId)?.isCurrentWhole != true
+                !LongAudio.analyzedEnough(analysisCache.get(currentId))
             ) {
-                val fullSpec = runCatching {
-                    resolve(DataSpec.Builder().setUri(currentId).setKey(currentId).setLength(C.LENGTH_UNSET.toLong()).build())
-                }.onFailure { Timber.w(it, "precarga completa actual %s", currentId) }.getOrNull()
+                val fullSpec = wholeSpec(currentId, "precarga completa actual")
                 if (!isActive) return@launch
                 if (fullSpec != null && fullSpec.uri.toString() != currentId) {
                     val w = CacheWriter(headSource.createDataSource(), fullSpec, null, null)
@@ -961,21 +979,9 @@ class PlaybackService : MediaLibraryService() {
                     if (wholeCurrentWriter === w) wholeCurrentWriter = null
                 }
             }
-            if (isActive && analysisCache.get(currentId)?.isCurrentWhole != true) {
-                val updated = runCatching { audioAnalyzer.analyzeIfCached(currentId, keyOf(currentId)) }.getOrNull()
-                if (updated?.coversWholeSong == true) {
-                    withContext(Dispatchers.Main) {
-                        if (liveTrackId == currentId) AudioLevels.wantLiveChunks = false
-                        if (player.currentMediaItem?.mediaId == currentId) applyLoudness()
-                        publishDjSessionExtras()
-                        crossfade.notifyTrackDataReady()
-                        maybeWarmUpStems()
-                    }
-                } else if (downloaded) {
-                    withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
-                }
-            } else if (isActive && downloaded) {
-                withContext(Dispatchers.Main) { crossfade.notifyTrackDataReady() }
+            if (isActive) analyzeWhole(currentId, downloaded) {
+                if (liveTrackId == currentId) AudioLevels.wantLiveChunks = false
+                if (player.currentMediaItem?.mediaId == currentId) applyLoudness()
             }
         }
     }
@@ -1061,8 +1067,7 @@ class PlaybackService : MediaLibraryService() {
      * bajada; nunca con el DJ rápido. Cualquier puente de la que suena tiene prioridad y la cancela ([cancelLookahead]).
      */
     private fun lookaheadStems() {
-        val d = dj ?: return
-        if (!smartMix || djMode == DjMode.Adhd || !stemSeparator.isAvailable || !stemMixMode.allows(true)) return
+        if (dj == null || !smartMix || djMode == DjMode.Adhd || !stemSeparator.isAvailable || !stemMixMode.allows(true)) return
         val decoder = sliceDecoder
         val cur = player.currentMediaItem ?: return
         if (wholeNextJob?.isActive == true) return
@@ -1095,12 +1100,10 @@ class PlaybackService : MediaLibraryService() {
         }
         lookaheadJob = scope.launch {
             // 1. La de después, entera y analizada: es lo que tendrá su plan de verdad.
-            if (analysisCache.get(b.mediaId)?.isCurrentWhole != true) {
+            if (!LongAudio.analyzedEnough(analysisCache.get(b.mediaId))) {
                 if (!app.downloads.has(b.mediaId) && !metered) {
                     withContext(Dispatchers.IO) {
-                        val spec = runCatching {
-                            resolve(DataSpec.Builder().setUri(b.mediaId).setKey(b.mediaId).setLength(C.LENGTH_UNSET.toLong()).build())
-                        }.getOrNull()
+                        val spec = wholeSpec(b.mediaId, "adelantada")
                         if (isActive && spec != null && spec.uri.toString() != b.mediaId) {
                             val w = CacheWriter(headSource.createDataSource(), spec, null, null)
                             lookaheadWriter = w
@@ -1121,7 +1124,7 @@ class PlaybackService : MediaLibraryService() {
             if (!isActive) return@launch
             val outAudio = analysisCache.get(a.mediaId)
             val inAudio = analysisCache.get(b.mediaId)
-            if (outAudio?.isCurrentWhole != true || inAudio?.isCurrentWhole != true) {
+            if (outAudio?.isCurrentWhole != true || inAudio == null || !LongAudio.analyzedEnough(inAudio)) {
                 retryLater("falta el análisis entero (${if (outAudio?.isCurrentWhole != true) "siguiente" else "la de después"})")
                 return@launch
             }
@@ -1141,7 +1144,7 @@ class PlaybackService : MediaLibraryService() {
             }
             // 3. Fija la de después y separa los mismos tramos que leerá su puente.
             lookaheadPinnedId = b.mediaId
-            val (aRange, bRange) = Crossfade.bridgeSliceRanges(spec, durA, b.mediaMetadata.durationMs?.takeIf { it > 0L })
+            val (aRange, bRange) = spec.sliceRanges(durA, b.mediaMetadata.durationMs)
             val t0 = System.nanoTime()
             val (sliceA, sliceB) = withContext(Dispatchers.IO) {
                 decoder.decodeWindow(a.mediaId, bridgeCacheKey(a), aRange.first, aRange.last) to
@@ -1413,7 +1416,7 @@ class PlaybackService : MediaLibraryService() {
             liked = item != null && item.mediaId in liked,
             inDj = inDj,
             djMode = djMode,
-            djFullOnce = inDj && item != null && d?.isFullOnce(item.mediaId) == true,
+            djFullOnce = inDj && d.isFullOnce(item.mediaId),
             shuffleEnabled = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
             inCar = carControllers.isNotEmpty(),
@@ -1682,17 +1685,23 @@ class PlaybackService : MediaLibraryService() {
         if (radio == null || dj != null || player.shuffleModeEnabled) return
         val from = player.currentMediaItemIndex + 2
         var end = from
-        while (end < player.mediaItemCount && end - from < RadioTempoOrder.LOOKAHEAD + 2 && !player.getMediaItemAt(end).isManual) end++
+        while (end < player.mediaItemCount && end - from < RadioTempoOrder.WINDOW && !player.getMediaItemAt(end).isManual) end++
         if (end - from < 2 || from - 1 !in 0 until player.mediaItemCount || player.getMediaItemAt(from - 1).isManual) return
         val ids = (from until end).map { player.getMediaItemAt(it).mediaId }
         if (ids.toSet().size != ids.size) return
         val order = RadioTempoOrder.reorder(analysisCache, player.getMediaItemAt(from - 1).mediaId, ids)
         if (order == ids) return
+        if (!arrange(from, order)) return
+        Timber.tag("oto.mix").i("Radio: reordenada por tempo: %s", order.joinToString())
+    }
+
+    /** Pone las canciones desde [from] en este [order]. Falso si falta alguna. */
+    private fun arrange(from: Int, order: List<String>): Boolean {
         for ((i, id) in order.withIndex()) {
-            val at = (from + i until end).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return
+            val at = (from + i until from + order.size).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return false
             if (at != from + i) player.moveMediaItem(at, from + i)
         }
-        Timber.tag("oto.mix").i("Radio: reordenada por tempo: %s", order.joinToString())
+        return true
     }
 
     /** El aleatorio de la lista que suena ordena un poco lo que viene a favor de las mezclas ([ListMixOrder]). */
@@ -1702,7 +1711,7 @@ class PlaybackService : MediaLibraryService() {
     /** La siguiente y las que se pueden ordenar detrás. El orden físico es el de la cola: la app la entrega ya barajada. */
     private fun listMixUpcoming(): List<ListMixOrder.Entry> {
         val from = player.currentMediaItemIndex + 1
-        return (from until minOf(player.mediaItemCount, from + ListMixOrder.WINDOW + 1)).map { i ->
+        return (from until minOf(player.mediaItemCount, from + RadioTempoOrder.WINDOW + 1)).map { i ->
             val item = player.getMediaItemAt(i)
             ListMixOrder.Entry(item.mediaId, item.mediaMetadata.artist?.toString().orEmpty(), fixed = item.isManual || item.isAuto)
         }
@@ -1722,11 +1731,7 @@ class PlaybackService : MediaLibraryService() {
             if (!listMixOrder || player.currentMediaItem?.mediaId != currentId || listMixUpcoming() != before) return@launch
             if (order != null) {
                 val from = player.currentMediaItemIndex + 2
-                val end = from + order.size
-                for ((i, id) in order.withIndex()) {
-                    val at = (from + i until end).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return@launch
-                    if (at != from + i) player.moveMediaItem(at, from + i)
-                }
+                if (!arrange(from, order)) return@launch
                 Timber.tag("oto.mix").i("Lista: aleatorio ajustado por tempo: %s", order.joinToString())
             }
             prefetchListAhead()
@@ -2355,18 +2360,23 @@ class PlaybackService : MediaLibraryService() {
             dj = d
             djSessionPlayed.clear()
             djTracks[first.id] = first
-            // En el DJ rápido la primera también entra por un bloque: se espera un poco a su letra (casi siempre está
-            // guardada; si no, a ojo / análisis de audio).
-            if (modeToUse == DjMode.Adhd) first.seconds?.let { secs ->
-                withTimeoutOrNull(FIRST_LYRICS_WAIT_MS) {
-                    runCatching { app.lyrics.get(LyricsQuery(first.id, first.title, first.artist, null, secs * 1000L)) }
-                }
-            }
+            if (modeToUse == DjMode.Adhd) awaitFirstLyrics(first)
             Timber.tag("dj").d("%s (%s/%s): %s — %s", d.picks.last().kind, d.mood.label, d.mode.label, first.artist, first.title)
             then(first.toDjItem(d))
             analyzeSeedHead(first.id)
             if (dj !== d) return@launch
             syncUpcomingDjQueue(d)
+        }
+    }
+
+    /**
+     * En el DJ rápido la primera también entra por un bloque: se espera un poco a su letra (casi siempre está guardada;
+     * si no, a ojo / análisis de audio).
+     */
+    private suspend fun awaitFirstLyrics(first: Track) {
+        val secs = first.seconds ?: return
+        withTimeoutOrNull(FIRST_LYRICS_WAIT_MS) {
+            runCatching { app.lyrics.get(LyricsQuery(first.id, first.title, first.artist, null, secs * 1000L)) }
         }
     }
 
@@ -2457,11 +2467,7 @@ class PlaybackService : MediaLibraryService() {
                 val dur = player.duration.takeIf { it > 0 } ?: tagged.mediaMetadata.durationMs ?: (seconds?.times(1000L) ?: 0L)
                 if (modeToUse == DjMode.Adhd && dur > 0L) applyAdhdForCurrent(dur)
             } else {
-                if (modeToUse == DjMode.Adhd) first.seconds?.let { secs ->
-                    withTimeoutOrNull(FIRST_LYRICS_WAIT_MS) {
-                        runCatching { app.lyrics.get(LyricsQuery(first.id, first.title, first.artist, null, secs * 1000L)) }
-                    }
-                }
+                if (modeToUse == DjMode.Adhd) awaitFirstLyrics(first)
                 val item = first.toDjItem(d)
                 val startPos = nextStartPositionFor(item)
                 if (startPos > 0L) adhdIntroAppliedFor = first.id to 0
@@ -2532,8 +2538,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** El género tuyo con ese nombre, de los ya conocidos (null: todo, o aún no se sabe). */
     private fun resolveGenre(name: String?): DjGenre? {
-        val p = djProfile ?: return null
-        return name?.let { n -> app.genres.top(p, max = 20).firstOrNull { it.name == n } }
+        return app.genres.named(name, djProfile ?: return null)
     }
 
     /**
@@ -2856,8 +2861,8 @@ class PlaybackService : MediaLibraryService() {
         }
         session.setSessionExtras(extras)
         val inDj = d != null && current != null && current.isDjItem
-        val tandaNow = if (inDj && current != null) {
-            d?.tandaOf(current.mediaId) ?: current.mediaMetadata.extras?.getString(DJ_TANDA)
+        val tandaNow = if (inDj) {
+            d.tandaOf(current.mediaId) ?: current.mediaMetadata.extras?.getString(DJ_TANDA)
         } else null
         val qTitle = CarSessionControls.queueTitle(inDj, djMode, tandaNow, radio != null)
         if (qTitle != lastCarQueueTitle) {
@@ -2876,17 +2881,6 @@ class PlaybackService : MediaLibraryService() {
             putString(DJ_KIND, kind)
             tandaLabel?.let { putString(DJ_TANDA, it) }
             reason?.let { putString(DJ_REASON, it) }
-        }
-        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
-    }
-
-    private fun DjPickInfo.toDjItem(d: Dj): MediaItem {
-        val item = track.toSong().toMediaItem()
-        val tandaLabel = tanda ?: d.tandaOf(track.id)
-        val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
-            putString(DJ_KIND, kind.name)
-            tandaLabel?.let { putString(DJ_TANDA, it) }
-            putString(DJ_REASON, reason)
         }
         return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
     }
@@ -3132,6 +3126,11 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun pageOf(all: List<MediaItem>, page: Int, pageSize: Int, params: LibraryParams?): LibraryResult<ImmutableList<MediaItem>> {
+        val from = (page * pageSize).coerceAtMost(all.size)
+        return LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
+    }
+
     private val callback = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?) =
             Futures.immediateFuture(LibraryResult.ofItem(library.root(), params))
@@ -3145,8 +3144,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ) = future {
             val all = library.children(parentId)
-            val from = (page * pageSize).coerceAtMost(all.size)
-            LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
+            pageOf(all, page, pageSize, params)
         }
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String) = future {
@@ -3169,8 +3167,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ) = future {
             val all = if (found.first == query) found.second else library.search(query)
-            val from = (page * pageSize).coerceAtMost(all.size)
-            LibraryResult.ofItemList(all.subList(from, (from + pageSize).coerceAtMost(all.size)), params)
+            pageOf(all, page, pageSize, params)
         }
 
         // La app propia recibe todos los comandos internos; Android Auto y controladores externos solo reciben los

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.ui.isla
 
+import io.github.iaguito22.oto.ui.UpdateState
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -53,20 +54,13 @@ import java.io.File
 
 internal val supportsAndroidUpdates = BuildConfig.APPLICATION_ID == "io.github.iaguito22.oto"
 
-internal class AndroidUpdateState {
-    var release by mutableStateOf<OtoRelease?>(null)
-    var progress by mutableStateOf<Float?>(null)
-    var feedback by mutableStateOf<String?>(null)
-    var onUpdate: () -> Unit = {}
-}
-
 @Composable
-internal fun rememberAndroidUpdates(prefs: Prefs): AndroidUpdateState? {
+internal fun rememberAndroidUpdates(prefs: Prefs): UpdateState? {
     if (!supportsAndroidUpdates) return null
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val state = remember { AndroidUpdateState() }
+    val state = remember { UpdateState() }
     LaunchedEffect(prefs) {
         OtoUpdates(prefs, BuildConfig.VERSION_NAME, UpdatePlatform.Android).observe { state.release = it }
     }
@@ -140,7 +134,7 @@ internal fun rememberAndroidUpdates(prefs: Prefs): AndroidUpdateState? {
 }
 
 @Composable
-internal fun AndroidUpdateBanner(state: AndroidUpdateState, visible: Boolean, modifier: Modifier = Modifier) {
+internal fun AndroidUpdateBanner(state: UpdateState, visible: Boolean, modifier: Modifier = Modifier) {
     val release = state.release
     var dismissed by rememberSaveable { mutableStateOf<String?>(null) }
     val colors = Oto.colors

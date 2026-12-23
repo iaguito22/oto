@@ -16,8 +16,6 @@ internal enum class SnapZone { Left, Right, Top, TopLeft, TopRight, BottomLeft, 
  */
 internal data class SnapScreen(val bounds: DockRect, val work: DockRect, val scale: Double) {
     val physical: DockRect get() = DockRect(bounds.x, bounds.y, (bounds.width * scale).roundToInt(), (bounds.height * scale).roundToInt())
-    fun toPhysical(x: Int, y: Int) = java.awt.Point(bounds.x + ((x - bounds.x) * scale).roundToInt(), bounds.y + ((y - bounds.y) * scale).roundToInt())
-    fun toAwt(px: Int, py: Int) = java.awt.Point(bounds.x + ((px - bounds.x) / scale).roundToInt(), bounds.y + ((py - bounds.y) / scale).roundToInt())
 }
 
 /**

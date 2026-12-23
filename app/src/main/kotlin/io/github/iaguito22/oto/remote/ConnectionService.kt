@@ -80,8 +80,7 @@ class ConnectionService : Service() {
             if (shown != null) { shown = null; manager.notify(NOTIFICATION, idle()) }
             return
         }
-        fun text(key: String) = state.optString(key).takeUnless { it == "null" }.orEmpty()
-        val artwork = text("artwork").ifBlank { null }
+        val artwork = state.textOrNull("artwork")
         val bitmap = art?.takeIf { it.first == artwork }?.second
         if (artwork != null && art?.first != artwork) {
             art = artwork to null
@@ -90,7 +89,7 @@ class ConnectionService : Service() {
             val future = bitmaps.loadBitmap(uri)
             future.addListener({ runCatching { future.get() }.getOrNull()?.let { b -> if (art?.first == artwork) { art = artwork to b; publish(last) } } }, mainExecutor)
         }
-        val notice = PcNotice(text("id"), text("title"), text("artist"), artwork, state.optBoolean("playing"), bitmap)
+        val notice = PcNotice(state.text("id"), state.text("title"), state.text("artist"), artwork, state.optBoolean("playing"), bitmap)
         if (notice == shown) return
         shown = notice
         fun action(icon: Int, title: String, what: String) = NotificationCompat.Action(icon, title,

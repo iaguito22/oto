@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -45,9 +47,10 @@ import kotlin.math.roundToInt
 internal fun ExtrasSpace(accent: Color, onBack: () -> Unit, extraItems: LazyListScope.() -> Unit = {}) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalFloatingDockInset.current), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val row = if (LocalBackOutset.current > 0.dp) Modifier.height(BackRowHeight) else Modifier
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).then(row), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BackButton("Volver a Ajustes", onClick = onBack)
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).wrapContentHeight(unbounded = true)) {
                     Text("Extras (beta)", style = OtoType.section)
                     Text("Cosas aparte del reproductor. Están en pruebas.", style = OtoType.rowSub, color = Color.White.copy(alpha = .5f))
                 }
@@ -72,7 +75,30 @@ internal fun ExtrasLink(accent: Color, onClick: () -> Unit) {
     }, accent, onClick)
 }
 
-private const val PausedBySaver = "En pausa por el ahorro de RAM. Vuelve al desactivarlo en Ajustes → Rendimiento y almacenamiento."
+/** El interruptor de algo del escritorio que va con el fondo vivo o sin él. */
+@Composable
+private fun WidgetToggle(icon: ImageVector, title: String, on: Boolean, accent: Color, withWallpaper: String, alone: String, off: String, change: (WallpaperSettings) -> WallpaperSettings) {
+    val wall by WallpaperStore.enabled.collectAsState()
+    val saving by RamSaverState.active.collectAsState()
+    val subtitle = when {
+        !wallpaperSupported -> "De momento solo en Windows."
+        on && wall -> withWallpaper
+        on -> alone
+        else -> off
+    }
+    SettingsToggle(icon, title, subtitle, on && wallpaperSupported, accent, SettingCosts.desktopWidget, paused = on && saving && wallpaperSupported) {
+        if (wallpaperSupported) WallpaperStore.update(change)
+    }
+}
+
+@Composable
+private fun WidgetPanel(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 68.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = .045f)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp), content = content,
+    )
+}
 
 /** Los controles de música en el escritorio: aparte del fondo vivo (van con él o solos), como la hora. */
 private fun LazyListScope.controlsItems(accent: Color) {
@@ -83,18 +109,12 @@ private fun LazyListScope.controlsItems(accent: Color) {
 @Composable
 private fun ControlsToggle(accent: Color) {
     val p by WallpaperStore.settings.collectAsState()
-    val wall by WallpaperStore.enabled.collectAsState()
-    val saving by RamSaverState.active.collectAsState()
-    val subtitle = when {
-        !wallpaperSupported -> "De momento solo en Windows."
-        p.controles && saving -> PausedBySaver
-        p.controles && wall -> "Anterior, pausa, siguiente y más en el escritorio, junto al fondo vivo (la letra les deja sitio)."
-        p.controles -> "Anterior, pausa, siguiente y más en el escritorio, encima de tu fondo de pantalla. No necesita el fondo vivo."
-        else -> "Pon los controles de lo que suena en el escritorio, detrás de los iconos. Funciona con o sin el fondo vivo."
-    }
-    SettingsToggle(Icons.Rounded.MusicNote, "Controles de música en el escritorio", subtitle, p.controles && wallpaperSupported, accent, SettingCosts.desktopWidget) {
-        if (wallpaperSupported) WallpaperStore.update { it.copy(controles = !it.controles) }
-    }
+    WidgetToggle(
+        Icons.Rounded.MusicNote, "Controles de música en el escritorio", p.controles, accent,
+        withWallpaper = "Anterior, pausa, siguiente y más en el escritorio, junto al fondo vivo (la letra les deja sitio).",
+        alone = "Anterior, pausa, siguiente y más en el escritorio, encima de tu fondo de pantalla. No necesita el fondo vivo.",
+        off = "Pon los controles de lo que suena en el escritorio, detrás de los iconos. Funciona con o sin el fondo vivo.",
+    ) { it.copy(controles = !it.controles) }
 }
 
 /** Los ajustes de los controles (solo con ellos encendidos). */
@@ -103,8 +123,7 @@ private fun ControlsPanel(accent: Color) {
     val p by WallpaperStore.settings.collectAsState()
     if (!p.controles) return
     val set: ((WallpaperSettings) -> WallpaperSettings) -> Unit = { WallpaperStore.update(it) }
-    Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .045f))
-        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    WidgetPanel {
             Label("Estilo")
             Chips(listOf("Compacta", "Píldora", "Tarjeta", "Solo botones", "Vinilo"), CTL_STYLES.indexOf(p.ctlEstilo), accent) { i -> set { it.copy(ctlEstilo = CTL_STYLES[i]) } }
             if (p.ctlEstilo == "vinilo") Note("El vinilo va abajo a la izquierda, pegado al borde.")
@@ -147,18 +166,12 @@ private fun LazyListScope.clockItems(accent: Color) {
 @Composable
 private fun ClockToggle(accent: Color) {
     val p by WallpaperStore.settings.collectAsState()
-    val wall by WallpaperStore.enabled.collectAsState()
-    val saving by RamSaverState.active.collectAsState()
-    val subtitle = when {
-        !wallpaperSupported -> "De momento solo en Windows."
-        p.reloj && saving -> PausedBySaver
-        p.reloj && wall -> "La hora y la fecha en el escritorio, detrás de los iconos, junto al fondo vivo (la letra le deja sitio)."
-        p.reloj -> "La hora y la fecha en el escritorio, detrás de los iconos, encima de tu fondo de pantalla. No necesita el fondo vivo."
-        else -> "Pon la hora y la fecha en el escritorio, detrás de los iconos. Funciona con o sin el fondo vivo."
-    }
-    SettingsToggle(Icons.Rounded.Schedule, "Hora en el escritorio", subtitle, p.reloj && wallpaperSupported, accent, SettingCosts.desktopWidget) {
-        if (wallpaperSupported) WallpaperStore.update { it.copy(reloj = !it.reloj) }
-    }
+    WidgetToggle(
+        Icons.Rounded.Schedule, "Hora en el escritorio", p.reloj, accent,
+        withWallpaper = "La hora y la fecha en el escritorio, detrás de los iconos, junto al fondo vivo (la letra le deja sitio).",
+        alone = "La hora y la fecha en el escritorio, detrás de los iconos, encima de tu fondo de pantalla. No necesita el fondo vivo.",
+        off = "Pon la hora y la fecha en el escritorio, detrás de los iconos. Funciona con o sin el fondo vivo.",
+    ) { it.copy(reloj = !it.reloj) }
 }
 
 /** Los ajustes de la hora (solo con ella encendida). */
@@ -167,8 +180,7 @@ private fun ClockPanel(accent: Color) {
     val p by WallpaperStore.settings.collectAsState()
     if (!p.reloj) return
     val set: ((WallpaperSettings) -> WallpaperSettings) -> Unit = { WallpaperStore.update(it) }
-    Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .045f))
-        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    WidgetPanel {
             Label("Dónde")
             Chips(WIDGET_POS_LABELS, WIDGET_POS.indexOf(p.relojPos), accent) { i -> set { it.copy(relojPos = WIDGET_POS[i]) } }
             Label("Estilo")
@@ -201,12 +213,11 @@ private fun WallpaperToggle(accent: Color) {
     val saving by RamSaverState.active.collectAsState()
     val subtitle = when {
         !wallpaperSupported -> "De momento solo en Windows."
-        on && saving -> PausedBySaver
         on && issue != null -> issue
         on -> "El visualizador, la carátula y la letra (y si quieres la hora y los controles) se pintan detrás de los iconos, encima de tu fondo de pantalla. No pinta mientras algo tapa el escritorio (pantalla completa o una ventana maximizada) y casi no gasta sin música."
         else -> "Pon el visualizador con la carátula y la letra en el escritorio, detrás de los iconos y encima de tu fondo de siempre. Al apagarlo vuelve tu fondo."
     }
-    SettingsToggle(Icons.Rounded.Wallpaper, "Fondo de escritorio vivo", subtitle, on && wallpaperSupported, accent, SettingCosts.liveWallpaper) {
+    SettingsToggle(Icons.Rounded.Wallpaper, "Fondo de escritorio vivo", subtitle, on && wallpaperSupported, accent, SettingCosts.liveWallpaper, paused = on && saving && wallpaperSupported) {
         if (wallpaperSupported) WallpaperStore.setEnabled(!on)
     }
 }
@@ -404,7 +415,7 @@ private fun Range(label: String, value: Float, min: Float, max: Float, accent: C
 @Composable
 private fun Toggle(label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).hoverable(interaction).clickable(interactionSource = interaction, indication = null, onClick = onClick).padding(vertical = 2.dp),
+    Row(Modifier.fillMaxWidth().clip(RowShape).hoverable(interaction).clickable(interactionSource = interaction, indication = null, onClick = onClick).padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = OtoType.rowSub, color = Color.White.copy(alpha = .85f), modifier = Modifier.weight(1f))
         Check(on, accent)

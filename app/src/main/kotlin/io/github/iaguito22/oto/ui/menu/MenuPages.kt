@@ -1,5 +1,8 @@
 package io.github.iaguito22.oto.ui.menu
 
+import io.github.iaguito22.oto.followLabel
+import io.github.iaguito22.oto.ui.Follow
+import io.github.iaguito22.oto.songCount
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -148,6 +151,7 @@ internal fun DetailView(
     d: Page.Remote,
     currentId: String?,
     onBack: () -> Unit,
+    onRetry: () -> Unit,
     playback: CollectionPlayback,
     onPlay: (List<SongItem>, Int?) -> Unit,
     onHold: (SongItem) -> Unit,
@@ -174,7 +178,7 @@ internal fun DetailView(
         }
         val detailErr = d.error
         when {
-            detailErr != null -> item(key = "error") { Empty(R.drawable.ic_library_music, "No se pudo abrir", detailErr, Modifier.height(240.dp)) }
+            detailErr != null -> item(key = "error") { LoadNotice(detailErr, R.drawable.ic_library_music, Modifier.height(240.dp), onRetry) }
             songs == null -> item(key = "loading") { Skeleton(rows = 8) }
             songs.isEmpty() -> item(key = "empty") { Empty(R.drawable.ic_library_music, "No hay canciones disponibles", "", Modifier.height(240.dp)) }
             else -> itemsIndexed(songs, key = { i, it -> "${it.id}-$i" }) { i, song ->
@@ -189,7 +193,9 @@ internal fun DetailView(
 internal fun ArtistView(
     d: Page.Remote,
     currentId: String?,
+    follow: Follow?,
     onBack: () -> Unit,
+    onRetry: () -> Unit,
     onPlay: (List<SongItem>, Int?) -> Unit,
     play: (SongItem) -> Unit,
     onOpen: (YTItem) -> Unit,
@@ -213,11 +219,14 @@ internal fun ArtistView(
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = Space.lg))
                     val artistSub = d.sub
                     if (!artistSub.isNullOrEmpty()) Text(artistSub, style = OtoType.rowSub, color = c.textMuted, maxLines = 1)
-                    if (!songs.isNullOrEmpty()) {
+                    if (!songs.isNullOrEmpty() || follow != null) {
                         Spacer(Modifier.height(Space.md))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                            Pill("Reproducir", { onPlay(songs, null) }, icon = R.drawable.ic_play_arrow)
-                            ShuffleButton(d.item.id)
+                            if (!songs.isNullOrEmpty()) {
+                                Pill("Reproducir", { onPlay(songs, null) }, icon = R.drawable.ic_play_arrow)
+                                ShuffleButton(d.item.id)
+                            }
+                            follow?.let { Pill(followLabel(it.on), it.toggle, filled = false) }
                         }
                     }
                 }
@@ -225,7 +234,7 @@ internal fun ArtistView(
         }
         val artistErr = d.error
         when {
-            artistErr != null -> item(key = "error") { Empty(R.drawable.ic_person, "No se pudo abrir", artistErr, Modifier.height(240.dp)) }
+            artistErr != null -> item(key = "error") { LoadNotice(artistErr, R.drawable.ic_person, Modifier.height(240.dp), onRetry) }
             songs == null -> item(key = "loading") {
                 Column {
                     Skeleton(rows = TOP_SONGS, modifier = Modifier.padding(top = Space.lg, start = Space.sm, end = Space.sm))
@@ -289,7 +298,7 @@ internal fun LocalView(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.lg)) {
         item(key = "head") {
             val got = if (downloaded) list.songs.count { downloadStates[it.id] == Download.STATE_COMPLETED } else 0
-            val sub = count(list.songs.size) + when {
+            val sub = songCount(list.songs.size) + when {
                 !downloaded -> ""
                 got == list.songs.size -> " · descargada"
                 else -> " · descargando ($got de ${list.songs.size})"

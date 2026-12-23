@@ -85,48 +85,39 @@ internal class PlaybackThumbnail(private val window: Window, private val playbac
     private var images: Pointer? = null
     var visible = true
 
-    suspend fun refreshAsync(): Boolean {
-        if (!window.isShowing || (!visible && target == null)) return false
-        val prepared = runCatching {
-            val hwnd = Native.getWindowPointer(window)
-            if (hwnd != target) {
-                if (!installTaskbarMessageHook(window)) return false
-                target?.let { thumbnails.remove(it, this) }
-                target = hwnd
-                installed = false
-                thumbnails[hwnd] = this
-            }
-            val state = playback()
-            val flags = if (!visible) 0x8 else if (!state.hasSong) 0x1 else 0
-            val imageList = images ?: createThumbnailImages()?.also { images = it } ?: return false
-            Triple(hwnd, imageList, Pair(state.playing, flags))
-        }.getOrNull() ?: return false
-        val wasInstalled = installed
-        val ok = withContext(taskbarDispatcher) {
-            runCatching { thumbButtons(prepared.first, prepared.second, prepared.third.first, prepared.third.second, wasInstalled) }.getOrDefault(false)
+    /** Una ventana lista para sus botones: el manejador, los iconos y cómo se ven ahora. */
+    private class Buttons(val hwnd: Pointer, val images: Pointer, val playing: Boolean, val flags: Int)
+
+    private fun prepare(): Buttons? {
+        if (!window.isShowing || (!visible && target == null)) return null
+        val hwnd = Native.getWindowPointer(window)
+        if (hwnd != target) {
+            if (!installTaskbarMessageHook(window)) return null
+            target?.let { thumbnails.remove(it, this) }
+            target = hwnd
+            installed = false
+            thumbnails[hwnd] = this
         }
-        installed = ok
-        return ok
+        val state = playback()
+        val flags = if (!visible) 0x8 else if (!state.hasSong) 0x1 else 0
+        val imageList = images ?: createThumbnailImages()?.also { images = it } ?: return null
+        return Buttons(hwnd, imageList, state.playing, flags)
     }
 
-    fun refresh(): Boolean {
-        if (!window.isShowing || (!visible && target == null)) return false
-        return runCatching {
-            val hwnd = Native.getWindowPointer(window)
-            if (hwnd != target) {
-                if (!installTaskbarMessageHook(window)) return false
-                target?.let { thumbnails.remove(it, this) }
-                target = hwnd
-                installed = false
-                thumbnails[hwnd] = this
-            }
-            val state = playback()
-            val flags = if (!visible) 0x8 else if (!state.hasSong) 0x1 else 0
-            val imageList = images ?: createThumbnailImages()?.also { images = it } ?: return false
-            installed = thumbButtons(hwnd, imageList, state.playing, flags, installed)
-            installed
-        }.getOrDefault(false)
+    suspend fun refreshAsync(): Boolean {
+        val b = runCatching { prepare() }.getOrNull() ?: return false
+        val wasInstalled = installed
+        installed = withContext(taskbarDispatcher) {
+            runCatching { thumbButtons(b.hwnd, b.images, b.playing, b.flags, wasInstalled) }.getOrDefault(false)
+        }
+        return installed
     }
+
+    fun refresh(): Boolean = runCatching {
+        val b = prepare() ?: return false
+        installed = thumbButtons(b.hwnd, b.images, b.playing, b.flags, installed)
+        installed
+    }.getOrDefault(false)
 
     fun recreated() {
         if (target == null) return

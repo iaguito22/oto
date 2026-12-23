@@ -32,6 +32,7 @@ plugins {
 
 kotlin {
     sourceSets["main"].kotlin.srcDir(rootProject.file("core/composeUi"))
+    sourceSets["test"].kotlin.srcDir(rootProject.file("core/src/testShared/kotlin"))
     jvmToolchain(21)
 }
 
@@ -71,26 +72,8 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "io.github.iaguito22.oto.desktop.MainKt"
-        jvmArgs += listOf(
-            "-Xms16m",
-            "-Xmx512m",
-            "-XX:+UseSerialGC",
-            "-XX:NewSize=4m",
-            "-XX:MaxNewSize=8m",
-            "-XX:CompileThresholdScaling=3.0",
-            "-XX:CICompilerCount=2",
-            "-XX:ReservedCodeCacheSize=64m",
-            "-XX:MinMetaspaceFreeRatio=5",
-            "-XX:MaxMetaspaceFreeRatio=20",
-            "-Xss384k",
-            "-XX:MinHeapFreeRatio=8",
-            "-XX:MaxHeapFreeRatio=15",
-            "-XX:SoftRefLRUPolicyMSPerMB=25",
-            "-Dsun.java2d.d3d=false",
-            "-Dsun.java2d.noddraw=true",
-            "-Dskiko.frameBuffering=DOUBLE",
-            "-Dkotlinx.coroutines.scheduler.core.pool.size=6",
-        )
+        jvmArgs += providers.fileContents(layout.projectDirectory.file("packaging/java-options.txt")).asText.get()
+            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         nativeDistributions {
             appResourcesRootDir.set(layout.buildDirectory.dir("nativeResources"))
             targetFormats(
