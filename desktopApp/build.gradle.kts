@@ -83,7 +83,7 @@ compose.desktop {
                 TargetFormat.Exe,
             )
             packageName = "Oto"
-            packageVersion = "2.4.1"
+            packageVersion = "2.5.0"
             val installedVersion = checkNotNull(packageVersion)
             tasks.processResources {
                 inputs.property("otoVersion", installedVersion)
