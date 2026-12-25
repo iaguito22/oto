@@ -2,6 +2,7 @@ package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,6 +14,11 @@ import kotlin.math.exp
 import kotlin.math.ln
 
 class ProfileVibeCacheTest {
+    @After
+    fun cleanMemo() {
+        VibeAnalyzer.clearMemo()
+    }
+
     @Test
     fun vibeMemoRetieneVeinteMilSinThrashingYRespetaTope() {
         VibeAnalyzer.clearMemo()
