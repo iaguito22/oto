@@ -50,7 +50,7 @@ class JavaModeTest {
 
     @Test fun siElOtroJavaMuereOFaltaSigueEste() {
         // Sin clase que ejecutar, `java` acaba al momento con error.
-        assertFalse(JavaMode.relaunched(saver = true, launcher = java, current = null))
+        assertFalse(JavaMode.relaunched(saver = true, launcher = java, current = null, failsWithinMs = 30_000))
         assertFalse(JavaMode.relaunched(saver = true, launcher = "no/existe", current = null))
     }
 
@@ -68,7 +68,7 @@ class JavaModeTest {
         try {
             var held = 0; var asked = 0; var most = 0
             fun acquire(): AutoCloseable { asked++; held++; most = maxOf(most, held); return AutoCloseable { held-- } }
-            val kept = JavaMode.start(saver = true, args = arrayOf("ClaseQueNoExiste"), acquire = ::acquire)
+            val kept = JavaMode.start(saver = true, args = arrayOf("ClaseQueNoExiste"), failsWithinMs = 30_000, acquire = ::acquire)
             assertNotNull(kept); assertEquals(2, asked); assertEquals(1, held); assertEquals(1, most)
             kept!!.close()
             assertNull(JavaMode.start(saver = true, args = arrayOf("-version"), acquire = ::acquire))

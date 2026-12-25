@@ -49,7 +49,7 @@ class SingleIdeasUiTest {
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16 } }
     /** Las esperas de las etiquetas usan tiempo real, no el de los fotogramas. */
     private fun ImageComposeScene.settle(ms: Long) { val end = System.nanoTime() + ms * 1_000_000; while (System.nanoTime() < end) { pass(16); Thread.sleep(8) } }
-    private fun ImageComposeScene.shot(name: String) { pass(600); File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+    private fun ImageComposeScene.shot(name: String) { pass(600); render(clock).capture(File(out, "$name.png")) }
     private fun ImageComposeScene.move(x: Float, y: Float) { sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(32) }
     private fun ImageComposeScene.click(x: Float, y: Float, right: Boolean = false) {
         move(x, y)
@@ -172,6 +172,7 @@ class SingleIdeasUiTest {
             assertTrue("a $w dp no pisa los botones", used <= w.dp / 2 - (if (w >= 510) 109.dp else 69.dp) - MiniStrip)
         }
         assertEquals(0.dp, miniVolumeFit(400.dp, false).slider)
+        if (!CAPTURES) return
         val p = Player()
         for (w in listOf(654, 600, 540, 460, 360, 290)) {
             val s = ImageComposeScene(w * 5 / 4, 105, Density(1.25f)) { Themed { Box(Modifier.fillMaxWidth().height(84.dp)) { dockFor(p, Modifier.fillMaxSize(), mini = true) } } }

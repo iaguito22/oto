@@ -119,7 +119,7 @@ class PanelAlignmentUiTest {
         try {
             scene.pass(1500); Thread.sleep(300); scene.pass(900)
             val image = scene.render(clock)
-            File(out, "$name@${(density * 1000).roundToInt()}.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            image.capture(File(out, "$name@${(density * 1000).roundToInt()}.png"))
             return Bitmap.makeFromImage(image)
         } finally { scene.close() }
     }

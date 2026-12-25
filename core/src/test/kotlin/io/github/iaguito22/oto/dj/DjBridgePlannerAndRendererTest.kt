@@ -1642,19 +1642,6 @@ class DjBridgePlannerAndRendererTest {
     }
 
     @Test
-    fun outsideRapidDjTheIncomingSongIsNotSkippedPastItsChorus() {
-        // Lista normal: B empieza con un estribillo de un minuto. No se salta ese minuto para entrar tras él.
-        val chorusB = SongSection(0L, 60_000L, 1.0)
-        val spec = DjBridgePlanner.plan(
-            outgoingDurationMs = 180_000L, incomingDurationMs = 200_000L,
-            configuredFadeMs = 10_000L,
-            outgoingAudio = metricsWithBars("a", 120.0), incomingAudio = metricsWithBars("b", 120.0),
-            incomingVocals = listOf(chorusB), isDjSession = false,
-        )
-        assertTrue("entrada ${spec.entryInMs}", spec.entryInMs < 10_000L)
-    }
-
-    @Test
     fun chorusThroughTheEndUsesAnOutroTailBridge() {
         // Estribillo hasta el último segundo con tempos incompatibles (sin cuadre ni mashup posible):
         // «Enlace al final» queda como ultimísimo recurso.

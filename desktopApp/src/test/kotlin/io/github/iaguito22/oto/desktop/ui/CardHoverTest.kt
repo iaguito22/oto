@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import io.github.iaguito22.oto.LIKED_ID
 import io.github.iaguito22.oto.LocalPlaylist
 import org.jetbrains.skia.Bitmap
-import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,7 +37,7 @@ class CardHoverTest {
         while (left > 0) { clock += 16_000_000L; last = render(clock); left -= 16 }
         return last
     }
-    private fun Image.save(name: String) = File(out, "$name.png").writeBytes(encodeToData(EncodedImageFormat.PNG)!!.bytes)
+    private fun Image.save(name: String) = capture(File(out, "$name.png"))
     private fun Image.luma(x: Int, y: Int): Int { val c = Bitmap.makeFromImage(this).getColor(x, y); return ((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3 }
 
     /** El interior de una portada translúcida no cambia al pasar el ratón; la sombra solo se ve por fuera. */

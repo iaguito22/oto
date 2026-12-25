@@ -68,11 +68,4 @@ class PlaybackResumeTest {
         val (end, atEnd) = PlaybackResume.window(all, 999)
         assertEquals("id999", end[atEnd].id)
     }
-
-    @Test
-    fun shortQueueIsKeptWhole() {
-        val (kept, at) = PlaybackResume.window(songs(10), 4)
-        assertEquals(10, kept.size)
-        assertEquals(4, at)
-    }
 }

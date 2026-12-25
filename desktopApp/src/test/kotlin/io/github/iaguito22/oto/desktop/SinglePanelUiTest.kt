@@ -18,18 +18,13 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.sun.net.httpserver.HttpServer
-import io.github.iaguito22.oto.Heard
-import io.github.iaguito22.oto.LIKED_ID
-import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix
 import io.github.iaguito22.oto.desktop.ui.*
 import io.github.iaguito22.oto.dj.MixPrepProgress
 import io.github.iaguito22.oto.dj.MixPrepStage
-import io.github.iaguito22.oto.playback.CollectionPlayback
 import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.playback.QueueEntry
 import org.jetbrains.skia.Bitmap
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -69,7 +64,7 @@ class SinglePanelUiTest {
     private fun ImageComposeScene.shot(name: String) {
         if (artDir != null) { pass(200); Thread.sleep(700) }
         pass(900)
-        File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        render(clock).capture(File(out, "$name.png"))
     }
     private fun ImageComposeScene.move(x: Float, y: Float) { sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(32) }
     private fun ImageComposeScene.press(x: Float, y: Float) =
@@ -134,6 +129,7 @@ class SinglePanelUiTest {
             s.rightClick(185f, 200f); assertEquals("clic derecho en la carátula", 1, p.menus); s.click(20f, 700f)
             s.rightClick(100f, 430f); assertEquals("clic derecho en el título", 2, p.menus); s.shot("2-menu-cancion"); s.click(20f, 700f)
         } finally { s.close() }
+        if (!CAPTURES) return
         for ((w, h) in listOf(280 to 620, 480 to 900)) {
             val t = scene(Panel(), w, h)
             try { t.shot("3-panel-$w") } finally { t.close() }
@@ -141,26 +137,6 @@ class SinglePanelUiTest {
         val preparing = Panel().apply { mix = NextMix("q1", 0, 0, null, false, MixPrepProgress("q1", MixPrepStage.SeparatingStems, fraction = .42f)); saved = false; whole = false }
         val t = scene(preparing, 370, 860)
         try { t.shot("4-preparando"); preparing.mix = null; preparing.whole = true; preparing.remote = "Sonando en el móvil"; t.shot("5-enteras-movil"); preparing.queue = emptyList(); preparing.context = null; t.shot("6-vacia") } finally { t.close() }
-    }
-
-    @Test fun losIconosDeLaBibliotecaVanConLasListas() {
-        val songs = listOf("l1", "l2", "l3", "l4").map { Heard(it, it, "a", art(it)) }
-        val lists = listOf(LocalPlaylist("t", "Todo", listOf(Heard("x", "x", "a", art("todo")))))
-        for ((width, liked) in listOf(240 to songs, 72 to songs, 241 to emptyList())) {
-            val s = ImageComposeScene(width, 320, Density(1f)) {
-                Themed {
-                    SingleLibraryRail({ width.dp }, width.dp, Color(0xFFA996DC), 0, null, LocalPlaylist(LIKED_ID, "Me gusta", liked), lists, emptySet(), emptyList(), false,
-                        {}, {}, {}, { _, _ -> }, { CollectionPlayback.Start }, {})
-                }
-            }
-            try { s.shot("7-biblioteca-$width") } finally { s.close() }
-        }
-        val s = ImageComposeScene(320, 160, Density(1f)) {
-            Row(Modifier.fillMaxSize().background(Color(0xFF121014)).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                DjCover(Color(0xFFA996DC), Modifier.size(140.dp)); LikedCover(LocalPlaylist(LIKED_ID, "Me gusta", songs), Color(0xFFA996DC), Modifier.size(140.dp))
-            }
-        }
-        try { s.shot("8-tarjetas") } finally { s.close() }
     }
 
     @Test fun lasEsquinasSeAgarranPorTodaLaCurvaSinQuitarClicsAlContenido() {

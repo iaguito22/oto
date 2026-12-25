@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,7 +38,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -61,7 +61,7 @@ class LibraryAndLyricsUiTest {
     @After fun clean() { scope.cancel(); dir.deleteRecursively() }
 
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16; Thread.sleep(1) } }
-    private fun ImageComposeScene.shot(name: String) { pass(600); File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+    private fun ImageComposeScene.shot(name: String) { pass(600); render(clock).capture(File(out, "$name.png")) }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         for (t in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) { sendPointerEvent(t, Offset(x, y)); pass(32) }
     }

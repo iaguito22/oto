@@ -16,7 +16,6 @@ import com.sun.net.httpserver.HttpServer
 import io.github.iaguito22.oto.desktop.ui.*
 import io.github.iaguito22.oto.dj.DjGenre
 import io.github.iaguito22.oto.dj.DjMode
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -48,10 +47,10 @@ class DjStageUiTest {
     private fun art(i: Int) = server?.let { "http://127.0.0.1:${it.address.port}/$i.jpg" }
 
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16 } }
-    private fun ImageComposeScene.shot(name: String) {
+    private fun ImageComposeScene.shot(name: String, settleMs: Long = 1200) {
         if (arts.isNotEmpty()) { pass(200); Thread.sleep(700) }
-        pass(1200)
-        File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        pass(settleMs)
+        render(clock).capture(File(out, "$name.png"))
     }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(32)
@@ -106,16 +105,9 @@ class DjStageUiTest {
             s.scene.shot("7-sin-musica")
             s.scene.click(110f, 238f); assertEquals("import", s.calls.last())
         } finally { s.scene.close() }
+        if (!CAPTURES) return
         val narrow = Stage(state(0).copy(empty = true), 360, 760)
         try { narrow.scene.shot("8-sin-musica-estrecho") } finally { narrow.scene.close() }
-    }
-
-    @Test fun cabeEnCualquierAncho() {
-        for ((name, w, st) in listOf(Triple("4-estrecho", 360, state().copy(active = true, playing = false, mode = DjMode.Adhd)),
-            Triple("5-ancho", 1000, state(5).copy(active = true, playing = true, genre = "Rock")), Triple("6-buscando", 498, state(0)))) {
-            val s = Stage(st, w, 760)
-            try { s.scene.shot(name) } finally { s.scene.close() }
-        }
     }
 
     @Test fun losBotonesNoTapanElDisco() {
@@ -123,7 +115,7 @@ class DjStageUiTest {
         for (density in listOf(1f, 1.25f)) for (w in listOf(320, 360, 430, 447, 448, 498, 560, 647, 648, 760, 1000, 1500)) {
             val s = Stage(long, w, 760, density)
             try {
-                s.scene.shot("en-marcha-$w-${(density * 100).toInt()}")
+                s.scene.shot("en-marcha-$w-${(density * 100).toInt()}", if (CAPTURES) 1200 else 400)
                 val width = (w - 48).dp
                 val size = djBoothSize(width, true)
                 // La cabina empieza bajo la fila del título; el disco, centrado en sus 208 dp de arriba.

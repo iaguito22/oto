@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -33,7 +34,8 @@ class YouTubeImportTest {
             prefs.addLikedAll(listOf(song("spotify")))
             val importer = Importer(prefs, scope)
             suspend fun run(vararg lists: SourceList): ImportState.Done {
-                importer.dismiss()
+                // «Hecho» se publica un instante antes de que acabe la tarea, y hasta entonces no se puede empezar otra.
+                withTimeout(10_000) { while (importer.state.value != ImportState.Idle) { importer.dismiss(); delay(1) } }
                 importer.start(lists.toList())
                 return withTimeout(10_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
             }

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.wallpaper
 
+import io.github.iaguito22.oto.desktop.capture
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +15,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -181,7 +181,7 @@ class WidgetsTest {
                     rememberVectorPainter(Icons.AutoMirrored.Rounded.VolumeUp))
                 Canvas(Modifier.fillMaxSize().background(Color(0xFF2A3550))) { drawViz(sc, false); drawFront(sc); drawClock(sc, sc.G!!, tm, st); drawControls(sc, sc.G!!, tm, st, ic) }
             }
-            File(out, "$name.png").writeBytes(scene.render().encodeToData(EncodedImageFormat.PNG)!!.bytes); scene.close()
+            scene.render().capture(File(out, "$name.png")); scene.close()
             val ids = st.hits.map { it.id }
             assertTrue("$name: $ids", ids.containsAll(listOf("prev", "play", "next", "like", "seek")))
             if (p.ctlVolumen && p.ctlEstilo != "vinilo") assertTrue("$name: $ids", "vol" in ids)

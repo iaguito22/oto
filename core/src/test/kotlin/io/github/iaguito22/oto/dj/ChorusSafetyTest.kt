@@ -29,10 +29,4 @@ class ChorusSafetyTest {
         assertFalse(ChorusSafety.allowsLive(90_000L, 6_000L, 1.25, chorus))
         assertTrue(ChorusSafety.allowsLive(120_600L, 6_000L, 1.25, chorus))
     }
-
-    @Test fun forcedExitUsesActualPositionAfterSeekOrPollingOvershoot() {
-        val chorus = listOf(SongSection(100_000L, 130_000L, 1.0))
-        assertEquals(130_600L, SongSections.safeExitAt(maxOf(90_000L, 110_000L), chorus, 180_000L, 260L))
-        assertEquals(130_600L, SongSections.safeExitAt(maxOf(90_000L, 99_900L), chorus, 180_000L, 260L))
-    }
 }

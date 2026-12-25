@@ -61,7 +61,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,7 +106,7 @@ class LibraryStartUiTest {
     private val player by lazy { DesktopPlayerConnection(prefs, Plays(File(dir, "plays")), YouTubeCatalog(File(dir, "dj")), LyricsStore(File(dir, "lyrics")), downloads, scope) }
 
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16; Thread.sleep(1) } }
-    private fun ImageComposeScene.shot(name: String) = File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+    private fun ImageComposeScene.shot(name: String) = render(clock).capture(File(out, "$name.png"))
     private fun ImageComposeScene.click(label: String) {
         val at = button(label).boundsInWindow.center
         for (t in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) { sendPointerEvent(t, at); pass(32) }
@@ -228,13 +227,14 @@ class LibraryStartUiTest {
                 assertFalse("título cortado a $w", layout.hasVisualOverflow)
                 val back = s.button("Volver al DJ").boundsInWindow
                 assertEquals("volver no se mueve", 15f, back.top / d, 1.1f)
-                for ((i, tab) in tabs.withIndex()) {
+                // Los textos y los interruptores no dependen del ancho: con uno basta.
+                if (CAPTURES || w == 330) for ((i, tab) in tabs.withIndex()) {
                     s.click(tab); s.shot("estudio-$size-${i + 1}")
                     val jargon = s.texts().filter { Regex("""\b(ON|OFF|IA|HPF|LPF|MDX|JSON)\b|(?i:stem|re-render|blend|swap|feedback|reverb\b)""").containsMatchIn(it) }
                     assertTrue("$tab: $jargon", jargon.isEmpty())
                 }
                 fun on(label: String) = s.button(label).config.getOrNull(SemanticsProperties.ToggleableState)
-                for (label in listOf("Repetir en bucle", "Oír los cambios al momento")) {
+                if (w == 330) for (label in listOf("Repetir en bucle", "Oír los cambios al momento")) {
                     val was = on(label); assertTrue(label, was != null)
                     s.click(label); assertEquals(label, if (was == ToggleableState.On) ToggleableState.Off else ToggleableState.On, on(label))
                     s.click(label); assertEquals(label, was, on(label))

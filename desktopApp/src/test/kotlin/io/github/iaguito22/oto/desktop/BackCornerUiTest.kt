@@ -48,7 +48,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Bitmap
-import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -84,7 +83,7 @@ class BackCornerUiTest {
     }
     private fun ImageComposeScene.shot(name: String): Image {
         val image = render(clock)
-        File(out, "$name.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        image.capture(File(out, "$name.png"))
         return image
     }
 
@@ -150,7 +149,7 @@ class BackCornerUiTest {
                 s.move(w / 2f, h - 4f)
                 val before = s.shot("$name-$screen")
                 val (left, top) = corner(before, density)
-                s.move(32 * density, 32 * density); s.shot("$name-$screen-raton")
+                if (CAPTURES) { s.move(32 * density, 32 * density); s.shot("$name-$screen-raton") }
                 s.click(18 * density, 32 * density); s.move(w / 2f, h - 4f)
                 val gone = changed(before, s.render(clock))
                 report.appendLine("$name $screen: izquierda=$left arriba=$top vuelve=${gone > .01f}")
@@ -175,6 +174,12 @@ class BackCornerUiTest {
                     continue
                 }
                 go(4); check("ajustes")
+                // Con otro ancho o escala bastan las tres composiciones distintas: página, colección y artista.
+                if (name != "normal") {
+                    open(LibraryJump(local = list)); check("lista")
+                    open(LibraryJump(artistId = "UC1", artistName = "Una artista")); check("artista")
+                    continue
+                }
                 go(5); check("cuenta")
                 go(3); check("descargas")
                 go(6); check("dj")
@@ -182,15 +187,13 @@ class BackCornerUiTest {
                 open(LibraryJump(local = list)); check("lista")
                 open(LibraryJump(item = AlbumItem(browseId = "MPRE1", playlistId = "OL1", title = "Un disco", artists = null, thumbnail = ""))); check("album")
                 open(LibraryJump(artistId = "UC1", artistName = "Una artista")); check("artista")
-                if (name == "normal") {
-                    // Las que solo se abren desde otra: aquí la ventana es tan alta que no hace falta desplazarse.
-                    go(4); s.click(300f, 363f); check("importar-spotify")
-                    go(4); s.click(300f, 418f); check("importar-youtube")
-                    go(4); s.click(300f, 1919f); check("extras")
-                    go(6); s.click(812f, 32f); check("estudio")
-                    go(1); s.click(130f, 264f); check("resumen")
-                    go(1); s.click(160f, 430f); check("hecho-con-lo-tuyo")
-                }
+                // Las que solo se abren desde otra: aquí la ventana es tan alta que no hace falta desplazarse.
+                go(4); s.click(300f, 363f); check("importar-spotify")
+                go(4); s.click(300f, 418f); check("importar-youtube")
+                go(4); s.click(300f, 1919f); check("extras")
+                go(6); s.click(812f, 32f); check("estudio")
+                go(1); s.click(130f, 264f); check("resumen")
+                go(1); s.click(160f, 430f); check("hecho-con-lo-tuyo")
             } finally { s.close() }
         }
         File(out, "medidas.txt").writeText(report.toString())

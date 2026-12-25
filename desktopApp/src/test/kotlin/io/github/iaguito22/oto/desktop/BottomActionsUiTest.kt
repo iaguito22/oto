@@ -49,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,7 +112,8 @@ class BottomActionsUiTest {
 
     /** La página [content] como en la ventana: cabecera de 64 dp y el dock, si lo hay, sobre los últimos 100. */
     private fun page(name: String, ready: String, pinned: List<String>, last: String, sizes: List<Size> = this.sizes, before: ImageComposeScene.(Size) -> Unit = {}, content: @Composable () -> Unit) {
-        for (size in sizes) for (dock in listOf(true, false)) {
+        // Sin dock solo cambia el límite de abajo: bastan un tamaño normal y uno bajo.
+        for (size in sizes) for (dock in if (size.name == "normal" || size.name == "baja") listOf(true, false) else listOf(true)) {
             val at = "$name-${size.name}${if (dock) "" else "-sin-dock"}"
             val s = ImageComposeScene((size.w * size.density).toInt(), (size.h * size.density).toInt(), Density(size.density)) {
                 MaterialTheme(darkColorScheme(primary = palette.primary), typography = OtoTypography) {
@@ -138,14 +138,14 @@ class BottomActionsUiTest {
                     val b = bottom(label)
                     if (b == null || b > limit + 1) problems += "$at: «$label» acaba en $b y el límite es $limit ($whenever)"
                 }
-                fun shot(n: String) = File(out, "$n.png").writeBytes(s.render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                fun shot(n: String) = s.render(clock).capture(File(out, "$n.png"))
                 shot(at)
                 pinned.forEach { check(it, "nada más abrir") }
                 val wheel = Offset(size.w * size.density / 2, 125 * size.density)
                 s.sendPointerEvent(PointerEventType.Move, wheel)
-                repeat(40) { s.sendPointerEvent(PointerEventType.Scroll, wheel, scrollDelta = Offset(0f, 4f)); s.pass(48) }
                 // La rueda avanza según el alto de la lista: en la ventana baja hacen falta más pasos.
-                for (i in 1..160) { if ((bottom(last) ?: Float.MAX_VALUE) <= limit + 1) break; s.sendPointerEvent(PointerEventType.Scroll, wheel, scrollDelta = Offset(0f, 4f)); s.pass(48) }
+                for (i in 1..200) { if ((bottom(last) ?: Float.MAX_VALUE) <= limit + 1) break; s.sendPointerEvent(PointerEventType.Scroll, wheel, scrollDelta = Offset(0f, 4f)); s.pass(48) }
+                repeat(8) { s.sendPointerEvent(PointerEventType.Scroll, wheel, scrollDelta = Offset(0f, 4f)); s.pass(48) }
                 s.pass(700)
                 shot("$at-final")
                 check(last, "al final")
@@ -183,6 +183,8 @@ class BottomActionsUiTest {
             p.fromLink("hola"); p.settled()
             page("$origin-1-error", "enlace de una lista", emptyList(), lastOfSource) { pane(p, ImportState.Idle) }
         }
+        // Desde aquí la página es la misma para los dos orígenes.
+        if (youtube) return done()
         picker().let { p ->
             p.fromExport { export }; p.settled()
             page("$origin-2-elegir", "Importar (14)", listOf("Importar (14)", "Atrás"), "Mi lista 14") { pane(p, ImportState.Idle) }
@@ -198,5 +200,5 @@ class BottomActionsUiTest {
     }
 
     @Test fun everySpotifyStepStaysAboveTheDock() = importing("spotify", false, ImportSource.Spotify)
-    @Test fun everyYouTubeStepStaysAboveTheDock() = importing("youtube", true, ImportSource.YouTube)
+    @Test fun theYouTubeStartStaysAboveTheDock() = importing("youtube", true, ImportSource.YouTube)
 }

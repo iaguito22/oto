@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +15,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,7 +58,7 @@ class ResourceCostTest {
             try {
                 var t = 0L
                 repeat(60) { t += 16_000_000L; scene.render(t) }
-                File(out, "ajustes-$width.png").writeBytes(scene.render(t).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                scene.render(t).capture(File(out, "ajustes-$width.png"))
                 // Encima de los símbolos de la primera fila (a la derecha del título): la ayuda no se queda con el clic.
                 val at = Offset(200f, 32f)
                 scene.sendPointerEvent(PointerEventType.Move, at)

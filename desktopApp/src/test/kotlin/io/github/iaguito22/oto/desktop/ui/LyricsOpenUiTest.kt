@@ -49,7 +49,7 @@ class LyricsOpenUiTest {
         val prefs = Prefs(PreferenceDataStoreFactory.create(scope = job) { File(dir, "p.preferences_pb") }, vault = LibraryVault(File(dir, "copias")))
         val lines = List(40) { i -> (firstAt + i * 4_000L).let { Line(it, it + 3_800, listOf(Word(it, it + 3_800, "Frase", space = false))) } }
         val store = LyricsStore(File(dir, "letras")) { _, _ -> LyricsSource.Fetched(Lyrics.Missing, final = true) }
-        // Tiempo simulado: las esperas de la cascada y los fotogramas avanzan juntos, vaya como vaya el PC. La primera pasada
+        // Tiempo simulado: las esperas de la cascada y los fotogramas avanzan juntos, vaya como vaya el PC. La primera de todas
         // solo calienta, porque en frío componer la letra tarda más que el rato en que las líneas entran en cascada.
         fun play(): List<Pair<Long, IntArray>> {
             val time = TestCoroutineScheduler()
@@ -69,7 +69,7 @@ class LyricsOpenUiTest {
             } finally { scene.close() }
         }
         try {
-            play()
+            if (!warm) { play(); warm = true }
             val frames = play()
             // Las frases, por las franjas con texto del último fotograma.
             val last = frames.last().second; val bands = ArrayList<IntRange>(); var from = -1
@@ -90,5 +90,5 @@ class LyricsOpenUiTest {
         IntArray(HEIGHT) { y -> var m = 0; for (x in 0 until WIDTH) m = maxOf(m, px[(y * WIDTH + x) * 4 + 1].toInt() and 255); m }
     }
 
-    private companion object { const val WIDTH = 420; const val HEIGHT = 640 }
+    private companion object { const val WIDTH = 420; const val HEIGHT = 640; var warm = false }
 }

@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +14,6 @@ import androidx.compose.ui.unit.Density
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.desktop.wallpaper.WallpaperStore
 import io.github.iaguito22.oto.desktop.wallpaper.wallpaperSupported
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,7 +30,7 @@ class ExtrasSpaceUiTest {
 
     private fun ImageComposeScene.shot(name: String) {
         render(System.nanoTime())
-        File(out, "$name.png").writeBytes(render(System.nanoTime() + 1_000_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        render(System.nanoTime() + 1_000_000_000L).capture(File(out, "$name.png"))
     }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         sendPointerEvent(PointerEventType.Move, Offset(x, y)); sendPointerEvent(PointerEventType.Press, Offset(x, y)); sendPointerEvent(PointerEventType.Release, Offset(x, y))

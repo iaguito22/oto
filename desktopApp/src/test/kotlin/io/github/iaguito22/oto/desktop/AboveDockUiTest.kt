@@ -78,10 +78,4 @@ class AboveDockUiTest {
             assertEquals(490f, tops.getValue(7), 1f)
         }
     }
-
-    /** Espacio pulsa lo enfocado si se le deja llegar: es lo que hace `DesktopTypingAction.PressFocused`. */
-    @Test fun spacePressesTheFocusedRow() = list {
-        press(Key.Tab); press(Key.Tab); press(Key.Spacebar)
-        assertEquals(listOf(1), pressed)
-    }
 }

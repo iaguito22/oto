@@ -22,7 +22,6 @@ import io.github.iaguito22.oto.dj.MixPrepProgress
 import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.playback.NowPlaying
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.skia.EncodedImageFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,7 +53,7 @@ class VerticalPlayerUiTest {
             var clock = 0L
             repeat(60) { clock += 16_000_000L; scene.render(clock) }
             val name = "$form-${w}x$h-${(density * 100).toInt()}-${if (now.id == null) "vacio" else if (mixing) "mezclando" else percent?.let { "preparando" } ?: "normal"}${if (pin) "-chincheta" else ""}"
-            File(out, "$name.png").writeBytes(scene.render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            scene.render(clock).capture(File(out, "$name.png"))
             check(scene)
         } finally { scene.close() }
     }

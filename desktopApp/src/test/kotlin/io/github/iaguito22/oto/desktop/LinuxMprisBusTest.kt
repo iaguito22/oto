@@ -6,6 +6,7 @@ import org.freedesktop.dbus.bin.EmbeddedDBusDaemon
 import org.freedesktop.dbus.connections.impl.DBusConnection
 import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.connections.transports.TransportBuilder.SaslAuthMode
+import org.freedesktop.dbus.exceptions.DBusException
 import org.freedesktop.dbus.interfaces.DBus
 import org.freedesktop.dbus.interfaces.Introspectable
 import org.freedesktop.dbus.interfaces.Properties
@@ -61,8 +62,14 @@ class LinuxMprisBusTest {
         runCatching { daemon.close() }
     }
 
-    private fun client(): DBusConnection = DBusConnectionBuilder.forAddress(address).withShared(false).also(anonymous).build().also { opened += it }
-    private fun publish(source: MprisSource) = LinuxMpris.connect(source, address, anonymous).also { opened += it }
+    /** El bus embebido a veces corta una conexión recién abierta (fallaba 4 de cada 10 pasadas): solo se reintenta conectar. */
+    private fun <T : AutoCloseable> connect(open: () -> T): T {
+        var last: DBusException? = null
+        repeat(10) { try { return open().also { opened += it } } catch (e: DBusException) { last = e; Thread.sleep(100) } }
+        throw last!!
+    }
+    private fun client(): DBusConnection = connect { DBusConnectionBuilder.forAddress(address).withShared(false).also(anonymous).build() }
+    private fun publish(source: MprisSource) = connect { LinuxMpris.connect(source, address, anonymous) }
 
     @Test
     fun publishesNamePropertiesAndMetadata() {

@@ -49,24 +49,26 @@ internal object JavaMode {
      * El turno de Oto (`desktop.lock`) con las opciones buenas, o null si este proceso tiene que acabar: ya había un Oto
      * abierto, o sigue el relanzado. Primero se mira si hay otro, para que abrir Oto dos veces no arranque Java dos veces.
      */
-    fun start(saver: Boolean, args: Array<String>, acquire: () -> AutoCloseable?): AutoCloseable? {
+    fun start(saver: Boolean, args: Array<String>, failsWithinMs: Long = FAILS_WITHIN_MS, acquire: () -> AutoCloseable?): AutoCloseable? {
         started = saver
         val instance = acquire() ?: return null
         val exe = launcher
         if (exe == null || !needed(saver)) return instance
         instance.close()
-        return if (relaunched(saver, exe, args)) null else acquire()
+        return if (relaunched(saver, exe, args, failsWithinMs = failsWithinMs)) null else acquire()
     }
 
+    private const val FAILS_WITHIN_MS = 1_500L
+
     /** Verdadero si se ha lanzado otro Oto con las opciones buenas y este tiene que acabar. */
-    fun relaunched(saver: Boolean, launcher: String, args: Array<String> = emptyArray(), current: String? = System.getenv(ENV)): Boolean = runCatching {
+    fun relaunched(saver: Boolean, launcher: String, args: Array<String> = emptyArray(), current: String? = System.getenv(ENV), failsWithinMs: Long = FAILS_WITHIN_MS): Boolean = runCatching {
         val process = ProcessBuilder(launcher, *args).inheritIO().apply {
             put(environment(), wanted(current, saver))
             environment()[RELAUNCHED] = "1"
         }.start()
         allowFront(process.pid())
         // Si las opciones no valieran, Java se cierra al momento con error: mejor abrir Oto con las que hay.
-        !(process.waitFor(1_500, TimeUnit.MILLISECONDS) && process.exitValue() != 0)
+        !(process.waitFor(failsWithinMs, TimeUnit.MILLISECONDS) && process.exitValue() != 0)
     }.onFailure {
         val msg = "No se pudo relanzar Oto con las opciones de Java de «Ahorro de RAM»"
         // JavaMode corre antes de ErrorLog.install() / Timber.plant(...), así que dejamos rastro en stderr.

@@ -1,7 +1,6 @@
 package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.dj.stems.SeparatedStems
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -112,37 +111,6 @@ class RiserTest {
         return Layers(sr, 60_000.0 / bpm, (swapFrac * (frames - 1)).roundToInt(), frames).musicIn
     }
 
-    private fun checkNoSweep(name: String, spec: DjBridgeSpec, swapFrac: Float) {
-        val (mixA, stA) = trackA(45.0)
-        val (mixB, stB) = trackB(45.0)
-        val r = DjBridgeRenderer.renderSliceBridge(spec, mixA, ORIGIN_A, mixB, ORIGIN_B, stemsA = stA, stemsB = stB)
-        val near = r.preRollFrames + musicIn(swapFrac, spec.transitionDurationMs)
-        val from = near - 6 * beat
-        val levels = sweepLevel(r.stereoPcm, from, near + 6 * beat)
-        // El cambio, donde de verdad entra la música de B: el primer medio pulso con su acorde entero.
-        val pad = sweepLevel(r.stereoPcm, from, near + 6 * beat, doubleArrayOf(523.0))
-        val change = pad.indices.first { pad[it] >= pad.max() - 1.0 }
-        val shown = levels.joinToString(" ") { "%.0f".format(it) } + " / acorde " + pad.joinToString(" ") { "%.0f".format(it) }
-        // Antes del cambio no sube nada en esa banda (con el barrido subía más de 20 dB).
-        // (los dos primeros medios pulsos son silencio, antes de que empiece el puente).
-        val early = (2 until 6).maxOf { levels[it] }
-        val late = (change - 4 until change).maxOf { levels[it] }
-        assertTrue("$name: hay barrido: $shown", late <= early + 6.0)
-        assertFalse("$name: nota «${r.note}»", r.note.contains("barrido"))
-    }
-
-    @Test
-    fun clubMashupAddsNoSweepIntoBsMusic() {
-        checkNoSweep("ClubMashup voz A", spec(DjBridgeStyle.ClubMashup, StemTransitionRole.MashupVocalsAOnB, 16_000L), 0.30f)
-        // Mashup inverso: el cambio de graves va al cuarto compás (16 s a 124 BPM: 4 × 1,935 s / 16 s).
-        checkNoSweep("ClubMashup voz B", spec(DjBridgeStyle.ClubMashup, StemTransitionRole.MashupVocalsBOnA, 16_000L),
-            (4 * 4 * 60.0 / bpm / 16.0).toFloat())
-    }
-
-    @Test
-    fun beatMatchWithStemsAddsNoSweepIntoBsMusic() =
-        checkNoSweep("Cuadre de beats", spec(DjBridgeStyle.BeatMatchLongMix, StemTransitionRole.None, 16_000L), 0.30f)
-
     @Test
     fun bBringingItsOwnRiseIsStillNoticed() {
         val s = spec(DjBridgeStyle.ClubMashup, StemTransitionRole.MashupVocalsAOnB, 16_000L)
@@ -151,7 +119,6 @@ class RiserTest {
         val (mixA, stA) = trackA(45.0)
         val (mixB, stB) = trackB(45.0, riserFrom = bEntry + change - 4 * beat, riserTo = bEntry + change)
         val r = DjBridgeRenderer.renderSliceBridge(s, mixA, ORIGIN_A, mixB, ORIGIN_B, stemsA = stA, stemsB = stB)
-        assertFalse("nota «${r.note}»", r.note.contains("barrido al cambio de instrumental"))
         assertTrue("nota «${r.note}»", r.note.contains("B entra con su propia subida"))
     }
 

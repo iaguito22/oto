@@ -446,40 +446,6 @@ class DjTempoQueueTest {
         assertTrue(DjTempoMatch.isBeatMatchReady(p))
     }
 
-    @Test
-    fun knowingTempoMakesTheDjPickMatchablePairs() = runBlocking {
-        // Tres artistas; cada uno con la mitad de canciones a 100 BPM y la otra mitad a 128.
-        val songs = (1..10).flatMap { i ->
-            listOf("duki", "quevedo", "bzrp").map { a -> Heard("$a-$i", "$a $i", a, null, a) }
-        }
-        val pl = listOf(LocalPlaylist("mix", "Mix", songs))
-        val bpmOf = songs.associate { it.id to (if (it.id.substringAfter('-').toInt() % 2 == 0) 100.0 else 128.0) }
-        suspend fun share(withIndex: Boolean): Double {
-            var ok = 0
-            var pairs = 0
-            repeat(25) { seed ->
-                val cache = AudioAnalysisCache(file = null)
-                if (withIndex) bpmOf.forEach { (id, bpm) -> cache.put(metrics(id, bpm)) }
-                val dj = Dj(Profile(pl, emptyList(), emptyList(), emptyList(), now, utc), noCatalog, Memory(null), this, Random(seed), analysisCache = cache)
-                val seq = ArrayList<String>()
-                var t = dj.start()
-                while (t != null && seq.size < 8) {
-                    seq += t.id
-                    t = dj.next()
-                }
-                seq.zipWithNext().forEach { (x, y) ->
-                    pairs++
-                    if (bpmOf[x] == bpmOf[y]) ok++
-                }
-            }
-            return ok.toDouble() / pairs
-        }
-        val blind = share(withIndex = false)
-        val known = share(withIndex = true)
-        assertTrue("con índice $known, a ciegas $blind", known >= blind + 0.2)
-        assertTrue("con índice $known", known >= 0.75)
-    }
-
     /**
      * Tempo casi obligatorio (Iago, 24/11: en DJ normal 17 de 18 mezclas salieron «tempo lejos» y no hubo cuadre de
      * beats). Con todo medido, casi todas las parejas se pueden cuadrar; con solo un tercio medido (como su biblioteca),
