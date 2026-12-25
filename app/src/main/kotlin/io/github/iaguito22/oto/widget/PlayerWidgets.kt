@@ -117,7 +117,7 @@ internal class PlayerWidgets(private val app: OtoApp) {
         val id = shown.id
         val song = if (app.player.mirrored && id != null) {
             WidgetSong(Heard(id, shown.title, shown.artist, shown.artwork, shown.artists.firstOrNull()?.second), shown.playing)
-        } else local.value ?: withContext(Dispatchers.IO) { PlaybackResume.read(PlaybackResume.file(app.filesDir)) }?.current?.let { WidgetSong(it, playing = false) }
+        } else local.value ?: withContext(Dispatchers.IO) { PlaybackResume.readWithPosition(app.filesDir) }?.current?.let { WidgetSong(it, playing = false) }
         return song?.copy(liked = song.song.id in app.prefs.likedIds.first())
     }
 

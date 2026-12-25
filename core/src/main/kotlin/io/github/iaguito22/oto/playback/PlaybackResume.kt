@@ -31,10 +31,38 @@ data class ResumeState(
     val auto: Set<String> = emptySet(),
 ) {
     val current: Heard? get() = songs.getOrNull(index)
+
+    /** Posición ligera para [PlaybackResume.positionFile] (sin reescribir toda la cola). */
+    fun position(): ResumePosition? = current?.id?.takeIf { it.isNotBlank() }?.let {
+        ResumePosition(id = it, index = index, positionMs = positionMs.coerceAtLeast(0L), durationMs = durationMs.coerceAtLeast(0L))
+    }
+
+    /** True si solo cambian canción actual, minuto o duración (lo que va en `playback-position.json`). */
+    fun sameStructureAs(other: ResumeState): Boolean =
+        shuffle == other.shuffle &&
+            repeatMode == other.repeatMode &&
+            radioSeed == other.radioSeed &&
+            djMode == other.djMode &&
+            djGenre == other.djGenre &&
+            listId == other.listId &&
+            source == other.source &&
+            original == other.original &&
+            manual == other.manual &&
+            auto == other.auto &&
+            songs == other.songs
 }
+
+/** Parte ligera de [ResumeState] (~64 B): evita reescribir toda la cola en cada cambio de canción o pausa. */
+data class ResumePosition(
+    val id: String,
+    val index: Int,
+    val positionMs: Long,
+    val durationMs: Long = 0L,
+)
 
 object PlaybackResume {
     fun file(dir: File) = File(dir, "playback-resume.json")
+    fun positionFile(dir: File) = File(dir, "playback-position.json")
 
     fun window(songs: List<Heard>, index: Int): Pair<List<Heard>, Int> =
         songs to index.coerceIn(0, songs.lastIndex.coerceAtLeast(0))
@@ -101,6 +129,78 @@ object PlaybackResume {
 
     /** Se escribe aparte y luego se pone en su sitio de una vez: un cierre a medias no deja el archivo roto. */
     fun write(file: File, state: ResumeState) {
-        runCatching { writeAtomically(file) { it.writeText(encode(state)) } }
+        writeChecked(file, state)
+    }
+
+    private fun writeChecked(file: File, state: ResumeState): Boolean =
+        runCatching { writeAtomically(file) { it.writeText(encode(state)) } }.isSuccess
+
+    fun encodePosition(position: ResumePosition): String = JSONObject().apply {
+        put("id", position.id)
+        put("index", position.index)
+        put("position", position.positionMs.coerceAtLeast(0L))
+        if (position.durationMs > 0L) put("duration", position.durationMs)
+    }.toString()
+
+    fun decodePosition(text: String): ResumePosition? = runCatching {
+        val o = JSONObject(text)
+        val id = o.optString("id")
+        if (id.isEmpty() || !o.has("index") || !o.has("position")) return@runCatching null
+        val index = o.optInt("index", -1)
+        if (index < 0) return@runCatching null
+        ResumePosition(
+            id = id,
+            index = index,
+            positionMs = o.optLong("position", 0L).coerceAtLeast(0L),
+            durationMs = o.optLong("duration", 0L).coerceAtLeast(0L),
+        )
+    }.getOrNull()
+
+    fun readPosition(file: File): ResumePosition? =
+        runCatching { file.takeIf { it.isFile }?.readText() }.getOrNull()?.let(::decodePosition)
+
+    fun writePosition(file: File, position: ResumePosition) {
+        runCatching { writeAtomically(file) { it.writeText(encodePosition(position)) } }
+    }
+
+    /**
+     * Aplica [position] sobre [state] solo si `index` e `id` coinciden con la cola guardada; si no, o si falta/está
+     * corrupta, devuelve [state] tal cual (fallback seguro y compatible con `playback-position.json` de la 2.5.0).
+     */
+    fun applyPosition(state: ResumeState, position: ResumePosition?): ResumeState {
+        if (position == null) return state
+        val idx = position.index
+        if (idx !in state.songs.indices || state.songs[idx].id != position.id) return state
+        val duration = if (position.durationMs > 0L) position.durationMs
+        else if (idx == state.index) state.durationMs
+        else 0L
+        return state.copy(index = idx, positionMs = position.positionMs.coerceAtLeast(0L), durationMs = duration)
+    }
+
+    fun readWithPosition(dir: File): ResumeState? =
+        readWithPosition(file(dir), positionFile(dir))
+
+    fun readWithPosition(resumeFile: File, positionFile: File): ResumeState? {
+        val saved = read(resumeFile) ?: return null
+        return applyPosition(saved, readPosition(positionFile))
+    }
+
+    /**
+     * Guarda la cola completa en [resumeFile] solo cuando cambia su estructura (canciones, orden, aleatorio, repetición,
+     * origen, radio o DJ). En cambios de canción, duración o minuto solo actualiza [positionFile] (~64 B).
+     * Devuelve el último estado cuya cola quedó escrita en [resumeFile].
+     */
+    fun saveSplit(
+        resumeFile: File,
+        positionFile: File,
+        state: ResumeState,
+        previous: ResumeState?,
+    ): ResumeState? {
+        val needsFull = previous?.sameStructureAs(state) != true || !resumeFile.isFile
+        val saved = if (needsFull) {
+            if (writeChecked(resumeFile, state)) state else previous
+        } else previous
+        state.position()?.let { writePosition(positionFile, it) }
+        return saved
     }
 }
