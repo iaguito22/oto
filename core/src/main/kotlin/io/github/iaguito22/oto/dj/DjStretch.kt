@@ -165,18 +165,38 @@ internal object DjStretch {
         }
         /** El cuadro de [xs] (sumadas) que empieza en la trama [from] de la fuente. */
         fun analyse(xs: List<FloatArray>, from: Int, into: Spec) {
+            val count = xs.size
             for (k in 0 until size) {
                 val s = from + k
                 var l = 0f; var r = 0f
-                if (s in 0 until n) for (x in xs) { l += x[s * 2]; r += x[s * 2 + 1] }
-                re[k] = l * w[k]; im[k] = r * w[k]
+                if (s in 0 until n) {
+                    val idx = s * 2
+                    for (j in 0 until count) {
+                        val x = xs[j]
+                        l += x[idx]; r += x[idx + 1]
+                    }
+                }
+                val wk = w[k]
+                re[k] = l * wk; im[k] = r * wk
+            }
+            split(into)
+        }
+        /** El cuadro de una sola fuente [x] que empieza en la trama [from]. */
+        fun analyseOne(x: FloatArray, from: Int, into: Spec) {
+            for (k in 0 until size) {
+                val s = from + k
+                if (s in 0 until n) {
+                    val idx = s * 2
+                    val wk = w[k]
+                    re[k] = x[idx] * wk; im[k] = x[idx + 1] * wk
+                } else {
+                    re[k] = 0.0; im[k] = 0.0
+                }
             }
             split(into)
         }
 
         val parts = sources.map { Spec(bins) }
-        val alone = sources.map { listOf(it) }
-        val single = sources.size == 1
         var cur = Spec(bins); var prev = Spec(bins); val back = Spec(bins)
         var theta = DoubleArray(bins); var next = DoubleArray(bins)
         val mag = DoubleArray(bins)
@@ -215,13 +235,17 @@ internal object DjStretch {
             before1 = c
             if (follow && !turned) {
                 // Sin giros que deshacer: la canción tal cual, sin pasar por el espectro.
-                for ((x, out) in sources.zip(outs)) for (k in 0 until size) {
-                    val o = o0 + k
-                    if (o !in 0 until outFrames) continue
-                    val at = map.at(o)
-                    val g = (w[k] * w[k] * norm).toFloat()
-                    out[o * 2] += read(x, at, 0) * g
-                    out[o * 2 + 1] += read(x, at, 1) * g
+                for (i in sources.indices) {
+                    val x = sources[i]
+                    val out = outs[i]
+                    for (k in 0 until size) {
+                        val o = o0 + k
+                        if (o !in 0 until outFrames) continue
+                        val at = map.at(o)
+                        val g = (w[k] * w[k] * norm).toFloat()
+                        out[o * 2] += read(x, at, 0) * g
+                        out[o * 2 + 1] += read(x, at, 1) * g
+                    }
                 }
             } else {
                 if (follow) {
@@ -232,19 +256,20 @@ internal object DjStretch {
                         if (theta[b] != 0.0) any = true
                     }
                     turned = any
-                    for ((i, x) in sources.withIndex()) {
+                    for (i in sources.indices) {
+                        val x = sources[i]
                         for (k in 0 until size) { val at = map.at(o0 + k); re[k] = read(x, at, 0) * w[k]; im[k] = read(x, at, 1) * w[k] }
                         split(parts[i])
                     }
                 } else {
-                    for (i in sources.indices) analyse(alone[i], c - half, parts[i])
+                    for (i in sources.indices) analyseOne(sources[i], c - half, parts[i])
                     if (steady) {
                         // Dentro de un golpe: a 1×, los giros se quedan como están.
                         cur.clear()
-                        for (p in parts) cur.add(p)
+                        for (i in parts.indices) cur.add(parts[i])
                     } else if (!first) {
                         cur.clear()
-                        for (p in parts) cur.add(p)
+                        for (i in parts.indices) cur.add(parts[i])
                         analyse(sources, c - hop - half, back)
                         for (b in 0 until bins) mag[b] = cur.power(b)
                         regions(mag, peakOf)
@@ -269,7 +294,8 @@ internal object DjStretch {
                     if (turned) map.hits[hit].let { land(it.src, it.kick) }
                     hit++
                 }
-                for ((i, p) in parts.withIndex()) {
+                for (i in parts.indices) {
+                    val p = parts[i]
                     val out = outs[i]
                     var angle = 0.0; var cs = 1.0; var sn = 0.0
                     for (b in 0 until bins) {
@@ -295,7 +321,15 @@ internal object DjStretch {
                 }
             }
             // La fase siguiente se mide desde el cuadro de la fuente que de verdad sonó en este.
-            if (follow || first || !single) analyse(sources, c - half, prev) else { val s = prev; prev = cur; cur = s }
+            // Por linealidad de la FFT, la suma de parts ya coincide con el espectro de la suma de sources.
+            if (follow) {
+                analyse(sources, c - half, prev)
+            } else if (first) {
+                prev.clear()
+                for (i in parts.indices) prev.add(parts[i])
+            } else {
+                val s = prev; prev = cur; cur = s
+            }
             first = false
             center += hop
         }
@@ -309,23 +343,55 @@ internal object DjStretch {
         if (n < 10) return emptyList()
         val flux = DoubleArray(n)
         val low = DoubleArray(n)
-        val e = DoubleArray(n)
-        for ((band, range) in listOf(30.0 to 140.0, 140.0 to 1_200.0, 1_200.0 to 5_000.0, 5_000.0 to 14_000.0).withIndex()) {
-            val top = Biquad.lowpass(range.second, sr); val bottom = Biquad.lowpass(range.first, sr)
-            for (k in 0 until n) {
-                var sum = 0.0
-                for (i in k * hop until (k + 1) * hop) {
-                    var m = 0f
-                    for (x in xs) m += x[i * 2] + x[i * 2 + 1]
-                    val v = top.processSample(m * 0.5) - bottom.processSample(m * 0.5)
-                    sum += v * v
+        // Cuatro bandas contiguas (30–140, 140–1200, 1200–5000, 5000–14000 Hz) con 5 paso-bajo en una sola pasada.
+        val lp0 = Biquad.lowpass(30.0, sr)
+        val lp1 = Biquad.lowpass(140.0, sr)
+        val lp2 = Biquad.lowpass(1_200.0, sr)
+        val lp3 = Biquad.lowpass(5_000.0, sr)
+        val lp4 = Biquad.lowpass(14_000.0, sr)
+        val e0 = DoubleArray(n)
+        val e1 = DoubleArray(n)
+        val e2 = DoubleArray(n)
+        val e3 = DoubleArray(n)
+        val invHop = 1.0 / hop
+        val count = xs.size
+        var tot0 = 0.0; var tot1 = 0.0; var tot2 = 0.0; var tot3 = 0.0
+        for (k in 0 until n) {
+            var s0 = 0.0; var s1 = 0.0; var s2 = 0.0; var s3 = 0.0
+            val start = k * hop
+            val end = start + hop
+            for (i in start until end) {
+                var m = 0f
+                val idx = i * 2
+                for (j in 0 until count) {
+                    val x = xs[j]
+                    m += x[idx] + x[idx + 1]
                 }
-                e[k] = sum / hop
+                val sample = m * 0.5
+                val y0 = lp0.processSample(sample)
+                val y1 = lp1.processSample(sample)
+                val y2 = lp2.processSample(sample)
+                val y3 = lp3.processSample(sample)
+                val y4 = lp4.processSample(sample)
+                val v0 = y1 - y0; s0 += v0 * v0
+                val v1 = y2 - y1; s1 += v1 * v1
+                val v2 = y3 - y2; s2 += v2 * v2
+                val v3 = y4 - y3; s3 += v3 * v3
             }
-            val mean = e.average() + 1e-12
+            val a0 = s0 * invHop; e0[k] = a0; tot0 += a0
+            val a1 = s1 * invHop; e1[k] = a1; tot1 += a1
+            val a2 = s2 * invHop; e2[k] = a2; tot2 += a2
+            val a3 = s3 * invHop; e3[k] = a3; tot3 += a3
+        }
+        val bands = arrayOf(e0, e1, e2, e3)
+        val means = doubleArrayOf(tot0 / n + 1e-12, tot1 / n + 1e-12, tot2 / n + 1e-12, tot3 / n + 1e-12)
+        for (band in 0 until 4) {
+            val e = bands[band]
+            val mean = means[band]
+            val floor = 0.02 * mean
             for (k in 3 until n) {
                 val was = (e[k - 1] + e[k - 2] + e[k - 3]) / 3
-                val up = max(0.0, ln((e[k] + 0.02 * mean) / (was + 0.02 * mean))) * min(1.0, e[k] / mean)
+                val up = max(0.0, ln((e[k] + floor) / (was + floor))) * min(1.0, e[k] / mean)
                 flux[k] += up
                 if (band == 0) low[k] = up
             }
