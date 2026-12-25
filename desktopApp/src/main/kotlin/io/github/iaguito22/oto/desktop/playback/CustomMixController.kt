@@ -775,7 +775,6 @@ internal class CustomMixController(
         synchronized(sliceCache) { sliceCache[key]?.let { return it } }
         val decoded = DesktopSliceDecoder.decodeWindow(track.file, qFrom, qTo) ?: return null
         synchronized(sliceCache) {
-            if (sliceCache.size >= 8) sliceCache.remove(sliceCache.keys.first())
             sliceCache[key] = decoded
         }
         return decoded
@@ -789,7 +788,6 @@ internal class CustomMixController(
         val st = player.studioStemSeparator.separate(slice.stereoPcm, slice.sampleRate, "studio_${trackId}_${qFrom}_${qTo}", timeoutMs = 60_000L)
             ?: return null
         synchronized(stemCache) {
-            if (stemCache.size >= 6) stemCache.remove(stemCache.keys.first())
             stemCache[key] = st
         }
         return st

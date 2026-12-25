@@ -334,7 +334,7 @@ private fun WallpaperPanel(accent: Color) {
             Toggle("Ahorro de energía (sin música casi no pinta)", p.ahorro, accent) { set { it.copy(ahorro = !it.ahorro) } }
             Toggle("No pintar si el escritorio está tapado (pantalla completa o ventana maximizada)", p.pausaCompleta, accent) { set { it.copy(pausaCompleta = !it.pausaCompleta) } }
             Note("Si sigue tapado un minuto, también libera su memoria (unos 200 MB). Al destaparlo tarda un instante en volver.")
-            PillButton("Restablecer todo", accent) { set { WallpaperSettings() } }
+            PillButton("Restablecer todo") { set { WallpaperSettings() } }
         }
     }
 }
@@ -440,7 +440,7 @@ private fun Chips(options: List<String>, selected: Int, accent: Color, onSelect:
 }
 
 @Composable
-private fun PillButton(label: String, accent: Color, onClick: () -> Unit) {
+private fun PillButton(label: String, onClick: () -> Unit) {
     Box(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .06f)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Text(label, style = OtoType.rowTitle, color = Color.White)
     }

@@ -248,22 +248,22 @@ class SmartMixAndAdhdTest {
 
     @Test
     fun trimmedMedianErrorMsRejectsBluetoothTimestampOutlierSpikes() {
-        org.junit.Assert.assertEquals(0L, Crossfade.trimmedMedianErrorMs(longArrayOf()))
-        org.junit.Assert.assertEquals(10L, Crossfade.trimmedMedianErrorMs(longArrayOf(8L, 9L, 80L, 10L, 11L)))
-        org.junit.Assert.assertEquals(-5L, Crossfade.trimmedMedianErrorMs(longArrayOf(-4L, -6L, 50L, -5L, -7L)))
+        assertEquals(0L, Crossfade.trimmedMedianErrorMs(longArrayOf()))
+        assertEquals(10L, Crossfade.trimmedMedianErrorMs(longArrayOf(8L, 9L, 80L, 10L, 11L)))
+        assertEquals(-5L, Crossfade.trimmedMedianErrorMs(longArrayOf(-4L, -6L, 50L, -5L, -7L)))
     }
 
     @Test
     fun swapDurationUsesTightWindowOnlyWhenPhaseDriftIsSmall() {
-        org.junit.Assert.assertEquals(24L, Crossfade.companionSwapMsFor(0L))
-        org.junit.Assert.assertEquals(24L, Crossfade.companionSwapMsFor(10L))
-        org.junit.Assert.assertEquals(24L, Crossfade.companionSwapMsFor(-10L))
-        org.junit.Assert.assertEquals(48L, Crossfade.companionSwapMsFor(11L))
-        org.junit.Assert.assertEquals(48L, Crossfade.companionSwapMsFor(-25L))
+        assertEquals(24L, Crossfade.companionSwapMsFor(0L))
+        assertEquals(24L, Crossfade.companionSwapMsFor(10L))
+        assertEquals(24L, Crossfade.companionSwapMsFor(-10L))
+        assertEquals(48L, Crossfade.companionSwapMsFor(11L))
+        assertEquals(48L, Crossfade.companionSwapMsFor(-25L))
         // Desfase grande (ya no se descarta la mezcla): relevo largo, entre 90 y 300 ms.
-        org.junit.Assert.assertEquals(90L, Crossfade.companionSwapMsFor(36L))
-        org.junit.Assert.assertEquals(150L, Crossfade.companionSwapMsFor(-60L))
-        org.junit.Assert.assertEquals(300L, Crossfade.companionSwapMsFor(149L))
+        assertEquals(90L, Crossfade.companionSwapMsFor(36L))
+        assertEquals(150L, Crossfade.companionSwapMsFor(-60L))
+        assertEquals(300L, Crossfade.companionSwapMsFor(149L))
     }
 
     private fun runSweepTone(sampleRate: Int, frames: Int, freqHz: Double, cutoffHz: Float): Double {

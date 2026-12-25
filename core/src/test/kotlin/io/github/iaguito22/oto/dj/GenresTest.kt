@@ -73,7 +73,7 @@ class GenresTest {
         assertEquals("R&B", GenreStore.family("R&B/Soul"))
         assertEquals("K-Pop", GenreStore.family("K-Pop"))
         assertEquals("Pop latino", GenreStore.family("Pop latino"))
-        assertEquals("Salsa y Tropical".let { "Latino" }, GenreStore.family("Salsa y Tropical"))
+        assertEquals("Latino", GenreStore.family("Salsa y Tropical"))
     }
 
     @Test
@@ -81,12 +81,7 @@ class GenresTest {
         val p = profile()
         val g = filled(p)
         val rock = g.top(p).first { it.name == "Rock" }
-        val catalog = object : Catalog {
-            override suspend fun artist(id: String) = null
-            override suspend fun songs(info: ArtistInfo) = emptyList<Track>()
-            override suspend fun radio(id: String) = emptyList<Track>()
-            override suspend fun find(name: String) = null
-        }
+        val catalog = EmptyCatalog
         val dj = Dj(p, catalog, Memory(null), this, Random(3), genre = rock, genreOf = { g.genreOf(it, p) })
         val picks = listOfNotNull(dj.start()) + (1..6).mapNotNull { dj.next() }
         val rockish = picks.count { g.genreOf(it, p) == "Rock" }
@@ -95,12 +90,7 @@ class GenresTest {
 
     @Test
     fun withAllGenresTheDjRarelyHopsBetweenGenres() = runBlocking {
-        val catalog = object : Catalog {
-            override suspend fun artist(id: String) = null
-            override suspend fun songs(info: ArtistInfo) = emptyList<Track>()
-            override suspend fun radio(id: String) = emptyList<Track>()
-            override suspend fun find(name: String) = null
-        }
+        val catalog = EmptyCatalog
         fun genreOf(t: Track) = when {
             t.title.startsWith("urb") -> "Urbano latino"
             t.title.startsWith("rock") || t.title == "mix rock" -> "Rock"
@@ -137,12 +127,7 @@ class GenresTest {
 
     @Test
     fun withAllGenresALongSessionStillChangesStyleNowAndThen() = runBlocking {
-        val catalog = object : Catalog {
-            override suspend fun artist(id: String) = null
-            override suspend fun songs(info: ArtistInfo) = emptyList<Track>()
-            override suspend fun radio(id: String) = emptyList<Track>()
-            override suspend fun find(name: String) = null
-        }
+        val catalog = EmptyCatalog
         fun genreOf(t: Track) = when {
             t.title.startsWith("urb") -> "Urbano latino"
             t.title.startsWith("rock") -> "Rock"
@@ -185,12 +170,7 @@ class GenresTest {
     @Test
     fun skippingTheTandaMovesAway() = runBlocking {
         val p = profile()
-        val catalog = object : Catalog {
-            override suspend fun artist(id: String) = null
-            override suspend fun songs(info: ArtistInfo) = emptyList<Track>()
-            override suspend fun radio(id: String) = emptyList<Track>()
-            override suspend fun find(name: String) = null
-        }
+        val catalog = EmptyCatalog
         val dj = Dj(
             p,
             catalog,

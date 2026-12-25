@@ -848,6 +848,7 @@ class DesktopAudioEngine(
                     playWithJavaSound(file, safeOffset)
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 if (isActive) {
                     _state.update { it.copy(playing = false, buffering = false) }
                     Timber.w(t, "Fallo en reproducción de escritorio")
@@ -1384,6 +1385,7 @@ class DesktopAudioEngine(
                             liveEndSourceMs >= armed.bridge.spec.preRollStartMs + BRIDGE_JOIN_MS &&
                             ringFill >= DjAlign.SYNC_TAP_SAMPLE_RATE * BRIDGE_JOIN_MS / 1000
                         ) {
+                            var bridgeFailed = false
                             val ok = runCatching { runArmedBridge(armed) }.getOrElse { err ->
                                 currentCoroutineContext().ensureActive()
                                 Timber.w(err, "Fallo ejecutando puente pre-renderizado; sigue reproducción normal")
@@ -1393,6 +1395,7 @@ class DesktopAudioEngine(
                                 armed.onBridgeFailed()
                                 // Si A ya estaba parado no hay nada que seguir: mejor un error visible que silencio «sonando».
                                 if (currentProcess !== proc) throw err
+                                bridgeFailed = true
                                 false
                             }
                             if (ok) {
@@ -1400,7 +1403,7 @@ class DesktopAudioEngine(
                                 break
                             }
                             if (!currentCoroutineContext().isActive || currentLine !== line) return
-                            if (armedBridge == null && armed.onBridgeComplete != armed.onBridgeFailed) {
+                            if (armedBridge == null && !bridgeFailed) {
                                 // Si terminó puente sin stream continuado, salimos limpio.
                                 break
                             }

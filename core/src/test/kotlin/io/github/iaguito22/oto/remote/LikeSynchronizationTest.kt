@@ -1,6 +1,5 @@
 package io.github.iaguito22.oto.remote
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.account.*
 import kotlinx.coroutines.*
@@ -8,19 +7,16 @@ import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 class LikeSynchronizationTest {
     private val song = Heard("song", "Canción", "Artista", null)
     private val other = Heard("other", "Otra", "Artista", null)
 
     private class Devices {
-        val dir = Files.createTempDirectory("oto-likes-sync").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        fun prefs(name: String) = Prefs(
-            PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"$name.preferences_pb")}),
-            PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"$name-lists.preferences_pb")}),
-        )
+        private val testPrefs = TestPrefs("oto-likes-sync")
+        val dir get() = testPrefs.dir
+        val scope get() = testPrefs.scope
+        fun prefs(name: String) = testPrefs.prefs(name)
         val a = prefs("a")
         val b = prefs("b")
         fun replica(prefs: Prefs, name: String) = LibraryReplica(prefs, File(dir,"$name.json"))
@@ -32,7 +28,7 @@ class LikeSynchronizationTest {
             assertEquals(a.liked.first(), b.liked.first())
             assertEquals(ra.digest(), rb.digest())
         }
-        suspend fun close() { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
+        suspend fun close() { testPrefs.closeAndJoin() }
     }
 
     @Test fun firstConnectionUnitesOtoLikesWithoutDuplicatesOrYoutubeHearts() = runBlocking {

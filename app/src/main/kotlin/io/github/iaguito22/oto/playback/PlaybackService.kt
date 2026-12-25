@@ -434,8 +434,7 @@ class PlaybackService : MediaLibraryService() {
             },
             onIncomingSliceNeeded = { id ->
                 if (wholeNextId == id && wholeNextJob?.isActive == true) {
-                    cancelWholeCurrent()
-                cancelWholeNext()
+                    cancelWholeNext()
                     MixLog.i("precarga: se para la descarga entera de $id (el puente lee su tramo)")
                 }
                 wholeNextParking.park(id)
@@ -626,6 +625,7 @@ class PlaybackService : MediaLibraryService() {
         writer?.cancel()
         wholeCurrentWriter?.cancel()
         wholeNextWriter?.cancel()
+        shortlistWriter?.cancel()
         lookaheadWriter?.cancel()
         crossfade.release()
         stemSeparator.close()
@@ -1535,7 +1535,6 @@ class PlaybackService : MediaLibraryService() {
                         return@launch
                     }
                 }
-                return@launch
             }
         }
     }
@@ -2846,7 +2845,7 @@ class PlaybackService : MediaLibraryService() {
         val pairIds = if (current != null && nextItem != null) current.mediaId to nextItem.mediaId else null
         // Solo la mezcla de ESTA pareja. No se borra al cambiar de canción o de cola: el relevo no la vuelve a mandar
         // si no cambia (y el aviso «Preparando la mezcla» desaparecía hasta el siguiente cambio de estado).
-        // El aviso de mezcla inteligente sigue el orden real de Media3, tambi?n en aleatorio.
+        // El aviso de mezcla inteligente sigue el orden real de Media3, también en aleatorio.
         val mixAllowed = current != null && nextItem != null && player.repeatMode != Player.REPEAT_MODE_ONE && smartMix &&
             mixNext(player.currentMediaItemIndex, player.nextMediaItemIndex)
         val mix = publishedMixUi(pairIds, mixAllowed, mixPublication.latest)
@@ -3194,8 +3193,8 @@ class PlaybackService : MediaLibraryService() {
             val isLocalApp = controller.packageName == packageName
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(LIKE)
-                .add(DJ_SKIP_CMD)
-                .add(DJ_FULL_ONCE_CMD)
+                .add(CAR_DJ_SKIP_CMD)
+                .add(CAR_DJ_FULL_ONCE_CMD)
                 .add(CAR_SHUFFLE_CMD)
                 .add(CAR_REPEAT_CMD)
                 .add(CAR_DJ_FROM_CURRENT_CMD)
@@ -3307,14 +3306,14 @@ class PlaybackService : MediaLibraryService() {
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                DJ_SKIP_CMD.customAction -> {
+                CAR_DJ_SKIP_CMD.customAction -> {
                     dj?.let { d ->
                         d.skipTanda()
                         replaceUpcomingDj(skipNow = true)
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                DJ_FULL_ONCE_CMD.customAction -> {
+                CAR_DJ_FULL_ONCE_CMD.customAction -> {
                     playFullOnceForCurrent()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -3568,8 +3567,6 @@ class PlaybackService : MediaLibraryService() {
         val DJ_MODE_CMD = SessionCommand(DJ_MODE_COMMAND, Bundle.EMPTY)
         val DJ_REACT_CMD = SessionCommand(DJ_REACT_COMMAND, Bundle.EMPTY)
         val DJ_GENRE_CMD = SessionCommand(DJ_GENRE_COMMAND, Bundle.EMPTY)
-        val DJ_SKIP_CMD = SessionCommand(DJ_SKIP_COMMAND, Bundle.EMPTY)
-        val DJ_FULL_ONCE_CMD = SessionCommand(DJ_FULL_ONCE_COMMAND, Bundle.EMPTY)
         val DJ_VETO_CMD = SessionCommand(DJ_VETO_COMMAND, Bundle.EMPTY)
         val DJ_START_FROM_CMD = SessionCommand(DJ_START_FROM_COMMAND, Bundle.EMPTY)
     }

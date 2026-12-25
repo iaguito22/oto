@@ -74,8 +74,8 @@ fun pickOutput(context: Context) {
 private val DEFAULT_OUTPUT = Output("Este móvil", R.drawable.ic_smartphone)
 
 /**
- * Dónde suena, en pequeño; tocarlo abre el panel del sistema para cambiarlo. Se vuelve a mirar cada segundo mientras
- * se ve: cambiar de salida en ese panel no avisa a la app.
+ * Dónde suena, en pequeño; tocarlo abre el panel del sistema para cambiarlo. Escucha cambios de dispositivos con
+ * `AudioDeviceCallback` y vuelve a comprobar cada 15 s por si el panel del sistema cambia la salida sin avisar.
  */
 @Composable
 fun OutputChip(modifier: Modifier = Modifier, active: Boolean = true) {

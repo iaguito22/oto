@@ -2,6 +2,8 @@ package io.github.iaguito22.oto.dj
 
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Una escucha: cuánto sonó una canción antes de pasar a otra ([ms] de [dur]). [dj]: con qué intención la puso el DJ,
@@ -56,7 +58,14 @@ class Plays(private val file: File) {
         snapshot = null
         if (list.size > MAX + MAX / 4) {
             list.subList(0, list.size - MAX).clear()
-            file.writeText(list.joinToString("") { encode(it) + "\n" })
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(list.joinToString("") { encode(it) + "\n" })
+            runCatching {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }.recoverCatching {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } else file.appendText(encode(p) + "\n")
     }
 

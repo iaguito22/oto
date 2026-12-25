@@ -26,7 +26,6 @@ class BridgeClockTest {
         val (click, clicks) = SweepProbe.worstClick(render { SweepProbe.clicks(it, seconds) }, outUntilMs)
         val r = render { SweepProbe.track(it, 0L, seconds) }
         val w = SweepProbe.worst(r, outUntilMs)
-        println("LETRA\t$name\tantes=${w.before.toInt()} ms\tahora=${w.now.toInt()} ms\tgolpes=${click.toInt()} ms ($clicks)\t(peor en ${w.atMs} ms, ${w.measured}/${w.total} medidas, ${r.clockA.frames.size}+${r.clockB.frames.size} puntos)")
         assertTrue("$name: solo ${w.measured} medidas de ${w.total}", w.measured >= w.total * 0.6)
         assertTrue("$name: ${w.now} ms de error en ${w.atMs} ms del puente", w.now < 50.0)
         assertTrue("$name: solo $clicks golpes", clicks >= 12)

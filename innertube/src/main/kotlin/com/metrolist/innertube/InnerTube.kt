@@ -29,6 +29,7 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -299,7 +300,14 @@ class InnerTube(
     private suspend fun <T> hedged(request: suspend () -> T): T = coroutineScope {
         val gate = coroutineContext[ReadLimit]?.gate
         val block: suspend () -> T = if (gate == null) request else ({ gate.withPermit { request() } })
-        val pending = mutableListOf(async { runCatching { block() } })
+        suspend fun attempt(): Result<T> = try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+        val pending = mutableListOf(async { attempt() })
         var tries = 1
         var last: Result<T>? = null
         while (pending.isNotEmpty()) {
@@ -327,7 +335,7 @@ class InnerTube(
                 last = done.second
             }
             if (tries < HEDGE_TRIES) {
-                pending += async { runCatching { block() } }
+                pending += async { attempt() }
                 tries++
             }
         }

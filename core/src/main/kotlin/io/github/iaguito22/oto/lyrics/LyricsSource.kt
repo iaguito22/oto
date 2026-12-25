@@ -2,6 +2,7 @@ package io.github.iaguito22.oto.lyrics
 
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
+import io.github.iaguito22.oto.importer.Matcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -349,10 +350,11 @@ object LyricsSource {
 
     /** Lo que tiene LRCLIB de esta canción con su duración: la que pide exacta y las encontradas. */
     internal class LrclibSheets(val exact: JSONObject?, val found: List<JSONObject>, val secs: Int) {
-        val all: List<JSONObject> get() = (listOfNotNull(exact) + found).distinctBy { it.optLong("id", it.hashCode().toLong()) }
+        val all: List<JSONObject> get() = distinctLrclib(exact, found)
     }
 
-    internal suspend fun lrclib(title: String, q: LyricsQuery): Lyrics? = lrclibLyrics(lrclibSheets(title, q))
+    private fun distinctLrclib(exact: JSONObject?, found: List<JSONObject>): List<JSONObject> =
+        (listOfNotNull(exact) + found).distinctBy { it.optLong("id", it.hashCode().toLong()) }
 
     internal suspend fun lrclibSheets(title: String, q: LyricsQuery): LrclibSheets = coroutineScope {
         val secs = (q.durationMs / 1000.0).roundToInt()
@@ -400,7 +402,7 @@ object LyricsSource {
      * (con la duración más parecida si empatan). Sin consenso, la exacta; si no, la primera sincronizada.
      */
     internal fun pickLrclib(exact: JSONObject?, found: List<JSONObject>, secs: Int): JSONObject? {
-        val all = (listOfNotNull(exact) + found).distinctBy { it.optLong("id", it.hashCode().toLong()) }
+        val all = distinctLrclib(exact, found)
         val synced = all.filter { it.syncedOrNull() != null }
         if (synced.isEmpty()) return exact ?: all.firstOrNull()
         fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
@@ -706,10 +708,7 @@ object LyricsSource {
         RegexOption.IGNORE_CASE,
     )
 
-    // «(con Nicki Minaj)», «(feat. …)»: YouTube Music pone a los invitados en el título; las webs de letras, no.
-    private val FEAT = Regex("""\s*[(\[](feat\.?|ft\.?|featuring|with|con)\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
-
-    internal fun cleanTitle(t: String) = t.replace(NOISE, "").replace(FEAT, "").trim().ifEmpty { t }
+    internal fun cleanTitle(t: String) = t.replace(NOISE, "").replace(Matcher.FEAT_PAREN, "").trim().ifEmpty { t }
 
     /** Lo que se espera a lyricsplus cuando NetEase ya la tiene palabra a palabra, antes de enseñar esa mientras. */
     internal const val LP_EXTRA_MS = 2_500L

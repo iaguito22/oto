@@ -1,12 +1,7 @@
 package io.github.iaguito22.oto.importer
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.Heard
-import io.github.iaguito22.oto.Prefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import io.github.iaguito22.oto.withTestPrefs
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -14,8 +9,6 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 
 /** Lo que llega de YouTube Music ya trae su canción: se guarda tal cual, sin buscar nada (estas pruebas no tienen red). */
 class YouTubeImportTest {
@@ -23,14 +16,9 @@ class YouTubeImportTest {
     private fun track(h: Heard) = SourceTrack(h.title, listOf(h.artist), null, song = h)
 
     @Test fun likesJoinOtoLikesAndListsAreRedoneInPlace() = runBlocking {
-        val dir = Files.createTempDirectory("oto-yt-import").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val imports = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = Prefs(
-            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
-            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") }),
-        )
-        try {
+        withTestPrefs("oto-yt-import") {
+            val prefs = prefs()
+            val imports = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob(scope.coroutineContext.job) + kotlinx.coroutines.Dispatchers.IO)
             // Un Me gusta que ya venía de Spotify: los de YouTube se suman, no lo sustituyen.
             prefs.addLikedAll(listOf(song("spotify")))
             val importer = Importer(prefs, imports)
@@ -64,9 +52,6 @@ class YouTubeImportTest {
             val again = prefs.storedPlaylists().single()
             assertEquals(saved.id, again.id)
             assertEquals(listOf("e"), again.songs.map { it.id })
-        } finally {
-            imports.cancel()
-            scope.cancel()
         }
     }
 }

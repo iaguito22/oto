@@ -611,7 +611,7 @@ object AppRealDjBench {
                 check(nxt.id == b.id) { "la cola cambió la siguiente bloqueada: ${nxt.id} != ${b.id}" }
                 cur = nxt
                 stepAbs += mixT
-                p0 = handoff.coerceIn(0L, durB - 30_000L)
+                p0 = if (durB < 30_000L) 0L else handoff.coerceIn(0L, durB - 30_000L)
             }
             File(out, "dj-sesion${s + 1}.log").writeText(djLog.joinToString("\n"))
         }

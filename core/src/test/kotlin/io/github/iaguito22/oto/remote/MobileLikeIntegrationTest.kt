@@ -1,6 +1,5 @@
 package io.github.iaguito22.oto.remote
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.account.YOUTUBE_LIKES_LIST_ID
 import io.github.iaguito22.oto.account.importCloudPlaylist
@@ -12,7 +11,6 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -52,13 +50,11 @@ class MobileLikeIntegrationTest {
         suspend fun phoneLikes(expected: Set<String>) {
             withTimeout(20000) { while(phone().likes()!=expected) delay(300) }
         }
-        val dir=Files.createTempDirectory("oto-phone-likes").toFile()
+        val testPrefs=TestPrefs("oto-phone-likes")
+        val dir=testPrefs.dir
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
         Dispatchers.setMain(Dispatchers.Default)
-        val prefs=Prefs(
-            PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"main.preferences_pb")}),
-            PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"lists.preferences_pb")}),
-        )
+        val prefs=testPrefs.prefs()
         val replica=LibraryReplica(prefs,File(dir,"replica.json"))
         val link=LocalLink(scope,{JSONObject().put("name","Oto de pruebas").put("libraryHash",replica.digest())},{replica.export()})
         var port=0
@@ -117,7 +113,7 @@ class MobileLikeIntegrationTest {
             if(port!=0) runCatching { command("reverse","--remove","tcp:$port") }
             runCatching { command("shell","rm","-f",remoteFile) }
             link.close();scope.coroutineContext[Job]!!.cancelAndJoin();Dispatchers.resetMain()
-            dir.deleteRecursively()
+            testPrefs.closeAndJoin()
         }
     }
 }

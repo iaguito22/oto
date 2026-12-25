@@ -256,6 +256,8 @@ class MixPrepSpeedBench {
                 .format(totalSpeedup),
         )
         assertTrue("Residuo de audio debe permanecer < -85 dB (fue $resDb dB)", resDb < -85.0)
-        assertTrue("La preparación total debe ser >= 2.0x más rápida cuando hay aceleración GPU (fue %.2fx)".format(totalSpeedup), totalSpeedup >= 2.0 || provider == "CPU")
+        if (provider != "CPU") {
+            assertTrue("La preparación total debe ser >= 2.0x más rápida cuando hay aceleración GPU ($provider, fue %.2fx)".format(totalSpeedup), totalSpeedup >= 2.0)
+        }
     }
 }

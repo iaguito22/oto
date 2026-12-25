@@ -73,7 +73,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
     /** Solo lee el catálogo; iniciar sesión no modifica ninguna lista. */
     suspend fun available(): List<PlaylistItem> = withContext(Dispatchers.IO) {
         val all = ArrayList<PlaylistItem>()
-        library { if(it.title != MANIFEST_TITLE && it.id.removePrefix("VL") != "LM") all += it; false }
+        library { if(it.title != OTO_MANIFEST_TITLE && it.id.removePrefix("VL") != "LM") all += it; false }
         all.distinctBy { it.id.removePrefix("VL") }
     }
 
@@ -163,7 +163,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 existingNames.add(l.name)
                 saved = saved.copy(lists = saved.lists + (l.id to Synced(yt, l.name, ids.take(FIRST), null)), pending = saved.pending - l.id)
                 save(saved)
-                YouTube.editPlaylist(yt, description = LIST_NOTE + meta).getOrThrow()
+                YouTube.editPlaylist(yt, description = OTO_LIST_NOTE + meta).getOrThrow()
                 saved = saved.copy(lists = saved.lists + (l.id to Synced(yt, l.name, ids.take(FIRST), meta)))
                 save(saved)
                 ids.drop(FIRST).chunked(CHUNK).forEach { chunk ->
@@ -177,7 +177,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 val add = ids.filter { it !in had }
                 val remove = s.ids.filter { it !in now }
                 val name = l.name.takeIf { it != s.name }
-                val description = (LIST_NOTE + meta).takeIf { meta != s.meta }
+                val description = (OTO_LIST_NOTE + meta).takeIf { meta != s.meta }
                 val hasRemovalsOrMetadata = remove.isNotEmpty() || name != null || description != null
                 if (add.isEmpty() && !hasRemovalsOrMetadata) return@forEachIndexed
                 _state.value = CloudState.Working("Guardando «${l.name}»")
@@ -280,8 +280,6 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         const val FIRST = 200
         const val CHUNK = 100
         const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
-        const val MANIFEST_TITLE = OTO_MANIFEST_TITLE
-        const val LIST_NOTE = OTO_LIST_NOTE
     }
 }
 

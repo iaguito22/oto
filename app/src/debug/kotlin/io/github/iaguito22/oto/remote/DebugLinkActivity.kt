@@ -19,6 +19,10 @@ class DebugLinkActivity : Activity() {
         super.onCreate(state)
         runCommand(intent)
     }
+    override fun onDestroy() {
+        commands.cancel()
+        super.onDestroy()
+    }
     override fun onNewIntent(newIntent:Intent) {super.onNewIntent(newIntent);intent=newIntent;runCommand(newIntent)}
     private fun runCommand(command:Intent) {
         val app=application as OtoApp

@@ -54,7 +54,9 @@ class FirewallHintTest {
             }
             try {
                 scene.render(System.nanoTime())
-                File(out, "$name.png").writeBytes(scene.render(System.nanoTime() + 1_000_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                val png = File(out, "$name.png")
+                png.writeBytes(scene.render(System.nanoTime() + 1_000_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                assertTrue("debe generar captura no vacía: ${png.name}", png.exists() && png.length() > 0L)
             } finally { scene.close() }
         }
     }

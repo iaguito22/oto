@@ -1,16 +1,10 @@
 package io.github.iaguito22.oto
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.iaguito22.oto.remote.LibraryReplica
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -20,18 +14,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 /** Un dato ilegible o una biblioteca vacía de golpe no pueden llevarse las listas por delante. */
 class LibrarySafetyTest {
-    private val dir = Files.createTempDirectory("oto-seguro").toFile()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private fun store(name: String) = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name.preferences_pb") })
+    private val testPrefs = TestPrefs("oto-seguro")
+    private val dir get() = testPrefs.dir
+    private val scope get() = testPrefs.scope
+    private fun store(name: String) = testPrefs.store(name)
     private fun song(id: String) = Heard(id, "Canción $id", "Artista", null)
     private val playlistsKey = stringPreferencesKey("playlists")
     private val likedKey = stringPreferencesKey("liked")
 
-    @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
+    @After fun close() = runBlocking { testPrefs.closeAndJoin() }
 
     private class CountedStore(private val source: DataStore<Preferences>) : DataStore<Preferences> by source {
         var reads = 0
@@ -223,14 +217,15 @@ class LibrarySafetyTest {
 }
 
 class LibraryVaultTest {
-    private val dir = Files.createTempDirectory("oto-copias").toFile()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val testPrefs = TestPrefs("oto-copias")
+    private val dir get() = testPrefs.dir
+    private val scope get() = testPrefs.scope
     private var day = java.time.LocalDate.of(2026, 12, 21)
     private val vault = LibraryVault(File(dir, "copias")) { day }
-    private fun store(name: String) = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name.preferences_pb") })
+    private fun store(name: String) = testPrefs.store(name)
     private fun song(id: String) = Heard(id, "Canción «$id»", "Artista", "https://x/$id", "UC$id")
 
-    @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
+    @After fun close() = runBlocking { testPrefs.closeAndJoin() }
 
     @Test fun laCopiaVuelveIgual() {
         val copy = LibraryCopy(5, listOf(LocalPlaylist("a", "Una", listOf(song("1")), "spotify:1", "Casa"), LocalPlaylist("b", "Vacía", emptyList())),

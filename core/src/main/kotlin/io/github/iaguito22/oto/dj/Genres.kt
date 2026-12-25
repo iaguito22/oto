@@ -13,6 +13,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Un género de los que más escuchas: su nombre, tus canciones de ese género ([Track.key]), los artistas tuyos que
@@ -148,7 +150,11 @@ class GenreStore(
             f.parentFile?.mkdirs()
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(o.toString())
-            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            runCatching {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }.recoverCatching {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         }
     }
 

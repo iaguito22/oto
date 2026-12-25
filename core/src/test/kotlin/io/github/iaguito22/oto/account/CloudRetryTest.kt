@@ -16,24 +16,30 @@ class CloudRetryTest {
         val changes = Channel<Unit>(Channel.UNLIMITED)
         var tries = 0
         val job = launch { retrying(changes.receiveAsFlow(), longArrayOf(5, 5)) { ++tries < 5 } }
-        changes.send(Unit)
-        withTimeout(5_000) { while (tries < 5) delay(5) }
-        delay(60)
-        assertEquals("al ir bien, deja de insistir", 5, tries)
-        job.cancel()
+        try {
+            changes.send(Unit)
+            withTimeout(5_000) { while (tries < 5) delay(5) }
+            delay(60)
+            assertEquals("al ir bien, deja de insistir", 5, tries)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test fun unCambioNoEsperaALaPausa() = runBlocking {
         val changes = Channel<Unit>(Channel.UNLIMITED)
         var tries = 0
         val job = launch { retrying(changes.receiveAsFlow(), longArrayOf(60_000)) { ++tries < 2 } }
-        changes.send(Unit)
-        withTimeout(5_000) { while (tries < 1) delay(5) }
-        delay(40)
-        assertEquals(1, tries)
-        changes.send(Unit)
-        withTimeout(5_000) { while (tries < 2) delay(5) }
-        job.cancel()
+        try {
+            changes.send(Unit)
+            withTimeout(5_000) { while (tries < 1) delay(5) }
+            delay(40)
+            assertEquals(1, tries)
+            changes.send(Unit)
+            withTimeout(5_000) { while (tries < 2) delay(5) }
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test fun loQueHayQueRevisarNoSeRepite() {

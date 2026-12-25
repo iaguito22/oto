@@ -1,21 +1,14 @@
 package io.github.iaguito22.oto.playback
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.PlaylistMode
-import io.github.iaguito22.oto.Prefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import io.github.iaguito22.oto.withTestPrefs
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 
 class PlaylistModesTest {
     @Test fun loopGoesOffListSong() {
@@ -25,13 +18,8 @@ class PlaylistModesTest {
     }
 
     @Test fun newListsTakeTheSettingsAndUsedOnesRememberTheirs() = runBlocking {
-        val dir = Files.createTempDirectory("oto-list-modes").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val prefs = Prefs(
-                PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
-                PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") }),
-            )
+        withTestPrefs("oto-list-modes") {
+            val prefs = prefs()
             val modes = PlaylistModes(prefs, scope, shuffle = true)
             assertEquals(PlaylistMode(true, LoopMode.Off), modes.start("a"))
             modes.save("a", modes.of("a").copy(shuffle = false, loop = LoopMode.One))
@@ -45,7 +33,7 @@ class PlaylistModesTest {
             assertEquals(PlaylistMode(false, LoopMode.All), modes.start(null))
             withTimeout(5_000) { prefs.playlistModes.first { it["b"] == PlaylistMode(false, LoopMode.All) } }
             Unit
-        } finally { scope.cancel() }
+        }
     }
 
     @Test fun agesFollowTheOrderTheListIsShownIn() {

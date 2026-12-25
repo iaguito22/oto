@@ -424,8 +424,8 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                         }
                     }
                 }
-                if(!showVolume) {
-                } else if(wide) {
+                if(!showVolume) Unit
+                else if(wide) {
                     Column(verticalArrangement=Arrangement.spacedBy((-7).dp)) {
                     FineSlider(volume,player::setVolume,Modifier.padding(horizontal=8.dp),label="Volumen")
                     Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {

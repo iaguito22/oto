@@ -166,7 +166,7 @@ internal fun visualsLabDir(saved: File?, env: String?, dataDir: File): File? =
 
 /** Un archivo dentro de la carpeta del laboratorio; null si no existe o si la ruta intenta salir de ella. */
 internal fun visualsLabFile(dir: File, path: String): File? {
-    val name = java.net.URLDecoder.decode(path.ifEmpty { "index.html" }, Charsets.UTF_8)
+    val name = path.ifEmpty { "index.html" }
     val base = dir.canonicalFile
     val file = File(base, name).canonicalFile
     return file.takeIf { it.isFile && it.path.startsWith(base.path + File.separator) }

@@ -5,7 +5,7 @@ on:
       tag:
         description: Etiqueta de la release
         required: true
-        default: v2.2.0
+        default: v2.5.0
 permissions:
   contents: write
 jobs:
@@ -31,7 +31,6 @@ jobs:
             test -x /opt/oto/bin/Oto
             test -L /usr/bin/oto
             test -f /etc/ufw/applications.d/oto
-            test -x /usr/bin/oto
             test "$(readlink -f /usr/bin/oto)" = "/opt/oto/bin/Oto"
             pacman -Qk oto
           '

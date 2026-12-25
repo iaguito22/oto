@@ -16,12 +16,6 @@ fun interface BeatActivationModel {
     fun run(spect: FloatArray): BeatLogits
 }
 
-/** Modelo de pulsos capaz de encoger la arena nativa al acabar el último trozo de una canción. */
-interface ShrinkableBeatModel : BeatActivationModel {
-    fun run(spect: FloatArray, shrinkArena: Boolean): BeatLogits
-    override fun run(spect: FloatArray): BeatLogits = run(spect, shrinkArena = false)
-}
-
 /**
  * Modelo de pulsos thread-safe capaz de evaluar varios trozos de 30 s en paralelo sobre la misma sesión ONNX
  * (cero duplicación de pesos y salida bit a bit idéntica al recorrido secuencial).
@@ -112,8 +106,7 @@ object NeuralBeatTracker {
         for (start in starts.asReversed()) {
             if (cancelled()) return null
             spec.copyFrames(start, CHUNK, input)
-            val isLast = done + 1 == total
-            val out = if (isLast && model is ShrinkableBeatModel) model.run(input, shrinkArena = true) else model.run(input)
+            val out = model.run(input)
             keep(start, out)
             done++
             onProgress?.invoke(done, total)

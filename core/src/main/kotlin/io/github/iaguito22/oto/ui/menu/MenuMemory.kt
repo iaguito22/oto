@@ -93,7 +93,7 @@ class MenuMemory internal constructor(private val menuStore: DataStore<Preferenc
 
         @Volatile private var instance: MenuMemory? = null
 
-        fun of(@Suppress("UNUSED_PARAMETER") context: Any? = null): MenuMemory = instance ?: synchronized(this) {
+        fun of(): MenuMemory = instance ?: synchronized(this) {
             instance ?: MenuMemory(OtoDirs.dataStore("oto_menu")).also { instance = it }
         }
     }

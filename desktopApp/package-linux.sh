@@ -93,7 +93,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: $SIZE_KB
 Maintainer: iaguito22 <hola@ejemplo.com>
-Depends: libc6, libx11-6, libxext6, libxrender1, libxtst6, libxi6, libfreetype6, libfontconfig1, libasound2
+Depends: libc6, libx11-6, libxext6, libxrender1, libxtst6, libxi6, libfreetype6, libfontconfig1, libasound2 | libasound2t64, libgl1, ffmpeg
 Description: Tu música de YouTube Music
  Oto es un reproductor de YouTube Music con letras sincronizadas, descargas
  para escuchar sin conexión, cola, listas, carpetas y un DJ que mezcla lo que

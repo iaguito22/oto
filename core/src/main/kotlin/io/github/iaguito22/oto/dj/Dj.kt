@@ -743,14 +743,12 @@ class Dj(
         stemsAvailable: Boolean = false,
         longClubFromMs: Long = Long.MAX_VALUE,
     ): () -> DjTransitionPlan {
-        class Inputs(val shifted: Boolean, val outVibe: VibeScore, val inVibe: VibeScore, val outGenre: String?, val inGenre: String?, val mode: DjMode)
+        class Inputs(val shifted: Boolean, val outGenre: String?, val inGenre: String?, val mode: DjMode)
         val inputs = guarded {
             val outTanda = tandaOf(outgoing.id)
             val inTanda = tandaOf(incoming.id)
             Inputs(
                 shifted = tandaChanged || (outTanda != null && inTanda != null && outTanda != inTanda),
-                outVibe = effectiveVibe(outgoing),
-                inVibe = effectiveVibe(incoming),
                 outGenre = genreOf(outgoing),
                 inGenre = genreOf(incoming),
                 mode = mode,
@@ -767,8 +765,6 @@ class Dj(
                 configuredFadeMs = configuredFadeMs,
                 outgoingAudio = outAudio,
                 incomingAudio = inAudio,
-                outgoingVibe = inputs.outVibe,
-                incomingVibe = inputs.inVibe,
                 outgoingGenre = inputs.outGenre,
                 incomingGenre = inputs.inGenre,
                 tandaChanged = inputs.shifted,

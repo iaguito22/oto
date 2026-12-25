@@ -10,11 +10,12 @@ import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.win32.StdCallLibrary
+import io.github.iaguito22.oto.desktop.isWindowsDesktop
 import timber.log.Timber
 import java.awt.Window
 import java.io.File
 
-internal val wallpaperSupported = System.getProperty("os.name").startsWith("Windows")
+internal val wallpaperSupported = isWindowsDesktop
 
 /** Un monitor en píxeles físicos (como los ve Windows). */
 internal data class Monitor(val x: Int, val y: Int, val w: Int, val h: Int, val primary: Boolean)

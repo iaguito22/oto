@@ -334,7 +334,7 @@ class MixPrepStatusTest {
                                             onLibrary = {}, onLyrics = {}, onQueue = {}, onLike = {}, onSave = {},
                                             source = Source("DJ", "DJ Club"), onSource = {}, onArtist = { _, _ -> },
                                             qualityLabel = "OPUS · 148 kbps · 48 kHz",
-                                            djActive = true, djMode = DjMode.Club, djTanda = "Electro nocturno",
+                                            djActive = true, djTanda = "Electro nocturno",
                                             mixing = false, preparingMix = true, nextMix = nextMix,
                                         )
                                     }

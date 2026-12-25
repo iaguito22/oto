@@ -265,9 +265,7 @@ object DjTimeStretch {
         if (srcFrames == 0 || speedCurve.isEmpty()) {
             return Triple(FloatArray(0), FloatArray(0), FloatArray(0))
         }
-        var maxDev = 0f
-        for (r in speedCurve) maxDev = max(maxDev, abs(r - 1f))
-        if (maxDev <= DjTempoMatch.STRETCH_EPS.toFloat()) {
+        if (!isStretching(speedCurve)) {
             return Triple(
                 mix.copyOf(srcFrames * 2),
                 vocals.copyOf(srcFrames * 2),

@@ -85,8 +85,6 @@ const val LIKED_ID = "liked"
 
 /** Lo que viene puesto: un fundido corto, que se note sin comerse los finales. */
 const val DEFAULT_CROSSFADE = 3
-/** Mezcla inteligente activada por defecto (curva equal-power y transición de EQ cuando hay fundido). */
-const val DEFAULT_SMART_MIX = true
 enum class SmartMixMode(val label: String) {
     Off("No"), FastDj("Solo en el DJ"), Always("Siempre");
 

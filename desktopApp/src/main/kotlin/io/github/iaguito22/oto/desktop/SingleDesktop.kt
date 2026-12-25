@@ -135,7 +135,6 @@ internal fun panelGap(width: Dp, maximized: Boolean): Dp = when {
     else -> androidx.compose.ui.unit.lerp(24.dp, 36.dp, ((width - 1400.dp) / 800.dp).coerceIn(0f, 1f))
 }
 
-/** Ancho con el que el dock entra entero (todo visible) dentro del panel central. */
 /** 8 + 196 + 230 + 196 + 8: lo que pide el propio dock para que todo quepa con el título legible. */
 private val DockFitWidth = 640.dp
 

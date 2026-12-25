@@ -160,8 +160,7 @@ class LongBridgeWorkerTest {
             var why = ""
             val far = LongBridgeWorker.render(job, File(dir, "trabajo"), launch) { why = it }
             assertNotNull("el otro proceso no dejó el puente: $why", far)
-            far!!
-            assertTrue("el otro proceso tiene 1,5 GB (${far.maxHeapMb} MB)", far.maxHeapMb >= 1_400L)
+            assertTrue("el otro proceso tiene 1,5 GB (${far!!.maxHeapMb} MB)", far.maxHeapMb >= 1_400L)
 
             val (sliceA, sliceB) = decodeBridgeSlices(spec, a, b, 40_000L, 40_000L)!!
             val near = DjBridgeRenderer.renderSliceBridge(

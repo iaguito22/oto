@@ -46,7 +46,7 @@ class SavedArtwork(private val dir: File, private val fetch: suspend (String) ->
             try {
                 save(name, shrink(bytes ?: throw IllegalStateException("no existe")))
             } catch (e: Exception) {
-                Timber.w("No se pudo guardar una carátula: %s", e.javaClass.simpleName)
+                Timber.w(e, "No se pudo guardar una carátula: %s", e.message ?: e.javaClass.simpleName)
                 missing += name
             }
         }

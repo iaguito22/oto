@@ -79,7 +79,7 @@ class StreamedAudioTest {
         assertArrayEquals(data, File(root, "k.webm").readBytes())
     }
 
-    @Test fun aShortCutIsNotNoticedAndALongOneIsAnError() {
+    @Test fun aShortCutIsNotNoticed() {
         val data = bytes(4_000_000); val s0 = serve(data, 2_000_000)
         val s = open(data.size, 200_000)
         await("algo") { s.received > 300_000 }

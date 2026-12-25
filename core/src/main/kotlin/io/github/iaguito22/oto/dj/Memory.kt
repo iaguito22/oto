@@ -2,6 +2,8 @@ package io.github.iaguito22.oto.dj
 
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Con qué intención pone el DJ una canción. */
 enum class Kind {
@@ -23,6 +25,8 @@ enum class Kind {
  * tanda (para no volver a ellos enseguida). Lo que puso, canción a canción, está en [Plays].
  */
 class Memory(private val file: File?) {
+    private val lock = Any()
+
     /** Por intención: escucha acumulada y veces, con olvido (ver [decay]). */
     val arms = Kind.entries.associateWithTo(HashMap()) { doubleArrayOf(0.0, 0.0) }
 
@@ -48,22 +52,22 @@ class Memory(private val file: File?) {
     }
 
     /** Cuánto pesa cada sesión anterior: lo de hace semanas cuenta poco y el DJ puede cambiar contigo. */
-    fun decay() {
+    fun decay() = synchronized(lock) {
         for (v in arms.values) { v[0] *= DECAY; v[1] *= DECAY }
     }
 
-    fun learn(kind: Kind, reward: Double) {
+    fun learn(kind: Kind, reward: Double) = synchronized(lock) {
         arms.getValue(kind).let { it[0] += reward; it[1] += 1 }
     }
 
-    fun rememberSong(track: Track, now: Long) {
+    fun rememberSong(track: Track, now: Long) = synchronized(lock) {
         recentSongs[track.key] = now
         recentSongs[track.id] = now
     }
 
-    fun isRecent(track: Track, now: Long, windowMs: Long = RECENT_WINDOW): Boolean {
+    fun isRecent(track: Track, now: Long, windowMs: Long = RECENT_WINDOW): Boolean = synchronized(lock) {
         val last = maxOf(recentSongs[track.key] ?: 0L, recentSongs[track.id] ?: 0L)
-        return last > 0L && (now - last) in 0 until windowMs
+        last > 0L && (now - last) in 0 until windowMs
     }
 
     /**
@@ -73,20 +77,35 @@ class Memory(private val file: File?) {
      */
     fun save(now: Long) {
         val f = file ?: return
-        // Las anclas y canciones recientes de hace más de un mes ya no frenan nada.
-        anchors.values.removeAll { now - it > 30 * DAY }
-        recentSongs.values.removeAll { now - it > 30 * DAY }
-        val armsCopy = arms.mapValues { (_, v) -> v.copyOf() }
-        val anchorsCopy = HashMap(anchors)
-        val idsCopy = HashMap(ids)
-        val recentCopy = HashMap(recentSongs)
+        val armsCopy: Map<Kind, DoubleArray>
+        val anchorsCopy: HashMap<String, Long>
+        val idsCopy: HashMap<String, String>
+        val recentCopy: HashMap<String, Long>
+        synchronized(lock) {
+            // Las anclas y canciones recientes de hace más de un mes ya no frenan nada.
+            anchors.values.removeAll { now - it > 30 * DAY }
+            recentSongs.values.removeAll { now - it > 30 * DAY }
+            armsCopy = arms.mapValues { (_, v) -> v.copyOf() }
+            anchorsCopy = HashMap(anchors)
+            idsCopy = HashMap(ids)
+            recentCopy = HashMap(recentSongs)
+        }
         WRITER.execute {
             val o = JSONObject()
                 .put("arms", JSONObject().apply { armsCopy.forEach { (k, v) -> put(k.name, org.json.JSONArray().put(v[0]).put(v[1])) } })
                 .put("anchors", JSONObject(anchorsCopy as Map<*, *>))
                 .put("ids", JSONObject(idsCopy as Map<*, *>))
                 .put("recent", JSONObject(recentCopy as Map<*, *>))
-            runCatching { f.writeText(o.toString()) }
+            runCatching {
+                f.parentFile?.mkdirs()
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp.writeText(o.toString())
+                runCatching {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                }.recoverCatching {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
         }
     }
 

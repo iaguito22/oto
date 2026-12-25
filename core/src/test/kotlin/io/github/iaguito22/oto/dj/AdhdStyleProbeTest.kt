@@ -86,12 +86,12 @@ class AdhdStyleProbeTest {
                     recentStyles = recent.takeLast(4),
                 )
                 done++
-                val key = when {
+                val label = when {
                     plan.fadeDurationMs <= 0L -> "sin mezcla"
                     plan.bridgeSpec == null -> "${plan.style} (sin puente)"
                     else -> "${plan.bridgeSpec.style}${if (plan.phaseLock) " a tempo" else ""}"
                 }
-                counts[key] = (counts[key] ?: 0) + 1
+                counts[label] = (counts[label] ?: 0) + 1
                 if (plan.fadeDurationMs <= 0L && System.getenv("OTO_PROBE_NOMIX") != null) println("    sin mezcla · ${plan.reason} · ${plan.bridgeSpec?.tempoNote.orEmpty()} · A ${segA.startMs}-${segA.endMs} B ${segs[b]?.startMs}")
                 if (plan.phaseLock) lock++
                 if (!plan.phaseLock && plan.fadeDurationMs > 0L) {
@@ -103,7 +103,7 @@ class AdhdStyleProbeTest {
                             if (top == null || top.second == 0) "sin candidata de cuadre" else "descarte: ${top.first}"
                         } ?: "otro"
                     why[reason] = (why[reason] ?: 0) + 1
-                    if (System.getenv("OTO_PROBE_NOTES") != null && scenario == "tempo") println("    $key · $note")
+                    if (System.getenv("OTO_PROBE_NOTES") != null && scenario == "tempo") println("    $label · $note")
                 }
                 if (plan.fadeDurationMs > 0L && plan.outgoingFadeStartMs > segA.endMs) late++
                 plan.bridgeSpec?.style?.let { recent += it }

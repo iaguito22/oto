@@ -445,11 +445,8 @@ fun MenuSheet(
                         CompositionLocalProvider(LocalPlaying provides (LocalPlaying.current && onScreen)) {
                             if (page == 0) YourMusic(history, liked, playlists, followed, onArtist = { vm.open(it.toItem()) }, pinned, folders, played, currentId, play, onHold = { hold(it, null) }, onOpen = vm::openLocal, onFolder = vm::openFolder, onNew = { creating = true },
                                 dj = source?.kind == "DJ" && np.playing,
-                                djMood = djMood,
                                 djMode = djMode,
                                 onDj = vm::openDj,
-                                onDjAdhd = { launchDj(DjMode.Adhd) },
-                                onDjMood = { m -> haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); connection.setDjMood(m) },
                                 onListMenu = { listMenu = it },
                                 onFolderMenu = { folderMenu = it },
                                 arranging = arranging, onDoneArranging = { arranging = false },

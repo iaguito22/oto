@@ -40,6 +40,9 @@ class PlaylistModePersistenceTest {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             prefs = preferences()
             assertEquals(PlaylistMode(false, LoopMode.All), prefs.playlistModes.first()["folder:Después"])
-        } finally { scope.cancel() }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

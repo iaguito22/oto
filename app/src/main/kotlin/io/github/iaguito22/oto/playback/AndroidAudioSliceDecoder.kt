@@ -13,6 +13,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
 import io.github.iaguito22.oto.dj.DjDsp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -85,6 +86,8 @@ class AndroidAudioSliceDecoder(
                 val dataSource = createMediaDataSource(trackId, cacheKey, allowNetwork) ?: return@withContext null
                 decodeWithExtractor(dataSource, startMs.coerceAtLeast(0L), endMs, targetSampleRate)
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             Timber.d(t, "decodificación de ventana fallida (%s [%d..%d])", trackId, startMs, endMs)
             null

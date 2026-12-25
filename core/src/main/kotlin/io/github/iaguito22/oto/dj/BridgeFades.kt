@@ -304,7 +304,7 @@ internal fun BridgeCross.renderFilterEcho(): Pair<FloatArray, Long> {
 
     val tempoMatched = echoBeatAligned(spec)
 
-    val bStartIdx = filterEchoBStartFrames(spec, durFrames, tempoMatched, sr)
+    val bStartIdx = filterEchoBStartFrames(durFrames, tempoMatched)
     val tailOutFrames = (1.8 * sr).roundToInt()
     val targetOutBFrames = (durFrames - bStartIdx) + tailOutFrames
     // Con B estirada: tempo constante mientras suena A (si no, se desfasan) y vuelta a 1× ya sola.
@@ -646,7 +646,7 @@ internal fun filterEchoRatio(spec: DjBridgeSpec): Double =
     if (echoBeatAligned(spec) && DjTempoMatch.isStretched(spec.tempoMatchRatio)) DjTempoMatch.clampRatio(spec.tempoMatchRatio) else 1.0
 
 /** En `filter_echo` a tempo, B entra desde el tiempo 0 alineada en fase; con BPM lejanos espera al 48% para que A vacíe graves. */
-internal fun filterEchoBStartFrames(spec: DjBridgeSpec, durFrames: Int, tempoMatched: Boolean, sr: Int): Int {
+internal fun filterEchoBStartFrames(durFrames: Int, tempoMatched: Boolean): Int {
     if (!tempoMatched) return (durFrames * 0.48f).roundToInt()
     return 0
 }

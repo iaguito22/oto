@@ -4,7 +4,7 @@
 
 ## 1. Comprobar la 2.5.0 en los aparatos de Iago
 
-Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en el Nothing, y la vio bien; la publicada no está instalada. Casi todo tiene tests; lo que no, se dice.
+Publicada el 23/12. Instalada ese día en GL-DESKTOP y en el Nothing (`phone`); Iago aún no ha dicho cómo va. Casi todo tiene tests; lo que no, se dice.
 
 **Instalación**
 - Windows: con la 2.4.1 instalada, que el actualizador la ofrezca y la instale solo con barra de progreso (`/passive`), y que la novedad de stems salga una sola vez. Un perfil que consultó hace menos de 6 h aún no la ve.
@@ -53,7 +53,7 @@ Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en
 - Al abrir el PC no debe salir «sonando en el móvil» si no suena; al pasar la música no debe empezar la cola de nuevo.
 
 **De oído** (el agente no oye)
-- Cruces largos de Club (#18) frente a la 2.4.1: a Iago le suena peor **Bad → New Rules** (`m24`: ~22 ms de desfase de pulso y el mayor bajón); Stronger → No Rival y `m12`, bien. Falta la causa y ver a cuántas de las 105 parejas que cambian les pasa. Sin oír: `m37` (B entra 2,3 s dentro de una frase) y `m36`, en `scratchpad/revision-dj/oir`.
+- Cruces largos de Club (#18): **Bad → New Rules** (`m24`) se quedaba unos 20 s sin bajo; arreglado (`bassGapMs`). Iago, 23/12: «la mejor de las 3 pero no me encanta»: falta saber qué no le gusta. Sin oír: `m37` (B entra 2,3 s dentro de una frase) y `m36`, en `scratchpad/revision-dj/oir`.
 - PC sin gráfica para los stems: la separación usa ahora ¼ de los hilos (antes ½), así que el plan puede quedarse sin stems más veces (`oto.mix`: «Descartado por plazo»). Falta medirlo en un PC así.
 - Mezclas nuevas del 22/12: estirado, relevo suave, drop entero, bucle que se abre, voz separada en listas (`dj/mezclas.md`, `dj/voces.md`). Aprobadas por Iago con los pares del motor, no dentro de la app.
 - Corte de la letra con el bucle de la intro de B (#18): `phraseRelay` no actúa ahí, porque el corte de A lo fija `introLoopPlan` con la vuelta de los golpes de B. En 64 relevos medidos con la voz separada, 4 con bucle siguen partiendo una frase (`m47`, `m117`, `m130` y `m145` de `scratchpad/hueco-18/brusco/muestra-buena.txt`).

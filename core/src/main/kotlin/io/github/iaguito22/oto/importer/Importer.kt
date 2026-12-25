@@ -149,10 +149,9 @@ class Importer(
         // Las que ya tenías. Leerlas rehace la biblioteca entera: una vez, y en YouTube ni eso.
         val had = if (isYouTube) null else runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
         if (!retrying) createdHere = if (had == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in had } }
-        val source = if (isYouTube) ImportSource.YouTube else ImportSource.Spotify
         val startedAt = System.currentTimeMillis()
         if (isYouTube) runYouTube(lists, startedAt, merge)
-        else runSpotify(lists, startedAt, source, merge, had.orEmpty())
+        else runSpotify(lists, startedAt, merge, had.orEmpty())
     }
 
     /**
@@ -305,7 +304,7 @@ class Importer(
      * 4. Guarda aparte, sin esperas: cada escritura rehace la biblioteca entera, así que se lleva todas las listas que
      *    hayan acabado mientras tanto. Sin guardar queda, como mucho, lo que acabe durante una escritura.
      */
-    private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, source: ImportSource, merge: Boolean, had: Set<String>) {
+    private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, merge: Boolean, had: Set<String>) {
         val total = lists.sumOf { it.tracks.size }
         val missing = mutableListOf<Missing>()
         val failed = ArrayList<SourceList>()
@@ -328,7 +327,7 @@ class Importer(
             missing = 0,
             savedLists = 0,
             startedAtMs = startedAt,
-            source = source,
+            source = ImportSource.Spotify,
         )
 
         suspend fun save(batch: List<ReadyList>) {
@@ -457,7 +456,7 @@ class Importer(
                 failed = allFailed(),
                 unreachable = unreachable,
                 kept = kept,
-                source = source,
+                source = ImportSource.Spotify,
                 elapsedMs = System.currentTimeMillis() - startedAt,
             )
         } catch (e: Throwable) {
@@ -471,7 +470,7 @@ class Importer(
                 unreachable = unreachable,
                 kept = kept,
                 stopped = true,
-                source = source,
+                source = ImportSource.Spotify,
                 elapsedMs = System.currentTimeMillis() - startedAt,
             )
             throw e

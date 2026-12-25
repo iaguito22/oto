@@ -4144,10 +4144,10 @@ class DesktopPlayerConnection(
                 val songUnplayable = UnplayableTracks.isUnplayable(err)
                 if (!songUnplayable) { recoverCurrent(err, playWhenReady, initialPositionMs); return@onFailure }
                 resolvingTrack = false
-                if (songUnplayable) unplayable += song.id
+                unplayable += song.id
                 val failures = ++resolveFailuresInARow
                 val hasNext = currentIndex + 1 < songQueue.size || dj != null
-                if (songUnplayable && songQueue.getOrNull(currentIndex)?.id == song.id && UnplayableTracks.shouldSkip(failures, hasNext)) {
+                if (songQueue.getOrNull(currentIndex)?.id == song.id && UnplayableTracks.shouldSkip(failures, hasNext)) {
                     // Antes se quedaba aquí parado (10 min la noche del 23/11). No se apunta como escucha ni como salto:
                     // no la pasaste tú.
                     Timber.tag("oto.mix").i("«%s» (%s) no está disponible: se salta (%d seguidas)", song.title, song.id, failures)

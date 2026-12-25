@@ -229,7 +229,7 @@ object Matcher {
     private val FEAT_TAIL = Regex("""\s(feat\.?|ft\.?|featuring)\s.*?(?=\s-\s|[(\[]|$)""", RegexOption.IGNORE_CASE)
     private val MARKS = Regex("\\p{Mn}+")
     private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
-    private val FEAT_PAREN = Regex("""\s*[(\[](feat\.?|ft\.?|featuring|with|con)\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+    internal val FEAT_PAREN = Regex("""\s*[(\[](feat\.?|ft\.?|featuring|with|con)\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
     private const val CANDIDATES = 6
     private const val GOOD = 0.8f
     private const val ACCEPT = 0.62f

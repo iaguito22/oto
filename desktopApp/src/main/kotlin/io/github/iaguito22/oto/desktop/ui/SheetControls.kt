@@ -73,22 +73,8 @@ internal fun MenuTabPill(
             .graphicsLayer { scaleX = growth; scaleY = growth }
             .height(36.dp)
             .clip(CircleShape)
-            .background(
-                when {
-                    selected -> accent
-                    hovered -> Color.White.copy(alpha = 0.06f)
-                    else -> Color.White.copy(alpha = 0.06f)
-                },
-            )
-            .border(
-                1.dp,
-                when {
-                    selected -> accent
-                    hovered -> Color.White.copy(alpha = 0.09f)
-                    else -> Color.White.copy(alpha = 0.09f)
-                },
-                CircleShape,
-            )
+            .background(if (selected) accent else Color.White.copy(alpha = 0.06f))
+            .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.09f), CircleShape)
             .pointerHoverIcon(PointerIcon.Hand)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }

@@ -18,12 +18,7 @@ class DjSelectionMixTest {
     private val utc = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 6, 15, 16, 0, 0, 0, utc).toInstant().toEpochMilli()
 
-    private val noCatalog = object : Catalog {
-        override suspend fun artist(id: String): ArtistInfo? = null
-        override suspend fun songs(info: ArtistInfo): List<Track> = emptyList()
-        override suspend fun radio(id: String): List<Track> = emptyList()
-        override suspend fun find(name: String): String? = null
-    }
+    private val noCatalog = EmptyCatalog
 
     private val bpmOf = (1..6).associate { "far-$it" to 140.0 } + (1..6).associate { "fit-$it" to 100.0 } +
         (1..6).associate { "seed-$it" to 140.0 } + mapOf("seed-0" to 100.0)

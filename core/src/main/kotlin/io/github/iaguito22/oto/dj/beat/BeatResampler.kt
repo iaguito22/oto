@@ -81,16 +81,7 @@ internal class BeatResampler(
         }
         var offset = 0
         while (offset < count) {
-            if (bufLen == buf.size) {
-                val needFrom = curBase - half + 1
-                val drop = (needFrom - bufStart).coerceIn(0L, bufLen.toLong()).toInt()
-                if (drop > 0) {
-                    System.arraycopy(buf, drop, buf, 0, bufLen - drop)
-                    bufLen -= drop
-                    bufStart += drop
-                }
-                if (bufLen == buf.size) buf = buf.copyOf(buf.size * 2)
-            }
+            ensureSpace()
             val space = buf.size - bufLen
             val take = minOf(space, count - offset)
             System.arraycopy(samples, offset, buf, bufLen, take)
@@ -110,7 +101,7 @@ internal class BeatResampler(
         drain(Long.MAX_VALUE, limit)
     }
 
-    private fun append(x: Float) {
+    private fun ensureSpace() {
         if (bufLen == buf.size) {
             // Descarta lo que ya no necesita ninguna salida pendiente.
             val needFrom = curBase - half + 1
@@ -122,6 +113,10 @@ internal class BeatResampler(
             }
             if (bufLen == buf.size) buf = buf.copyOf(buf.size * 2)
         }
+    }
+
+    private fun append(x: Float) {
+        ensureSpace()
         buf[bufLen++] = x
     }
 

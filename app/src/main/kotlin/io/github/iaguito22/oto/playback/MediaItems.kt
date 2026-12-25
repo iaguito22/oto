@@ -71,7 +71,7 @@ fun MediaItem.clearManual(): MediaItem {
     return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
 }
 
-/** Índices de la Timeline recorridos como los reproducir? el jugador, sin repetir la lista. */
+/** Índices de la Timeline recorridos como los reproducirá el jugador, sin repetir la lista. */
 @OptIn(UnstableApi::class)
 internal fun Player.queueOrder(shuffled: Boolean = shuffleModeEnabled): List<Int> {
     if (!shuffled) return (0 until mediaItemCount).toList()

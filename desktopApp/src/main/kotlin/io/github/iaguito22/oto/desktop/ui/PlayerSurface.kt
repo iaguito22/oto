@@ -204,10 +204,10 @@ internal fun PlayerSurface(np:NowPlaying, position:StateFlow<Long>, artwork:Imag
     qualityLabel:String? = null, verticalPin:(@Composable () -> Unit)? = null,
     shuffle:Boolean=false, loopMode:io.github.iaguito22.oto.LoopMode=io.github.iaguito22.oto.LoopMode.Off,
     onShuffle:(()->Unit)?=null, onLoop:(()->Unit)?=null,
-    djActive:Boolean=false, djMode:DjMode=DjMode.Club, djTanda:String?=null,
-    djFullOnce:Boolean=false, mixing:Boolean=false, preparingMix:Boolean=false, mix:MixMark?=null,
+    djActive:Boolean=false, djTanda:String?=null,
+    mixing:Boolean=false, preparingMix:Boolean=false, mix:MixMark?=null,
     nextMix:io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection.NextMix?=null,
-    onSkipTanda:(()->Unit)?=null, onToggleAdhd:(()->Unit)?=null, onPlayDjFullOnce:(()->Unit)?=null,
+    onSkipTanda:(()->Unit)?=null,
     coverMenu:()->List<ContextMenuItem> = { emptyList() }) {
     val mixUiState = remember(nextMix, mixing, preparingMix) {
         if (nextMix != null) MixPrepStateMachine.resolve(nextMix, mixing = mixing)

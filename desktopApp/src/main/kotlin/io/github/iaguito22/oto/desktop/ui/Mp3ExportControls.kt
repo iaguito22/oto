@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
+import io.github.iaguito22.oto.desktop.isWindowsDesktop
 import io.github.iaguito22.oto.desktop.playback.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -213,7 +214,7 @@ private suspend fun chooseExportFolder(): File? = suspendCancellableCoroutine { 
         if (continuation.isActive) {
             try {
                 val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
-                val result = if (System.getProperty("os.name").startsWith("Windows", true)) {
+                val result = if (isWindowsDesktop) {
                     io.github.iaguito22.oto.desktop.windowsExportFolder(owner)
                 } else {
                     val chooser = javax.swing.JFileChooser().apply {

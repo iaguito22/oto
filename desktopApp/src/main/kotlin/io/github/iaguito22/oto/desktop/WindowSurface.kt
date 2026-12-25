@@ -53,7 +53,7 @@ internal class WindowSurface(private val window: JFrame, private val rescale: (C
         private set
     @Volatile private var sizing = false
     // En Linux los tamaños llegan de otra forma y no está medido: sigue como siempre.
-    private val enabled = System.getProperty("os.name").startsWith("Windows")
+    private val enabled = isWindowsDesktop
     private val settle = Timer(SETTLE_MS) { settle() }.apply { isRepeats = false }
     private var cachedBackdrop: Pair<ImageBitmap, ShaderBrush>? = null
     /** La última medida que se pidió, en unidades de AWT: al cambiar de escala, [content] se vuelve a calcular con ella. */

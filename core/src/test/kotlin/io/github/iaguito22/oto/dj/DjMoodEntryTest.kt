@@ -28,12 +28,7 @@ class DjMoodEntryTest {
     private val utc = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 6, 15, 16, 0, 0, 0, utc).toInstant().toEpochMilli()
 
-    private val noCatalog = object : Catalog {
-        override suspend fun artist(id: String): ArtistInfo? = null
-        override suspend fun songs(info: ArtistInfo): List<Track> = emptyList()
-        override suspend fun radio(id: String): List<Track> = emptyList()
-        override suspend fun find(name: String): String? = null
-    }
+    private val noCatalog = EmptyCatalog
 
     /** 200 s a 100 BPM; con [quietFirstMs] la batería es floja (0,15) hasta ahí y fuerte (0,85) después. */
     private fun metrics(id: String, quietFirstMs: Long = 0L): AudioMetrics {

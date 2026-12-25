@@ -11,7 +11,6 @@ class BlurTest {
     fun comoUnaGaussianaDeSigmaDiez() {
         val n = 121
         val px = IntArray(n * n) { 0xFF000000.toInt() }
-        px[60 * n + 60] = 0xFFFFFFFF.toInt()
         // Para que no se pierda en el redondeo, el punto vale mucho: se reparte el rojo de 255 en un cuadrado.
         for (y in 55..65) for (x in 55..65) px[y * n + x] = 0xFFFFFFFF.toInt()
         blur(px, n, n)

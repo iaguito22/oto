@@ -256,7 +256,7 @@ internal fun RecapStories(
                     val offset = pager.currentPage - index + pager.currentPageOffsetFraction
                     translationX = size.width * offset * .16f
                 }) {
-                    Aurora(story.motif, story.paper, Modifier.matchParentSize().graphicsLayer {})
+                    Aurora(story.motif, story.paper, Modifier.matchParentSize())
                     if (wide) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                         0f to ink, .34f to ink.copy(.94f), .64f to Color.Transparent)))
                     if (story.motif != Motif.WAVE) {
@@ -319,7 +319,7 @@ internal fun RecapStories(
                 Box(Modifier.weight(1f).height(48.dp).semantics { contentDescription = story.label }.clickable(role = Role.Button) { go(i) }.padding(horizontal = 3.dp),
                     contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape)
-                        .background(if (i <= current) stories[current].paper else Color.White.copy(alpha = .25f)))
+                        .background(if (i <= current) active.paper else Color.White.copy(alpha = .25f)))
                 }
             }
             val last = current == stories.lastIndex

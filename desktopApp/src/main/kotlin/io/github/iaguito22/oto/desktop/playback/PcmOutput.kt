@@ -100,7 +100,10 @@ internal class RingClock(val size: Int, private val guardBytes: Int, private val
     fun advance(play: Int, nowNanos: Long) {
         var moved = Math.floorMod(play - playAt, size).toLong()
         val elapsed = (nowNanos - lastNanos) / 1_000_000L * bytesPerMs
-        while (moved + size / 2 < elapsed) moved += size
+        val half = (size / 2).toLong()
+        if (moved + half < elapsed) {
+            moved += ((elapsed - moved - half - 1L) / size + 1L) * size
+        }
         lastNanos = nowNanos
         playAt = play
         stale = minOf(size.toLong(), stale + moved).toInt()

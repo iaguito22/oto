@@ -177,7 +177,7 @@ fun Tutorial(state: TutorialState, dropCenter: () -> Offset, drop: DropState, on
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 STEPS.indices.forEach { i ->
                     val on by animateFloatAsState(if (i < step || (i == step && state.success)) 1f else if (i == step) 0.5f else 0f, spring(stiffness = 500f), label = "dot")
-                    Box(Modifier.height(6.dp).width(6.dp + 12.dp * on).clip(CircleShape).background(lerpColor(c.textFaint, c.accent, on)))
+                    Box(Modifier.height(6.dp).width(6.dp + 12.dp * on).clip(CircleShape).background(androidx.compose.ui.graphics.lerp(c.textFaint, c.accent, on.coerceIn(0f, 1f))))
                 }
             }
             Spacer(Modifier.height(Space.xl))
@@ -260,8 +260,6 @@ private fun Ghost(g: Gesture, dropCenter: () -> Offset, drop: DropState) {
             },
     )
 }
-
-private fun lerpColor(a: Color, b: Color, f: Float) = androidx.compose.ui.graphics.lerp(a, b, f.coerceIn(0f, 1f))
 
 private const val SUCCESS_MS = 750L
 private const val DONE_MS = 1700L

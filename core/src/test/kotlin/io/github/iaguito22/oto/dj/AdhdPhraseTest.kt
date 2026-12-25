@@ -185,8 +185,10 @@ class AdhdPhraseTest {
         val minFade = AdhdPlanner.liveMinFadeStartMs(old, positionMs = 60_000L)
         assertEquals(130_000L, minFade)
         val fresh = AdhdPlanner.segment(dur, "t", 4_000L, sections = sections, audio = audio(sections = sections), fixedStartMs = old.startMs, minFadeStartMs = minFade)
-        if (fresh != null && AdhdPlanner.isLiveExitUpdate(old, fresh, 60_000L)) {
-            assertTrue(fresh.fadeOutStartMs >= old.fadeOutStartMs && fresh.endMs >= old.endMs)
+        assertNotNull(fresh)
+        assertTrue("minFadeStartMs must prevent pulling fadeOut earlier", fresh!!.fadeOutStartMs >= old.fadeOutStartMs)
+        if (AdhdPlanner.isLiveExitUpdate(old, fresh, 60_000L)) {
+            assertTrue(fresh.endMs >= old.endMs)
         }
         // Una salida más temprana (aunque esté en frase) se rechaza.
         val earlier = old.copy(endMs = 94_000L, clipDurationMs = 54_000L, fadeOutStartMs = 90_000L, exitOnPhrase = true)

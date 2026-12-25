@@ -346,9 +346,9 @@ class LyricsStore(
 
     private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** Las más viejas fuera cuando pasan de [MAX_FILES]: unos pocos MB como mucho. Los desfases no se tocan. */
+    /** Las más viejas fuera cuando pasan de [MAX_FILES]: unos pocos MB como mucho. Los desfases y las copias [FIRST] no se tocan. */
     private fun trim() {
-        val files = dir.listFiles()?.filter { it.name != OFFSETS_FILE } ?: return
+        val files = dir.listFiles()?.filter { it.name != OFFSETS_FILE && !it.name.endsWith(FIRST) } ?: return
         if (files.size <= MAX_FILES) return
         files.map { it to it.lastModified() }
             .sortedBy { it.second }

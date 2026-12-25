@@ -435,7 +435,7 @@ object DjTempoMatch {
      * El perfil de tempo de un análisis. Sin BPM también hay perfil (bpm 0): un análisis entero sin pulso tiene que
      * poder corregir en el índice un BPM viejo, y dice «sin pulso» en vez de «sin medir».
      */
-    fun profileOf(m: AudioMetrics): TempoProfile? {
+    fun profileOf(m: AudioMetrics): TempoProfile {
         val bpm = m.bpm?.takeIf { it > 20.0 } ?: 0.0
         var measured = 0
         var withKick = 0

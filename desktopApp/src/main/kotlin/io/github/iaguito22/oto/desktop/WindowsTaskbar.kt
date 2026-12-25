@@ -27,10 +27,9 @@ private val taskbarIcons by lazy {
 }
 
 internal fun useSharpTaskbarIcons(window: Window) {
-    if (System.getProperty("os.name").startsWith("Windows")) window.iconImages = taskbarIcons
+    if (isWindowsDesktop) window.iconImages = taskbarIcons
 }
 
-private val isWindows = System.getProperty("os.name").startsWith("Windows")
 private fun hwnd(window: Window) = com.sun.jna.platform.win32.WinDef.HWND(Native.getWindowPointer(window))
 
 /**
@@ -39,7 +38,7 @@ private fun hwnd(window: Window) = com.sun.jna.platform.win32.WinDef.HWND(Native
  * minimiza al volver a clicar su botón de la barra de tareas.
  */
 internal fun placeBelowWithoutActivation(window: Window, above: Window): Boolean {
-    if (!isWindows || !window.isShowing || !above.isShowing) return false
+    if (!isWindowsDesktop || !window.isShowing || !above.isShowing) return false
     return runCatching {
         val user = com.sun.jna.platform.win32.User32.INSTANCE
         // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
@@ -49,7 +48,7 @@ internal fun placeBelowWithoutActivation(window: Window, above: Window): Boolean
 
 /** Restaura [window] de minimizada sin activarla y la deja debajo de [above]. */
 internal fun restoreBelowWithoutActivation(window: Window, above: Window): Boolean {
-    if (!isWindows || !window.isShowing) return false
+    if (!isWindowsDesktop || !window.isShowing) return false
     return runCatching {
         val target = hwnd(window)
         if (((window as? java.awt.Frame)?.extendedState ?: 0) and java.awt.Frame.ICONIFIED != 0)
@@ -69,7 +68,7 @@ private val deferUser by lazy { Native.load("user32", DeferUser32::class.java, c
 internal class NativeShift(val window: Window, val startX: Int, val startY: Int, val dx: Int, val dy: Int)
 
 internal fun nativeShift(window: Window, dxLogical: Int, dyLogical: Int): NativeShift? {
-    if (!isWindows || !window.isShowing) return null
+    if (!isWindowsDesktop || !window.isShowing) return null
     return runCatching {
         val rect = com.sun.jna.platform.win32.WinDef.RECT()
         if (!com.sun.jna.platform.win32.User32.INSTANCE.GetWindowRect(hwnd(window), rect)) return null
@@ -94,7 +93,7 @@ internal fun applyNativeShift(shifts: List<NativeShift>, progress: Float): Boole
 
 /** The shell owns taskbar buttons; changing them must not hide or recreate AWT windows. */
 internal fun updateTaskbarEntry(window: Window, show: Boolean) {
-    if (!System.getProperty("os.name").startsWith("Windows") || !window.isShowing) return
+    if (!isWindowsDesktop || !window.isShowing) return
     runCatching {
         val ole = Ole32.INSTANCE
         val init = ole.CoInitializeEx(null, Ole32.COINIT_APARTMENTTHREADED).toInt()

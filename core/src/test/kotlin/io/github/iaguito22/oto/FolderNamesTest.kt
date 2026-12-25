@@ -1,15 +1,10 @@
 package io.github.iaguito22.oto
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.remote.LibraryReplica
 import java.io.File
-import kotlin.io.path.createTempDirectory
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -21,15 +16,12 @@ import org.junit.Test
 
 /** Una carpeta es su nombre: si dos acaban con el mismo, se juntan sin remedio. */
 class FolderNamesTest {
-    private val dir = createTempDirectory("oto-carpetas").toFile()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val testPrefs = TestPrefs("oto-carpetas")
+    private val dir get() = testPrefs.dir
 
-    @After fun clean() { scope.cancel(); dir.deleteRecursively() }
+    @After fun clean() { testPrefs.close() }
 
-    private fun prefs(name: String) = Prefs(
-        PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name-main.preferences_pb") }),
-        PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "$name-lists.preferences_pb") }),
-    )
+    private fun prefs(name: String) = testPrefs.prefs("$name-main", "$name-lists")
 
     private suspend fun Prefs.inside(folder: String) = storedPlaylists().filter { it.folder == folder }.map { it.name }.toSet()
 

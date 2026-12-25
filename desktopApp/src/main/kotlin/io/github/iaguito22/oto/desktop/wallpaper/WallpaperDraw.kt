@@ -266,7 +266,7 @@ internal fun DrawScope.drawViz(sc: WallpaperScene, bloom: Boolean) {
     val g = sc.G ?: return; val p = sc.p; val U = sc.U; val a = sc.audio
     if (!p.visualizador) return
     val rot = sc.vtime * p.giro * .25f
-    translate(g.cx + sc.shakeX, g.cy + sc.shakeY) { scale(sc.pulse, sc.pulse, Offset.Zero) { rotate(0f, Offset.Zero) {
+    translate(g.cx + sc.shakeX, g.cy + sc.shakeY) { scale(sc.pulse, sc.pulse, Offset.Zero) {
         when (p.estilo) {
             "malla" -> drawMallaBand(sc, g, bloom)
             "ncs" -> {
@@ -351,7 +351,7 @@ internal fun DrawScope.drawViz(sc: WallpaperScene, bloom: Boolean) {
             }
             "barras" -> drawCircle(hsl(sc.h1, sc.sat, .65f, .6f + .4f * max(U.kick, a.punch)), g.R * (1.08f + .04f * U.kick), Offset.Zero, style = Stroke(2.5f * g.d * (if (bloom) 2f else 1f)))
         }
-    } } }
+    } }
 }
 
 /** Banda de la malla NCS: relleno translúcido, hilos paralelos dentro y los dos bordes (el de fuera, lo que más brilla). */

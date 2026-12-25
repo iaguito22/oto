@@ -98,7 +98,7 @@ class AndroidAudioAnalyzer(
                 }
             } catch (c: CancellationException) {
                 throw c
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 Timber.d(t, "análisis local omitido para %s", trackId)
                 null
             } finally {
@@ -184,15 +184,12 @@ class AndroidAudioAnalyzer(
                             val newRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                             val newCh = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
                             pcmEncoding = outFmt.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                            if ((newRate != sampleRate || newCh != channels) && decodedFrames == 0L) {
-                                sampleRate = newRate
-                                channels = newCh
-                                maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
+                            val formatChanged = newRate != sampleRate || newCh != channels
+                            sampleRate = newRate
+                            channels = newCh
+                            maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
+                            if (formatChanged && decodedFrames == 0L) {
                                 session = AudioAnalyzer.Session(trackId, sampleRate, channels)
-                            } else {
-                                sampleRate = newRate
-                                channels = newCh
-                                maxFrames = sampleRate.toLong() * MAX_ANALYZE_SECONDS
                             }
                         }
                         outIdx >= 0 -> {

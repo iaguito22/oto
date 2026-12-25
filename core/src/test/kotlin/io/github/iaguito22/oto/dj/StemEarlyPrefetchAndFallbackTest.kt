@@ -111,14 +111,11 @@ class StemEarlyPrefetchAndFallbackTest {
             stemsAvailable = false,
         )
 
-        assertNotNull("Debe generar un plan de puente", spec)
         assertEquals(
             "Sin stems y con tempo cuadrable debe elegir BeatMatchLongMix (beatmatch+EQ) antes que fundido plano",
             DjBridgeStyle.BeatMatchLongMix,
             spec.style,
         )
-        assertNotEquals(DjBridgeStyle.SmartFade, spec.style)
-        assertNotEquals(DjBridgeStyle.WashOutFade, spec.style)
         assertTrue("Debe ajustar tempo para cuadrar BPM", spec.tempoMatchRatio in 0.90..1.10)
         assertTrue("Debe incluir bass swap en compás", spec.bassSwapFrac in 0.10f..0.75f)
     }

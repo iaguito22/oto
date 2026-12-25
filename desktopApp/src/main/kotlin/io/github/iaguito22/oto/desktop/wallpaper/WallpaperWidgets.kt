@@ -434,23 +434,18 @@ internal fun DrawScope.drawControls(sc: WallpaperScene, g: Geometry, tm: TextMea
             val end = buttons(x - slot * .2f, by, slot)
             if (p.ctlVolumen) volume(end + slot * .15f, by, r.right - end - slot * .15f, max(2f, h * .02f))
         }
-        else -> {   // píldora y compacta (una tarjeta pequeña con las esquinas menos redondas)
-            val compact = p.ctlEstilo == "compacta"
-            val h = r.height; val pad = h * .13f; val corner = if (compact) h * .24f else h / 2
-            // compacta: sin fondo, como los widgets minimalistas (la carátula, el título y el artista sueltos)
-            if (!compact) {
-                drawRoundRect(Color.Black, r.topLeft, r.size, CornerRadius(corner), alpha = alpha * p.ctlFondo)
-                drawRoundRect(Color.White, r.topLeft, r.size, CornerRadius(corner), alpha = alpha * .08f, style = Stroke(g.d))
-            }
-            var x = r.left + (if (compact) 0f else pad)
+        else -> {   // píldora
+            val h = r.height; val pad = h * .13f; val corner = h / 2
+            drawRoundRect(Color.Black, r.topLeft, r.size, CornerRadius(corner), alpha = alpha * p.ctlFondo)
+            drawRoundRect(Color.White, r.topLeft, r.size, CornerRadius(corner), alpha = alpha * .08f, style = Stroke(g.d))
+            var x = r.left + pad
             if (p.ctlCaratula) {
                 val s = h - pad * 2
-                if (compact) drawRoundRect(Color.Black, Offset(x + g.d * 2, r.top + pad + g.d * 3), Size(s, s), CornerRadius(s * .18f), alpha = alpha * .35f)
-                cover(x, r.top + pad, s, if (compact) s * .18f else s / 2); x += s + pad * .9f
+                cover(x, r.top + pad, s, s / 2); x += s + pad * .9f
             } else x += pad
-            val slot = u * (if (compact) .044f else .053f)
+            val slot = u * .053f
             val btnW = slot * (3 + listOf(p.ctlMeGusta, p.ctlAleatorio, p.ctlRepetir).count { it })
-            val volW = if (p.ctlVolumen) u * (if (compact) .09f else .11f) else 0f
+            val volW = if (p.ctlVolumen) u * .11f else 0f
             val bx = r.right - pad - volW - btnW - (if (p.ctlVolumen) 0f else h * .12f)
             val tw = bx - x - pad * .6f
             if (p.ctlTitulo && tw > h) {

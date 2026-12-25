@@ -94,8 +94,8 @@ class AdhdForcedExitGateTest {
         var pos = 103_000L
         while (pos < 103_400L) { assertTrue(c.ok(now, pos, playing = true)); now += 20L; pos += 20L }
         assertFalse(c.ok(now, 110_000L, playing = true))
-        // Y aunque la posición ya «pase» del salto, no se da por llegada sin seguir la reproducción.
-        assertTrue(AdhdForcedExitGate.arrived(110_000L, 104_000L, playing = true))
+        // Y aunque la posición ya «pase» del salto, no se da por llegada si no está reproduciendo.
+        assertFalse(AdhdForcedExitGate.arrived(110_000L, 104_000L, playing = false))
     }
 
     @Test

@@ -522,7 +522,7 @@ internal object LongBridgeWorker {
             var lastReported: Triple<MixPrepStage, Int?, Int?>? = null
             while (process.isAlive) {
                 if (onProgress != null) {
-                    val cur = readProgress(dir)
+                    val cur = withContext(Dispatchers.IO) { readProgress(dir) }
                     if (cur != null && cur != lastReported) {
                         lastReported = cur
                         onProgress(cur.first, cur.second, cur.third)

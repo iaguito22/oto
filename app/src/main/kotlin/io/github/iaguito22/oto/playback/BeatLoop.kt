@@ -244,32 +244,21 @@ class BeatLoopAudioProcessor : BaseAudioProcessor() {
 @OptIn(UnstableApi::class)
 class LoopSink(sink: AudioSink, private val loop: BeatLoopAudioProcessor) : ForwardingAudioSink(sink) {
     @Volatile private var offsetUs = 0L
-    @Volatile private var lastSubmittedPtsUs = Long.MIN_VALUE
-    @Volatile private var clockUs = Long.MIN_VALUE
-    @Volatile private var rate = 0
-    @Volatile private var channels = 0
-    @Volatile private var encoding = 0
+    private val telemetry = SinkTelemetry()
     private var needStart = true
 
-    fun pendingMs(): Long? {
-        val p = lastSubmittedPtsUs
-        val c = clockUs
-        if (p == Long.MIN_VALUE || c == Long.MIN_VALUE) return null
-        return (p - c) / 1000L
-    }
+    fun pendingMs(): Long? = telemetry.pendingMs()
 
-    fun formatSummary(): String = "${rate}Hz/${channels}ch/enc=$encoding"
+    fun formatSummary(): String = telemetry.formatSummary()
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
-        rate = inputFormat.sampleRate
-        channels = inputFormat.channelCount
-        encoding = inputFormat.pcmEncoding
+        telemetry.configure(inputFormat)
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val pos = super.getCurrentPositionUs(sourceEnded)
-        if (pos != AudioSink.CURRENT_POSITION_NOT_SET) clockUs = pos
+        if (pos != AudioSink.CURRENT_POSITION_NOT_SET) telemetry.clockUs = pos
         return pos
     }
 
@@ -280,14 +269,13 @@ class LoopSink(sink: AudioSink, private val loop: BeatLoopAudioProcessor) : Forw
 
     override fun flush() {
         needStart = true
-        lastSubmittedPtsUs = Long.MIN_VALUE
-        clockUs = Long.MIN_VALUE
+        telemetry.flush()
         loop.onSinkFlush()
         super.flush()
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        lastSubmittedPtsUs = presentationTimeUs
+        telemetry.lastSubmittedPtsUs = presentationTimeUs
         if (needStart) {
             needStart = false
             loop.onFirstBuffer(longArrayOf(presentationTimeUs, presentationTimeUs - offsetUs))

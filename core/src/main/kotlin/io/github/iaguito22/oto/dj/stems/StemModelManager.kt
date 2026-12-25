@@ -124,17 +124,15 @@ class StemModelManager(
             _state.value = StemModelState.Ready(finalSize)
             true
         } catch (cancel: CancellationException) {
-            runCatching { partFile.delete() }
             if (!isInstalled) _state.value = StemModelState.NotInstalled
             throw cancel
         } catch (err: Exception) {
-            runCatching { partFile.delete() }
             Timber.tag(LoadProblem.TAG).w("Modelo IA: %s", LoadProblem.cause(err))
             _state.value = StemModelState.Error(if (LoadProblem.isOffline(err)) LoadProblem.Offline.title else err.message ?: "No se pudo descargar el modelo IA")
             false
         } finally {
             runCatching { conn?.disconnect() }
-            if (!isInstalled && partFile.exists()) runCatching { partFile.delete() }
+            if (partFile.exists()) runCatching { partFile.delete() }
         }
     }
 

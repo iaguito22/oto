@@ -203,6 +203,5 @@ class MprisModelTest {
         val url = "https://lh3.googleusercontent.com/b"
         assertFalse(artwork.download(url))
         assertEquals(url, artwork.url(url))
-        assertNotEquals(0, url.length)
     }
 }

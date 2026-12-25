@@ -1,7 +1,6 @@
 package io.github.iaguito22.oto.desktop.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut

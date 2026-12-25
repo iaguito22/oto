@@ -395,10 +395,9 @@ class DjTempoMatchTest {
             return plan(a, b)
         }
         val singing = echoPair(0.60)
+        assertNotEquals(DjBridgeStyle.BeatMatchLongMix, singing.style)
         if (singing.style == DjBridgeStyle.FilterEcho) {
             assertTrue("B canta: no se estira al 7 %", singing.beatAligned != true && singing.tempoMatchRatio == 1.0)
-        } else {
-            assertNotEquals(DjBridgeStyle.BeatMatchLongMix, singing.style)
         }
         val instrumental = echoPair(0.05)
         assertEquals("el choque de textura fuerza el filtro con eco", DjBridgeStyle.FilterEcho, instrumental.style)

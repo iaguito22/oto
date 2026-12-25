@@ -400,9 +400,7 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
             // El móvil solo recibe bucle encendido o apagado por el enlace.
             onLoop = { if(m != null) toMobile("loop") { it.put("value", !m.loop) } else player.setLoop(loopMode.next) },
             djActive = djActive && m == null,
-            djMode = djMode,
             djTanda = djTanda,
-            djFullOnce = djFullOnce && m == null,
             mixing = mixing && m == null,
             preparingMix = nextMix?.ready == false && m == null,
             nextMix = nextMix.takeIf { m == null },
@@ -411,13 +409,6 @@ fun ApplicationScope.ModularDesktop(player: DesktopPlayerConnection, prefs: Pref
                 MixMark(start.toFloat() / nowPlaying.durationMs, (nm.switchMs ?: start).toFloat() / nowPlaying.durationMs, nm.ready)
             },
             onSkipTanda = player::skipDjTanda,
-            onToggleAdhd = {
-                player.setDjMode(
-                    if (djMode == io.github.iaguito22.oto.dj.DjMode.Adhd) io.github.iaguito22.oto.dj.DjMode.Club
-                    else io.github.iaguito22.oto.dj.DjMode.Adhd
-                )
-            },
-            onPlayDjFullOnce = player::playDjFullOnce,
             coverMenu = coverMenu,
             verticalPin =if(playerSolo && form==PlayerForm.Vertical) ({
                 HoverAction(pinIcon(pinned),if(pinned) "Desfijar" else "Fijar sobre otras ventanas",enabled=chrome,

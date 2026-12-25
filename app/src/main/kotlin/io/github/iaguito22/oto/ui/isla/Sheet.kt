@@ -335,8 +335,6 @@ private class MorphShape(
     private val dropRadius: Float,
     private val radius: Float,
 ) : Shape {
-    private var frame = 0
-
     fun localRect(m: Float): Rect {
         val c = (state.origin ?: dropCenter()) - Offset(target.left, target.top)
         val r = if (state.origin == null) dropRadius else dropRadius * 0.5f
@@ -354,7 +352,6 @@ private class MorphShape(
     fun copyForFrame(): Shape {
         val m = state.morph.value
         if (m >= 0.999f && state.drag == 0f) return settledShape
-        frame++
         val r = localRect(m)
         val corner = cornerFor(m)
         return object : Shape {

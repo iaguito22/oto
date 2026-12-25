@@ -215,12 +215,10 @@ internal sealed class Setup
             folder = path;
             ShowFolder(false);
         }
-        catch (Exception error)
-        {
-            if (!(error is ArgumentException || error is NotSupportedException || error is IOException || error is UnauthorizedAccessException))
-                throw;
-            Get<TextBlock>("FolderError").Text = "Elige una carpeta válida en una unidad local.";
-        }
+        catch (ArgumentException) { Get<TextBlock>("FolderError").Text = "Elige una carpeta válida en una unidad local."; }
+        catch (NotSupportedException) { Get<TextBlock>("FolderError").Text = "Elige una carpeta válida en una unidad local."; }
+        catch (IOException) { Get<TextBlock>("FolderError").Text = "Elige una carpeta válida en una unidad local."; }
+        catch (UnauthorizedAccessException) { Get<TextBlock>("FolderError").Text = "Elige una carpeta válida en una unidad local."; }
     }
 
     private async Task HandlePrimary()

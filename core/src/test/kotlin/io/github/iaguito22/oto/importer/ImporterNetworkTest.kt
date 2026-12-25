@@ -1,12 +1,7 @@
 package io.github.iaguito22.oto.importer
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.Heard
-import io.github.iaguito22.oto.Prefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import io.github.iaguito22.oto.TestPrefs
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -14,19 +9,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 
 /** Un corte de red a mitad de una importación no es «esa canción no existe». */
 class ImporterNetworkTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val dir = Files.createTempDirectory("oto-import-red").toFile()
-    private val prefs = Prefs(
-        PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
-        PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") }),
-    )
+    private val testPrefs = TestPrefs("oto-import-red")
+    private val scope get() = testPrefs.scope
+    private val prefs = testPrefs.prefs()
     private val unreachable: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val searched: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
     private val importer = Importer(prefs, scope, searchTrack = { t ->
@@ -42,7 +32,7 @@ class ImporterNetworkTest {
     private suspend fun done() = withTimeout(20_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
     private suspend fun saved() = prefs.storedPlaylists().single().songs.map { it.id.removePrefix("yt-") }
 
-    @After fun close() { scope.cancel(); dir.deleteRecursively() }
+    @After fun close() { testPrefs.close() }
 
     @Test fun aNetworkFailureIsNotReportedAsMissing() = runBlocking {
         unreachable += "B"

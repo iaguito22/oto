@@ -201,11 +201,11 @@ class DjWorkflowAndBridgesTest {
         // Avanzar hasta forzar una transición de tanda (blockLen <= 6) y verificar puente + razón.
         var foundBridgePick: Dj.Pick? = null
         repeat(10) {
+            if (foundBridgePick != null) return@repeat
             dj.next() ?: return@repeat
             val last = dj.picks.last()
             if (last.isBridge || (last.reason?.startsWith("Puente de ") == true)) {
                 foundBridgePick = last
-                return@repeat
             }
         }
 
@@ -432,10 +432,8 @@ class DjWorkflowAndBridgesTest {
             dj.settle()
             val pick = dj.next()
             assertNotNull("Expected DJ to pick a track from shared playlist", pick)
-            if (pick != null) {
-                if (pick.id.startsWith("comp-")) compWins++
-                if (pick.id.startsWith("far-")) farWins++
-            }
+            if (pick!!.id.startsWith("comp-")) compWins++
+            if (pick.id.startsWith("far-")) farWins++
         }
         assertTrue("Expected beat-compatible 121 BPM tracks to strongly beat 165 BPM tracks ($compWins vs $farWins)", compWins > farWins)
     }

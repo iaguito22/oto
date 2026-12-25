@@ -30,12 +30,7 @@ class DjConcurrencyTest {
     private val utc = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 6, 15, 16, 0, 0, 0, utc).toInstant().toEpochMilli()
 
-    private val noCatalog = object : Catalog {
-        override suspend fun artist(id: String): ArtistInfo? = null
-        override suspend fun songs(info: ArtistInfo): List<Track> = emptyList()
-        override suspend fun radio(id: String): List<Track> = emptyList()
-        override suspend fun find(name: String): String? = null
-    }
+    private val noCatalog = EmptyCatalog
 
     private val artists = (1..24).map { "art$it" }
 

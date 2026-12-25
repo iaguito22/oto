@@ -4,6 +4,7 @@ import io.github.iaguito22.oto.dj.stems.SeparatedStems
 import io.github.iaguito22.oto.dj.stems.StemDiskCache
 import io.github.iaguito22.oto.dj.stems.StemSeparator
 import io.github.iaguito22.oto.dj.stems.StemTiming
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.BufferedOutputStream
@@ -167,7 +168,7 @@ object DjBridgeRenderer {
             val beatMs = if (spec.bpmA > 20.0) 60_000.0 / (spec.bpmA * outRatio) else 500.0
             val durFrames = (((spec.transitionDurationMs / 1000.0) * sampleRate).roundToInt()).coerceIn(sampleRate * 2, sampleRate * 12)
             val outOffsetFrames = when {
-                filterEchoBeatAligned -> filterEchoBStartFrames(spec, durFrames, tempoMatched = true, sr = sampleRate)
+                filterEchoBeatAligned -> filterEchoBStartFrames(durFrames, tempoMatched = true)
                 spec.style == DjBridgeStyle.DropSwap -> (((spec.pickupMs.coerceAtLeast(400L) * outRatio) / 1000.0) * sampleRate).roundToInt()
                 else -> 0
             }
@@ -429,7 +430,7 @@ object DjBridgeRenderer {
             val leftMs = (deadlineNs - System.nanoTime()) / 1_000_000L
             if (leftMs < 1_000L) return null
             val sub = DjDsp.sliceStereo(slice, fStart, winFrames)
-            val sep = runCatching {
+            val sep = try {
                 separator.separateWithProgress(
                     stereoPcm = sub,
                     sampleRate = sampleRate,
@@ -442,7 +443,11 @@ object DjBridgeRenderer {
                         }
                     },
                 )
-            }.getOrNull() ?: return null
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            } ?: return null
             val aligned = alignStemsToSampleRate(sep, sampleRate)
             val copyFrames = minOf(winFrames, aligned.vocals.size / 2, aligned.instrumental.size / 2)
             val fullVoc = FloatArray(slice.size)

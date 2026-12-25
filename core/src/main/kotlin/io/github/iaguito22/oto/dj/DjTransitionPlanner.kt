@@ -140,8 +140,6 @@ object DjTransitionPlanner {
         configuredFadeMs: Long,
         outgoingAudio: AudioMetrics? = null,
         incomingAudio: AudioMetrics? = null,
-        outgoingVibe: VibeScore? = null,
-        incomingVibe: VibeScore? = null,
         outgoingGenre: String? = null,
         incomingGenre: String? = null,
         tandaChanged: Boolean = false,

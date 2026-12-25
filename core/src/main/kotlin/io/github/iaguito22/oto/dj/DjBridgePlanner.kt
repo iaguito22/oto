@@ -7,6 +7,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -723,6 +724,23 @@ object DjBridgePlanner {
         val roomyEarly = ArrayList<CandidatePair>()
         // Mezclas limpias con la voz de A sobre B, para [betterSite].
         val sites = ArrayList<CandidatePair>()
+        /** Lo más que se queda seguido sin bajo el cruce de [c]: suena el de A hasta el relevo de graves y luego el de B. */
+        fun bassGapMs(c: CandidatePair): Long {
+            fun low(bars: List<BarFeature>, lufs: Double, atMs: Long) =
+                (bars.lastOrNull { it.startMs <= atMs }?.lowRms ?: 0.0) * 10.0.pow(-(lufs + 14.0).coerceAtLeast(0.0) / 20.0)
+            val before = barsA.filter { it.endMs > c.cueOutStartMs - 8_000L && it.startMs < c.cueOutStartMs }.map { it.lowRms }.sorted()
+            if (before.isEmpty() || barsB.isEmpty()) return 0L
+            val floor = before[before.size / 2] * 10.0.pow(-(lufsA + 14.0).coerceAtLeast(0.0) / 20.0) * NO_BASS_RATIO
+            var gap = 0L
+            var longest = 0L
+            for (t in 0L until c.transitionDurMs step BASS_STEP_MS) {
+                val now = if (t < c.transitionDurMs * c.bassSwapFrac) low(barsA, lufsA, c.cueOutStartMs + (t * c.outgoingTempoRatio).roundToLong())
+                else low(barsB, lufsB, c.entryInMs + (t * c.tempoRatio).roundToLong())
+                gap = if (now < floor) gap + BASS_STEP_MS else 0L
+                longest = max(longest, gap)
+            }
+            return longest
+        }
         fun preferMixes(): CandidatePair? {
             val mix = bestMix
             val other = bestOther
@@ -744,9 +762,11 @@ object DjBridgePlanner {
             // Con casi los mismos puntos, un cruce corto pegado al final de A deja sitio a uno largo del mismo estilo
             // (issue #18). De los que casi empatan, el que más tarde acaba: que A no pierda canción por alargar.
             if (picked.transitionDurMs >= CLUB_SHORT_MASH_MS) return picked
+            val pickedGap = bassGapMs(picked)
             return roomy.filter {
                 it.style == picked.style && it.score >= picked.score - CLUB_ROOMY_MARGIN &&
-                    it.cueOutEndMs >= picked.cueOutEndMs - CLUB_ROOMY_END_MS
+                    it.cueOutEndMs >= picked.cueOutEndMs - CLUB_ROOMY_END_MS &&
+                    bassGapMs(it) < pickedGap + CLUB_ROOMY_BASS_GAP_MS
             }.maxWithOrNull(compareBy({ it.cueOutEndMs / 4_000L }, { it.score })) ?: picked
         }
         // Para `trace`: la mejor puntuación vista por estilo y desenlace (limpia, voz A, voz B, frase, estribillo).
@@ -2512,6 +2532,14 @@ object DjBridgePlanner {
     private const val CLUB_ROOMY_MS = 14_000L
     private const val CLUB_ROOMY_MARGIN = 0.5
     private const val CLUB_ROOMY_END_MS = 16_000L
+    /**
+     * Cuánto más que la corta puede estar seguida sin bajo la larga (Bad → New Rules: 10 s más,
+     * «me suena peor»; con 6 s más, Iago las dio por buenas).
+     */
+    private const val CLUB_ROOMY_BASS_GAP_MS = 8_000L
+    private const val BASS_STEP_MS = 250L
+    /** Sin bajo: 10 dB por debajo de los graves de A antes de la mezcla. */
+    private const val NO_BASS_RATIO = 0.32
 
 
     internal fun bDropInLongMash(dropsB: List<BuildupDrop>, entryMs: Long, longSpanBMs: Long): Boolean =

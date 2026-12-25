@@ -81,7 +81,6 @@ class MdxNetStemSeparator(
     @Volatile private var runner: OnnxTensorRunner? = null
     @Volatile private var runnerModelPath: String? = null
     @Volatile private var closed = false
-    private var reusableScratch: ChunkScratch? = null
     private var idleJob: Job? = null
 
     init {
@@ -230,9 +229,7 @@ class MdxNetStemSeparator(
                             val dimF = shape.getOrNull(2)?.toInt()?.takeIf { it > 0 } ?: DEFAULT_DIM_F
                             val dimT = shape.getOrNull(3)?.toInt()?.takeIf { it > 0 } ?: DEFAULT_DIM_T
                             val nFft = dimF * 2
-                            val scratch = reusableScratch?.takeIf {
-                                it.nFft == nFft && it.hop == DEFAULT_HOP && it.dimF == dimF && it.dimT == dimT
-                            } ?: ChunkScratch(nFft, DEFAULT_HOP, dimF, dimT, cachedWindow(nFft))
+                            val scratch = ChunkScratch(nFft, DEFAULT_HOP, dimF, dimT, cachedWindow(nFft))
                             val startedNs = System.nanoTime()
                             val pipeline = usePipelinedStft()
                             val result = try {
@@ -247,8 +244,6 @@ class MdxNetStemSeparator(
                                     pipelineExecutor = if (pipeline) stftExecutorLazy.value else null,
                                 )
                             } finally {
-                                // Soltar ~22 MB de scratch inmediatamente tras separar (recrearlo cuesta <1 ms).
-                                reusableScratch = null
                                 touchIdleClose()
                             } ?: return@withLock null
                             recordTiming(modelFile, stereoPcm.size / 2, sampleRate, (System.nanoTime() - startedNs) / 1_000_000L)
@@ -316,18 +311,8 @@ class MdxNetStemSeparator(
         runCatching {
             runBlocking {
                 withTimeoutOrNull(3_000L) {
-                    mutex.withLock {
-                        runCatching { runner?.close() }
-                        runner = null
-                        runnerModelPath = null
-                        reusableScratch = null
-                    }
-                } ?: run {
-                    runCatching { runner?.close() }
-                    runner = null
-                    runnerModelPath = null
-                    reusableScratch = null
-                }
+                    mutex.withLock { releaseRunner() }
+                } ?: releaseRunner()
             }
         }
         synchronized(cache) { cache.clear() }
@@ -374,7 +359,6 @@ class MdxNetStemSeparator(
         runCatching { runner?.close() }
         runner = null
         runnerModelPath = null
-        reusableScratch = null
         synchronized(cache) { cache.clear() }
     }
 

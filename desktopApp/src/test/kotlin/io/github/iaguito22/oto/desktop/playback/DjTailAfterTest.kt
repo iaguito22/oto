@@ -46,7 +46,6 @@ class DjTailAfterTest {
         val up = dj.prepareNextUp(3).map { it.track.id }
         // Todas a tempos imposibles: sin protección cambiaría la 2.ª.
         (listOf(playing.id) + up).forEachIndexed { i, id -> cache.put(metricsAt(id, if (i % 2 == 0) 100.0 else 140.0)) }
-        val ids = listOf(playing.id) + up
         val withManual = listOf(playing.id, "manual") + up
         val protectedWithManual = djTempoProtected(withManual, 0, null, null, upcomingIds = up)
         org.junit.Assert.assertTrue(up[1] in protectedWithManual)

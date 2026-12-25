@@ -14,6 +14,35 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sqrt
 
+internal class SinkTelemetry {
+    @Volatile var lastSubmittedPtsUs = Long.MIN_VALUE
+    @Volatile var clockUs = Long.MIN_VALUE
+    @Volatile var rate = 0
+    @Volatile var channels = 0
+    @Volatile var encoding = 0
+
+    /** Cuántos ms de PCM ya entregados al AudioTrack siguen en vuelo esperando salir. */
+    fun pendingMs(): Long? {
+        val pts = lastSubmittedPtsUs
+        val clk = clockUs
+        if (pts == Long.MIN_VALUE || clk == Long.MIN_VALUE) return null
+        return (pts - clk) / 1000L
+    }
+
+    fun formatSummary(): String = "${rate}Hz/${channels}ch/enc=$encoding"
+
+    fun configure(format: Format) {
+        rate = format.sampleRate
+        channels = format.channelCount
+        encoding = format.pcmEncoding
+    }
+
+    fun flush() {
+        lastSubmittedPtsUs = Long.MIN_VALUE
+        clockUs = Long.MIN_VALUE
+    }
+}
+
 /**
  * Cuánto pegan los graves de lo que suena ahora mismo, para que la gota lata con la música.
  *
@@ -31,7 +60,6 @@ object AudioLevels {
     private val times = LongArray(SIZE)
     private val pulses = FloatArray(SIZE)
     @Volatile private var head = 0
-    @Volatile private var clockUs = Long.MIN_VALUE
     @Volatile private var clockNanos = 0L
     @Volatile private var running = false
     @Volatile private var lastUiReadNanos = 0L
@@ -50,20 +78,12 @@ object AudioLevels {
     private var tapAnchorTrackUs = Long.MIN_VALUE
     private var tapTotalSamples = 0L
     @Volatile private var tapOffsetUs = 0L
-    @Volatile private var lastSubmittedPtsUs = Long.MIN_VALUE
-    @Volatile private var lastRate = 0
-    @Volatile private var lastChannels = 0
-    @Volatile private var lastEncoding = 0
+    private val telemetry = SinkTelemetry()
 
     /** Cuántos ms de PCM ya entregados al AudioTrack del reproductor siguen en vuelo esperando salir. */
-    fun pendingMs(): Long? {
-        val pts = lastSubmittedPtsUs
-        val clk = clockUs
-        if (pts == Long.MIN_VALUE || clk == Long.MIN_VALUE) return null
-        return (pts - clk) / 1000L
-    }
+    fun pendingMs(): Long? = telemetry.pendingMs()
 
-    fun formatSummary(): String = "${lastRate}Hz/${lastChannels}ch/enc=$lastEncoding"
+    fun formatSummary(): String = telemetry.formatSummary()
 
     /** Instantánea del tap PCM a 12 kHz de lo reproducido por `player`, devolviendo `(pcm12k, originTrackMs)`. */
     fun snapshotTap12k(): Pair<FloatArray, Long>? = synchronized(tapLock) {
@@ -86,8 +106,9 @@ object AudioLevels {
     fun now(): Float {
         val nowNanos = System.nanoTime()
         lastUiReadNanos = nowNanos
-        if (!running || clockUs == Long.MIN_VALUE) return 0f
-        val t = clockUs + (nowNanos - clockNanos) / 1000
+        val clk = telemetry.clockUs
+        if (!running || clk == Long.MIN_VALUE) return 0f
+        val t = clk + (nowNanos - clockNanos) / 1000
         val h = head
         var i = h - 1
         val stop = maxOf(0, h - SIZE)
@@ -124,9 +145,7 @@ object AudioLevels {
             encoding = inputFormat.pcmEncoding
             channels = inputFormat.channelCount
             rate = inputFormat.sampleRate
-            lastEncoding = encoding
-            lastChannels = channels
-            lastRate = rate
+            telemetry.configure(inputFormat)
             alpha = if (rate > 0) (1 - exp(-2 * PI * CUTOFF_HZ / rate)).toFloat() else 0f
             super.configure(inputFormat, specifiedBufferSize, outputChannels)
         }
@@ -140,7 +159,7 @@ object AudioLevels {
             // Si el sink no se lo traga entero, el renderer vuelve a pasar el mismo búfer: se mide una sola vez.
             if (presentationTimeUs != lastPts) {
                 lastPts = presentationTimeUs
-                lastSubmittedPtsUs = presentationTimeUs
+                telemetry.lastSubmittedPtsUs = presentationTimeUs
                 measure(buffer, presentationTimeUs)
             }
             return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
@@ -149,7 +168,7 @@ object AudioLevels {
         override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
             val position = super.getCurrentPositionUs(sourceEnded)
             if (position != AudioSink.CURRENT_POSITION_NOT_SET) {
-                clockUs = position
+                telemetry.clockUs = position
                 clockNanos = System.nanoTime()
             }
             return position
@@ -167,10 +186,9 @@ object AudioLevels {
 
         // Tras un salto el sink sigue «en play» (no vuelve a llamar a play()): solo se olvida lo medido.
         override fun flush() {
-            clockUs = Long.MIN_VALUE
+            telemetry.flush()
             head = 0
             lastPts = Long.MIN_VALUE
-            lastSubmittedPtsUs = Long.MIN_VALUE
             lp1 = 0f; lp2 = 0f; sum = 0.0; fullSum = 0.0; frames = 0
             synchronized(tapLock) {
                 expectedNextTrackUs = Long.MIN_VALUE

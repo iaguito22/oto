@@ -50,7 +50,7 @@ object ReportLog {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching {
-                crash.writeText("${time.format(Date())} · Oto ${BuildConfig.VERSION_NAME} · hilo ${thread.name}\n${Log.getStackTraceString(e)}")
+                crash.writeText("${synchronized(time) { time.format(Date()) }} · Oto ${BuildConfig.VERSION_NAME} · hilo ${thread.name}\n${Log.getStackTraceString(e)}")
             }
             previous?.uncaughtException(thread, e)
         }

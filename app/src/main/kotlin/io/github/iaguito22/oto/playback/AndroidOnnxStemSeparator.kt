@@ -21,9 +21,10 @@ import java.util.EnumSet
  * Orden de proveedores de ejecución (de mayor a menor velocidad real en ARM64):
  * 1. **QNN HTP FP16** (Hexagon NPU en Snapdragon con `libQnnHtp.so` público, p. ej. Nothing Phone 2),
  *    con caché de contexto compilado en disco (`ep.context_enable`) y validación de salida en el primer trozo.
- * 2. **XNNPACK multi-hilo** (kernels NEON/FP16 en los núcleos grandes, sin copias NNAPI↔CPU).
- * 3. **NNAPI FP16** (`NNAPIFlags.USE_FP16`, solo si XNNPACK no está disponible).
- * 4. **CPU multi-hilo** (`ALL_OPT`).
+ * 2. **QNN GPU FP16** (`libQnnGpu.so`, respaldo GPU si HTP falla o no está soportado).
+ * 3. **XNNPACK multi-hilo** (kernels NEON/FP16 en los núcleos grandes, sin copias NNAPI↔CPU).
+ * 4. **NNAPI FP16** (`NNAPIFlags.USE_FP16`, solo si XNNPACK no está disponible).
+ * 5. **CPU multi-hilo** (`ALL_OPT`).
  *
  * - Cierra la sesión nativa tras 60 s de inactividad (y en `onTrimMemoryNative`) para evitar expulsiones LMK.
  * - Ejecuta en el cpuset foreground con `THREAD_PRIORITY_DEFAULT + 4` (cores grandes, cediendo a UI y audio).
@@ -207,7 +208,7 @@ class AndroidOnnxStemSeparator(
                 xnnpackFailed = true
             }
 
-            // 3. NNAPI FP16 (respaldo si XNNPACK no existe)
+            // 4. NNAPI FP16 (respaldo si XNNPACK no existe)
             if (!nnapiFailed) {
                 val nnapi = runCatching {
                     openSession { addNnapi(EnumSet.of(NNAPIFlags.USE_FP16)) }
@@ -219,7 +220,7 @@ class AndroidOnnxStemSeparator(
                 nnapiFailed = true
             }
 
-            // 4. CPU multi-hilo
+            // 5. CPU multi-hilo
             val cpu = openSession {}
             ready("${Backend.CPU.label} (${threads}h) lista")
             return cpu to Backend.CPU

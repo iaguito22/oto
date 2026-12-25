@@ -1,17 +1,13 @@
 package io.github.iaguito22.oto.importer
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.PlaylistPage
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.Prefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import io.github.iaguito22.oto.withTestPrefs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
@@ -21,29 +17,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class ImporterSpeedTest {
     private fun song(id: String, title: String = "Canción $id", artist: String = "Artista") = Heard(id, title, artist, null)
 
-    private fun testPrefs(scope: CoroutineScope, onListsRead: () -> Unit = {}): Prefs {
-        val dir = Files.createTempDirectory("oto-import-speed").toFile()
-        val lists = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") })
-        return Prefs(
-            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
-            object : DataStore<Preferences> by lists {
-                override val data = lists.data.onStart { onListsRead() }
-            },
-        )
-    }
-
     @Test fun youtubeStartsDownloadingWithoutReadingLocalLists() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
+        withTestPrefs("oto-import-speed") {
             val reads = AtomicInteger()
-            val prefs = testPrefs(scope) { reads.incrementAndGet() }
+            val lists = store("lists")
+            val prefs = Prefs(store("main"), object : DataStore<Preferences> by lists {
+                override val data = lists.data.onStart { reads.incrementAndGet() }
+            })
             // Excluir la suscripción que Prefs abre al inicializar playlists.
             withTimeout(10000) { prefs.playlists.first() }
             reads.set(0)
@@ -57,22 +42,19 @@ class ImporterSpeedTest {
             assertEquals(0, beforeFetch.get())
             assertEquals("Rock", prefs.storedPlaylists().single().name)
             assertTrue(reads.get() > 0)
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test fun failedDownloadIsNotReportedAsSuccess() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val importer = Importer(testPrefs(scope), scope, fetchYouTube = { _, _ ->
+        withTestPrefs("oto-import-speed") {
+            val importer = Importer(prefs("first"), scope, fetchYouTube = { _, _ ->
                 Result.failure(java.io.IOException("sin red"))
             })
             importer.start(listOf(SourceList("youtube:PL1", "Rock", emptyList(), pendingYouTubeId = "PL1")))
             val done = withTimeout(10000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
             assertEquals(0, done.lists)
             assertEquals(listOf("Rock"), done.failed.map { it.name })
-            val prefs = testPrefs(scope)
+            val prefs = prefs("retry")
             val retry = Importer(prefs, scope, fetchYouTube = { _, _ ->
                 Result.success(YouTubeImport.Fetched(listOf(song("a"))))
             })
@@ -80,15 +62,12 @@ class ImporterSpeedTest {
             val result = withTimeout(10000) { retry.state.first { it is ImportState.Done } as ImportState.Done }
             assertTrue(result.failed.isEmpty())
             assertEquals("Rock", prefs.storedPlaylists().single().name)
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test fun mergeKeepsLocalEditsAndAddsOnlyNewSongs() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = testPrefs(scope)
-        try {
+        withTestPrefs("oto-import-speed") {
+            val prefs = prefs()
             prefs.importPlaylist("youtube:PL1", "Local", listOf(song("b"), song("a")), 0, "Casa")
             val importer = Importer(prefs, scope, fetchYouTube = { _, _ ->
                 Result.success(YouTubeImport.Fetched(listOf(song("a"), song("c"))))
@@ -99,15 +78,12 @@ class ImporterSpeedTest {
             assertEquals("Local", saved.name)
             assertEquals("Casa", saved.folder)
             assertEquals(listOf("b", "a", "c"), saved.songs.map { it.id })
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test fun stoppingCountsOnlyPersistedLists() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = testPrefs(scope)
-        try {
+        withTestPrefs("oto-import-speed") {
+            val prefs = prefs()
             val importer = Importer(prefs, scope, fetchYouTube = { l, page ->
                 page(2)
                 if (l.name == "Lenta") kotlinx.coroutines.awaitCancellation()
@@ -121,8 +97,6 @@ class ImporterSpeedTest {
             assertTrue(done.stopped)
             assertEquals(stored.size, done.lists)
             assertEquals(stored.sumOf { it.songs.size }, done.songs)
-        } finally {
-            scope.cancel()
         }
     }
 
@@ -157,9 +131,8 @@ class ImporterSpeedTest {
     }
 
     @Test fun spotifyImporterUsesLocalLibraryAndSingleFlightDedup() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = testPrefs(scope)
-        try {
+        withTestPrefs("oto-import-speed") {
+            val prefs = prefs()
             // Ya está en los Me gusta de Oto: no debe buscarse en red.
             val localHit = song("yt-local", "Get Lucky", "Daft Punk")
             prefs.addLikedAll(listOf(localHit))
@@ -193,15 +166,12 @@ class ImporterSpeedTest {
             assertEquals(2, saved.size)
             assertEquals(listOf("yt-local", "yt-Instant Crush"), saved[0].songs.map { it.id })
             assertEquals(listOf("yt-Instant Crush", "yt-local"), saved[1].songs.map { it.id })
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test fun youtubeLazyImportFetchesInParallelAndSkipsOtoBackups() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = testPrefs(scope)
-        try {
+        withTestPrefs("oto-import-speed") {
+            val prefs = prefs()
             val active = AtomicInteger(0)
             val maxActive = AtomicInteger(0)
             val importer = Importer(
@@ -239,8 +209,6 @@ class ImporterSpeedTest {
             assertEquals(6, done.songs)
             assertEquals(setOf("s-LM-1", "s-LM-2"), prefs.liked.first().map { it.id }.toSet())
             assertEquals(setOf("youtube:PL1", "youtube:PL2"), prefs.storedPlaylists().mapNotNull { it.from }.toSet())
-        } finally {
-            scope.cancel()
         }
     }
 }

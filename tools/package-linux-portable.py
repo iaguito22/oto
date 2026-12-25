@@ -207,4 +207,6 @@ with arch.open('wb') as file, zstandard.ZstdCompressor(level=12).stream_writer(f
                 out.addfile(item,source.extractfile(item) if item.isfile() else None)
 
 for artifact in (deb,arch):
-    print(f'{artifact.name}: {artifact.stat().st_size} bytes; sha256={hashlib.file_digest(artifact.open("rb"),"sha256").hexdigest()}')
+    with artifact.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    print(f'{artifact.name}: {artifact.stat().st_size} bytes; sha256={digest}')

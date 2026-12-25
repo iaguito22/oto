@@ -318,11 +318,11 @@ class Arbol:
 
 
 def ejecutar(turno, args, comando, en_cola=lambda: None, empieza=lambda: None, **salida):
-    if os.environ.get("OTO_TURNO"):  # ya dentro de un turno
-        return subprocess.call(comando)
     programa = shutil.which(comando[0])
     if not programa:
         sys.exit(f"No encuentro «{comando[0]}»")
+    if os.environ.get("OTO_TURNO"):  # ya dentro de un turno
+        return subprocess.call([programa, *comando[1:]])
     yo = turno.esperar(args.accion, args.quien, args.espera, args.prioridad, en_cola)
     try:
         empieza()

@@ -201,7 +201,7 @@ class SinglePanelUiTest {
         try {
             s.shot("9-antes-de-mover")
             // Fila «Barely Breathing»: el asa sola no reproduce; arrastrándola hasta la tarjeta pasa a ser la siguiente.
-            val y = rowY(p, s, "q3")
+            val y = rowY(p, "q3")
             s.move(150f, y); s.pass(300)
             s.click(306f, y); assertEquals("pulsar el asa no salta", -1, p.played)
             s.move(150f, y); s.shot("10-hover")
@@ -231,7 +231,7 @@ class SinglePanelUiTest {
         try {
             s.move(20f, 20f); s.shot("20-siguiente"); val rest = column()
             s.move(150f, NEXT_Y); s.shot("21-siguiente-hover"); val hover = column()
-            s.move(150f, rowY(p, s, "q3")); s.shot("22-despues-hover")
+            s.move(150f, rowY(p, "q3")); s.shot("22-despues-hover")
             p.mix = NextMix("q1", 0, 0, null, false, MixPrepProgress("q1", MixPrepStage.SeparatingStems, fraction = .42f))
             s.move(150f, NEXT_Y); s.shot("23-tejiendo-hover"); val weaving = column()
             p.mix = null; s.shot("24-sin-mezcla-hover"); val plain = column()
@@ -244,7 +244,7 @@ class SinglePanelUiTest {
         } finally { s.close() }
     }
 
-    private fun rowY(p: Panel, s: ImageComposeScene, id: String) = ROWS_Y + 60f * (p.queue.indexOfFirst { it.id == id } - 1)
+    private fun rowY(p: Panel, id: String) = ROWS_Y + 60f * (p.queue.indexOfFirst { it.id == id } - 1)
 
     private companion object { const val NEXT_Y = 520f; const val ROWS_Y = 680f; const val CLEAR_X = 270 }
 }

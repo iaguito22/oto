@@ -10,14 +10,14 @@ import org.junit.Test
  */
 class ClubRoomyTest {
     /** Un carácter por frase de 4 compases (voz) o de 8 (batería de A): `1` canta o lleva batería, `0` no. */
-    private fun metrics(id: String, bpm: Double, voice: String, drums: String): AudioMetrics {
+    private fun metrics(id: String, bpm: Double, voice: String, drums: String, bassUntilMs: Long = DUR): AudioMetrics {
         val bar = (240_000.0 / bpm).toLong()
         val bars = (0L until DUR step bar).mapIndexed { i, t ->
             val sung = if (voice[i / 4 % voice.length] == '1') 0.6 else 0.05
             val drum = if (drums[i / 8 % drums.length] == '1') 0.82 else 0.40
             BarFeature(
                 startMs = t, endMs = minOf(t + bar, DUR), localBpm = bpm, lufs = -10.5 - (0.82 - drum) * 8,
-                lowRms = 0.45, midRms = 0.28, highRms = 0.18, kickSteady = 0.85, drumEnergy = drum, harshness = 0.14,
+                lowRms = if (t < bassUntilMs) 0.45 else 0.05, midRms = 0.28, highRms = 0.18, kickSteady = 0.85, drumEnergy = drum, harshness = 0.14,
                 vocalRatio = sung, vocalPresence = sung, kickOnBeat = 0.85, chroma = List(12) { 1f / 12f },
             )
         }
@@ -42,6 +42,20 @@ class ClubRoomyTest {
         // Antes: 8 s, de 3:10 a 3:18.
         assertTrue("dura ${plan.transitionDurationMs} ms", plan.transitionDurationMs in 14_000L..28_000L)
         assertTrue("A acaba a ${plan.cueOutEndMs}: no pierde canción", plan.cueOutEndMs >= 180_000L)
+    }
+
+    /** Bad → New Rules (Iago, 23/12: «me suena peor»): la larga pasaba los graves a una B sin bajo. */
+    @Test
+    fun aLongOneThatWouldLeaveTheMixWithoutBassDoesNotReplaceTheShortOne() {
+        val plan = DjBridgePlanner.plan(
+            outgoingDurationMs = DUR, incomingDurationMs = DUR, configuredFadeMs = 14_000L,
+            outgoingAudio = metrics("roomy-a", 120.0, "0101111111111011111111110", "1111111111010"),
+            incomingAudio = metrics("roomy-b", 124.0, "10110101111011001111111101", "1", bassUntilMs = 12_000L),
+            djMode = DjMode.Club, isDjSession = true, stemsAvailable = true, longClubFromMs = Long.MAX_VALUE,
+        )
+        assertEquals(plan.reason, DjBridgeStyle.ClubMashup, plan.style)
+        // Sin mirar el bajo: 28 s, con 11 seguidos sin él.
+        assertTrue("dura ${plan.transitionDurationMs} ms", plan.transitionDurationMs < 12_000L)
     }
 
     private companion object {

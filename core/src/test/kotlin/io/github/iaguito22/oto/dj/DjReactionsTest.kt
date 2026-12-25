@@ -2,6 +2,10 @@ package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -15,12 +19,7 @@ class DjReactionsTest {
     private val utc = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 6, 15, 15, 0, 0, 0, utc).toInstant().toEpochMilli()
 
-    private val offline = object : Catalog {
-        override suspend fun artist(id: String) = null
-        override suspend fun songs(info: ArtistInfo) = emptyList<Track>()
-        override suspend fun radio(id: String) = emptyList<Track>()
-        override suspend fun find(name: String) = null
-    }
+    private val offline = EmptyCatalog
 
     /** Dos escenas de cuatro artistas, ocho canciones cada uno. */
     private fun lists() = listOf("rock", "jazz").map { scene ->
@@ -30,9 +29,22 @@ class DjReactionsTest {
         })
     }
 
-    private fun dj(log: MutableList<String>, genre: DjGenre? = null, genreOf: (Track) -> String? = { null }) =
-        Dj(Profile(lists(), emptyList(), emptyList(), emptyList(), now, utc), offline, Memory(null),
-            kotlinx.coroutines.GlobalScope, Random(7), log = { log += it }, genre = genre, genreOf = genreOf)
+    private suspend fun withDj(
+        log: MutableList<String>,
+        genre: DjGenre? = null,
+        genreOf: (Track) -> String? = { null },
+        block: suspend (Dj) -> Unit,
+    ) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            block(
+                Dj(Profile(lists(), emptyList(), emptyList(), emptyList(), now, utc), offline, Memory(null),
+                    scope, Random(7), log = { log += it }, genre = genre, genreOf = genreOf),
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
 
     /** Me gusta es pasajero: uno de hace cientos de Me gusta casi no cuenta; uno reciente, algo (menos que una lista). */
     @Test fun oldLikesBarelyCount() {
@@ -58,70 +70,75 @@ class DjReactionsTest {
     /** El mismo salto avisado por tiempo ([Dj.heard]) y por gesto ([Dj.react]) cuenta una vez. */
     @Test fun aSkipIsCountedOnce() = runBlocking {
         val log = ArrayList<String>()
-        val dj = dj(log)
-        val first = dj.start()!!
-        dj.heard(first.id, 5_000, 200_000)
-        dj.react(first.id, DjReaction.FastSkip)
-        assertEquals(1, log.count { it.startsWith("skip rápido") })
+        withDj(log) { dj ->
+            val first = dj.start()!!
+            dj.heard(first.id, 5_000, 200_000)
+            dj.react(first.id, DjReaction.FastSkip)
+            assertEquals(1, log.count { it.startsWith("skip rápido") })
+        }
     }
 
     /** Dos saltos seguidos cambian de tanda aunque la cola se prepare entre medias (antes lo deshacía). */
     @Test fun twoSkipsSurviveTheQueue() = runBlocking {
         val log = ArrayList<String>()
-        val dj = dj(log)
-        // Cola de una: la siguiente ya preparada es de la misma tanda que las saltadas.
-        val first = dj.start()!!
-        dj.prepareNextUp(1)
-        dj.heard(first.id, 5_000, 200_000)
-        dj.prepareNextUp(1)
-        val second = dj.next()!!
-        dj.prepareNextUp(1)
-        val tandas = log.count { it.startsWith("tanda:") }
-        dj.heard(second.id, 5_000, 200_000)
-        dj.next()
-        dj.prepareNextUp(1)
-        assertTrue("debería cambiar de tanda tras dos saltos: $log", log.count { it.startsWith("tanda:") } > tandas)
+        withDj(log) { dj ->
+            // Cola de una: la siguiente ya preparada es de la misma tanda que las saltadas.
+            val first = dj.start()!!
+            dj.prepareNextUp(1)
+            dj.heard(first.id, 5_000, 200_000)
+            dj.prepareNextUp(1)
+            val second = dj.next()!!
+            dj.prepareNextUp(1)
+            val tandas = log.count { it.startsWith("tanda:") }
+            dj.heard(second.id, 5_000, 200_000)
+            dj.next()
+            dj.prepareNextUp(1)
+            assertTrue("debería cambiar de tanda tras dos saltos: $log", log.count { it.startsWith("tanda:") } > tandas)
+        }
     }
 
     /** Un Me gusta suelto entre dos saltos no impide cambiar de tanda (antes ponía los saltos a cero). */
     @Test fun aLikeDoesNotResetTheSkips() = runBlocking {
         val log = ArrayList<String>()
-        val dj = dj(log)
-        val first = dj.start()!!
-        dj.prepareNextUp(1)
-        dj.heard(first.id, 5_000, 200_000)
-        dj.react(first.id, DjReaction.Like)
-        dj.prepareNextUp(1)
-        val second = dj.next()!!
-        dj.prepareNextUp(1)
-        val tandas = log.count { it.startsWith("tanda:") }
-        dj.heard(second.id, 5_000, 200_000)
-        dj.next()
-        dj.prepareNextUp(1)
-        assertTrue("debería cambiar de tanda pese al Me gusta: $log", log.count { it.startsWith("tanda:") } > tandas)
+        withDj(log) { dj ->
+            val first = dj.start()!!
+            dj.prepareNextUp(1)
+            dj.heard(first.id, 5_000, 200_000)
+            dj.react(first.id, DjReaction.Like)
+            dj.prepareNextUp(1)
+            val second = dj.next()!!
+            dj.prepareNextUp(1)
+            val tandas = log.count { it.startsWith("tanda:") }
+            dj.heard(second.id, 5_000, 200_000)
+            dj.next()
+            dj.prepareNextUp(1)
+            assertTrue("debería cambiar de tanda pese al Me gusta: $log", log.count { it.startsWith("tanda:") } > tandas)
+        }
     }
 
     /** Un salto aparta al artista un rato, no toda la sesión. */
     @Test fun aSkippedArtistComesBack() = runBlocking {
         val log = ArrayList<String>()
-        val dj = dj(log)
-        val first = dj.start()!!
-        dj.heard(first.id, 5_000, 200_000)
-        val after = (1..40).mapNotNull { dj.next().also { t -> t?.let { dj.heard(it.id, 190_000, 200_000) } } }
-        val back = after.indexOfFirst { it.who == first.who }
-        assertTrue("no vuelve durante el apartado: $back", back < 0 || back >= Dj.BAN_FIRST)
-        assertTrue("vuelve en la sesión", back >= 0)
+        withDj(log) { dj ->
+            val first = dj.start()!!
+            dj.heard(first.id, 5_000, 200_000)
+            val after = (1..40).mapNotNull { dj.next().also { t -> t?.let { dj.heard(it.id, 190_000, 200_000) } } }
+            val back = after.indexOfFirst { it.who == first.who }
+            assertTrue("no vuelve durante el apartado: $back", back < 0 || back >= Dj.BAN_FIRST)
+            assertTrue("vuelve en la sesión", back >= 0)
+        }
     }
 
     /** Me gusta es pasajero: no saca del apartado a un artista que acabas de saltar (guardarla sí lo haría). */
     @Test fun aLikeDoesNotUndoASkip() = runBlocking {
         val log = ArrayList<String>()
-        val dj = dj(log)
-        val first = dj.start()!!
-        dj.heard(first.id, 5_000, 200_000)
-        dj.react(first.id, DjReaction.Like)
-        val after = (1 until Dj.BAN_FIRST).mapNotNull { dj.next()?.also { dj.heard(it.id, 190_000, 200_000) } }
-        assertTrue("el artista saltado no vuelve por un Me gusta: ${after.map { it.who }}", after.none { it.who == first.who })
+        withDj(log) { dj ->
+            val first = dj.start()!!
+            dj.heard(first.id, 5_000, 200_000)
+            dj.react(first.id, DjReaction.Like)
+            val after = (1 until Dj.BAN_FIRST).mapNotNull { dj.next()?.also { dj.heard(it.id, 190_000, 200_000) } }
+            assertTrue("el artista saltado no vuelve por un Me gusta: ${after.map { it.who }}", after.none { it.who == first.who })
+        }
     }
 
     /**
@@ -197,17 +214,18 @@ class DjReactionsTest {
 
     /** Un Me gusta tras Guardar no alarga ni debilita el refuerzo; volver a guardarla lo renueva. */
     @Test fun aLikeAfterSavingKeepsTheBoost() = runBlocking {
-        val dj = dj(ArrayList())
-        val first = dj.start()!!
-        dj.react(first.id, DjReaction.Save)
-        assertEquals(5 to 3.0, dj.boostOf(first.key))
-        dj.next()
-        val left = dj.boostOf(first.key)!!.first
-        assertTrue("se gasta al elegir: $left", left < 5)
-        dj.react(first.id, DjReaction.Like)
-        assertEquals("Me gusta no lo toca", left to 3.0, dj.boostOf(first.key))
-        dj.react(first.id, DjReaction.Save)
-        assertEquals(5 to 3.0, dj.boostOf(first.key))
+        withDj(ArrayList()) { dj ->
+            val first = dj.start()!!
+            dj.react(first.id, DjReaction.Save)
+            assertEquals(5 to 3.0, dj.boostOf(first.key))
+            dj.next()
+            val left = dj.boostOf(first.key)!!.first
+            assertTrue("se gasta al elegir: $left", left < 5)
+            dj.react(first.id, DjReaction.Like)
+            assertEquals("Me gusta no lo toca", left to 3.0, dj.boostOf(first.key))
+            dj.react(first.id, DjReaction.Save)
+            assertEquals(5 to 3.0, dj.boostOf(first.key))
+        }
     }
 
     /** Me gusta no pide la radio de la canción, ni siquiera de una tuya; guardarla sí. */
@@ -237,10 +255,11 @@ class DjReactionsTest {
     @Test fun theTandaIsNamedAfterTheChosenGenre() = runBlocking {
         val log = ArrayList<String>()
         val pop = DjGenre("Pop", (0 until 32).mapTo(HashSet()) { "x$it" }, setOf("rock_0", "rock_1"), 1.0)
-        val dj = dj(log, genre = pop, genreOf = { if (it.who.startsWith("rock")) "Alternativa" else "Jazz" })
-        val t = dj.start()!!
-        assertEquals("Pop", dj.tandaOf(t.id))
-        dj.setGenre(DjGenre("Jazz", emptySet(), setOf("jazz_0"), 1.0))
-        assertEquals("al cambiar de género, la tanda cambia ya", "Jazz", dj.tanda)
+        withDj(log, genre = pop, genreOf = { if (it.who.startsWith("rock")) "Alternativa" else "Jazz" }) { dj ->
+            val t = dj.start()!!
+            assertEquals("Pop", dj.tandaOf(t.id))
+            dj.setGenre(DjGenre("Jazz", emptySet(), setOf("jazz_0"), 1.0))
+            assertEquals("al cambiar de género, la tanda cambia ya", "Jazz", dj.tanda)
+        }
     }
 }
