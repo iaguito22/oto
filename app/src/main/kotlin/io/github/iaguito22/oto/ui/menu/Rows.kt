@@ -235,11 +235,9 @@ fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
 /** Pulso común a ~30 fps para los esqueletos de carga, leído en fase de dibujo sin capa intermedia. */
 @Composable
 private fun rememberSkeletonAlpha(): MutableFloatState {
-    val active = LocalPlaying.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val alpha = remember { mutableFloatStateOf(0.75f) }
-    LaunchedEffect(active, lifecycle) {
-        if (!active) { alpha.floatValue = 0.75f; return@LaunchedEffect }
+    LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val start = withFrameNanos { it }
             while (true) {
