@@ -24,6 +24,8 @@ internal object DesktopCache {
 
     /** Carpetas efímeras que se vacían al arrancar (nunca contienen datos de usuario ni análisis). */
     private val EPHEMERAL_DIRS = listOf("audio-crossfade", "dj-scout", "club-largo", "mix-studio")
+    private val PROTECTED_ROOT_DIRS = setOf("onnx-ep", "lyrics", "models")
+    private val PROTECTED_DJ_FILES = setOf("audio-analysis.json", "tempo-index.json")
 
     /**
      * Limpieza segura al arrancar Oto: elimina la antigua carpeta duplicada `audio-crossfade/`,
@@ -99,12 +101,41 @@ internal object DesktopCache {
             rel == "dj/tempo-index.json"
     }
 
+    /** Recorre los archivos borrables de [cacheDir] sin entrar en carpetas protegidas ni llamar a `toRelativeString`. */
+    private inline fun forEachClearableFile(cacheDir: File, action: (File) -> Unit) {
+        if (!cacheDir.exists()) return
+        val rootDir = cacheDir.toPath().toAbsolutePath().normalize().toFile()
+        if (!rootDir.isDirectory) {
+            if (rootDir.isFile) action(rootDir)
+            return
+        }
+        var djDir: File? = null
+        val stack = ArrayDeque<File>()
+        stack.add(rootDir)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val isRoot = dir === rootDir
+            val isDj = dir === djDir
+            val children = dir.listFiles() ?: continue
+            for (f in children) {
+                if (f.isDirectory) {
+                    if (isRoot && f.name in PROTECTED_ROOT_DIRS) continue
+                    if (isDj && f.name == "audio-analysis") continue
+                    if (isRoot && f.name == "dj") djDir = f
+                    stack.add(f)
+                } else if (f.isFile) {
+                    if (isDj && f.name in PROTECTED_DJ_FILES) continue
+                    action(f)
+                }
+            }
+        }
+    }
+
     /** Tamaño en bytes de la caché vaciable (audio temporal y restos; sin descargas, letras ni análisis DJ). */
     fun clearableBytes(cacheDir: File = OtoDirs.cacheDir): Long {
-        if (!cacheDir.exists()) return 0L
-        return cacheDir.walkTopDown()
-            .filter { it.isFile && !isProtected(cacheDir, it) }
-            .sumOf { it.length() }
+        var total = 0L
+        forEachClearableFile(cacheDir) { total += it.length() }
+        return total
     }
 
     /**
@@ -112,13 +143,10 @@ internal object DesktopCache {
      * en curso. Conserva intactos los análisis del DJ, el índice de tempo, las letras y el modelo IA.
      */
     fun clearUserCache(cacheDir: File = OtoDirs.cacheDir, playingId: String? = null) {
-        if (!cacheDir.exists()) return
         val keepPrefixes = playingId?.let { id -> Tier.entries.map { "${it.key(id)}." } }.orEmpty()
-        cacheDir.walkBottomUp().forEach { f ->
-            if (!f.isFile) return@forEach
-            if (isProtected(cacheDir, f)) return@forEach
-            if (f.name.endsWith(".part")) return@forEach
-            if (keepPrefixes.any { f.name.startsWith(it) }) return@forEach
+        forEachClearableFile(cacheDir) { f ->
+            if (f.name.endsWith(".part")) return@forEachClearableFile
+            if (keepPrefixes.any { f.name.startsWith(it) }) return@forEachClearableFile
             runCatching { f.delete() }
         }
     }

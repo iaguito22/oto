@@ -87,4 +87,60 @@ class DesktopCacheTest {
         assertTrue("El modelo IA se conserva", model.exists())
         assertEquals(400L, DesktopCache.clearableBytes(root))
     }
+
+    @Test
+    fun clearableBytesAndClearUserCacheMatchReferenceWalkAcrossNestedProtectedAndClearablePaths() {
+        val root = tmp.newFolder("cache-equiv")
+        fun put(rel: String, size: Int): File = File(root, rel).apply {
+            parentFile.mkdirs()
+            writeBytes(ByteArray(size) { 1 })
+        }
+
+        // Protegidos (incluyendo subdirectorios anidados)
+        val protectedFiles = listOf(
+            put("dj/audio-analysis/a.json", 111),
+            put("dj/audio-analysis/nested/b.json", 222),
+            put("dj/audio-analysis.json", 33),
+            put("dj/tempo-index.json", 44),
+            put("lyrics/song1.json", 55),
+            put("lyrics/nested/song2.json", 66),
+            put("models/beat_this.onnx", 777),
+            put("models/v2/extra.onnx", 888),
+            put("onnx-ep/webgpu-1/win-x64/disabled.flag", 12),
+        )
+
+        // Borrables (incluyendo nombres parecidos fuera de la raíz protegida)
+        val deletableFiles = listOf(
+            put("audio/other.opus", 400),
+            put("covers/cover1.jpg", 300),
+            put("loose.tmp", 50),
+            put("dj/other.tmp", 75),
+            put("sub/dj/audio-analysis/not-protected.json", 90),
+            put("sub/lyrics/not-protected.json", 95),
+        )
+        val playing = put("audio/playing999.opus", 250)
+        val activePart = put("audio/downloading.part", 120)
+
+        val expectedBytes = root.walkTopDown()
+            .filter { it.isFile && !DesktopCache.isProtected(root, it) }
+            .sumOf { it.length() }
+
+        assertEquals(expectedBytes, DesktopCache.clearableBytes(root))
+        assertEquals(
+            deletableFiles.sumOf { it.length() } + playing.length() + activePart.length(),
+            expectedBytes,
+        )
+
+        DesktopCache.clearUserCache(root, playingId = "playing999")
+
+        protectedFiles.forEach { assertTrue("Debe conservar protegido: ${it.path}", it.exists()) }
+        assertTrue("Debe conservar la canción en reproducción", playing.exists())
+        assertTrue("Debe conservar .part en curso", activePart.exists())
+        deletableFiles.forEach { assertFalse("Debe borrar: ${it.path}", it.exists()) }
+        assertEquals(playing.length() + activePart.length(), DesktopCache.clearableBytes(root))
+
+        assertEquals(0L, DesktopCache.clearableBytes(File(root, "does-not-exist")))
+        val singleFile = put("single-cache-file", 19)
+        assertEquals(19L, DesktopCache.clearableBytes(singleFile))
+    }
 }
