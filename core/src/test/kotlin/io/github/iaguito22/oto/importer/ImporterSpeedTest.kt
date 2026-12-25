@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.PlaylistPage
+import io.github.iaguito22.oto.eventually
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.Prefs
 import kotlinx.coroutines.CoroutineScope
@@ -134,7 +135,7 @@ class ImporterSpeedTest {
             // Ya está en los Me gusta de Oto: no debe buscarse en red.
             val localHit = song("yt-local", "Get Lucky", "Daft Punk")
             prefs.addLikedAll(listOf(localHit))
-            withTimeout(10_000) { prefs.liked.first { it.isNotEmpty() } } // El flujo va un instante por detrás de lo escrito.
+            prefs.liked.eventually("no se guardó el Me gusta") { it.isNotEmpty() }
 
             val searches = AtomicInteger(0)
             val importer = Importer(

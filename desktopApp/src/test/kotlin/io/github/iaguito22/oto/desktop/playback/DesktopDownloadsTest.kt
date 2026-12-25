@@ -11,6 +11,11 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 
 class DesktopDownloadsTest {
+    /** Los lectores que abren [Prefs] y las descargas arrancan antes de escribir: uno que empieza a mitad de una escritura no se entera de ella (pendientes.md). */
+    private suspend fun settle(prefs: Prefs) = withTimeout(10_000) {
+        prefs.downloadSongs.first(); prefs.liked.first(); prefs.playlists.first(); prefs.downloadLists.first()
+    }
+
     @Test fun removingActiveDownloadCancelsWorkBeforeDeletingWindowsFiles(): Unit = runBlocking {
         val root = Files.createTempDirectory("oto-download-cancel").toFile()
         OtoDirs.init(root, File(root, "cache"))
@@ -33,6 +38,7 @@ class DesktopDownloadsTest {
         }
         try {
             downloads.start()
+            settle(prefs)
             val song = Heard("test", "Prueba", "Codex", null)
             prefs.setDownloadSong(song, true)
             // Márgenes amplios: en la CI o con otra compilación a la vez, 5 s no llegaban (no es una prueba de velocidad).
@@ -81,6 +87,7 @@ class DesktopDownloadsTest {
         }
         try {
             downloads1.start()
+            settle(prefs)
             val song = Heard("song1", "Tema", "Artista", null)
             prefs.setDownloadSong(song, true)
             withTimeout(15_000) {
@@ -132,6 +139,7 @@ class DesktopDownloadsTest {
         try {
             File(rig.root, "downloads").mkdirs()
             downloads.start()
+            settle(rig.prefs)
             rig.prefs.setDownloadSong(Heard("song1", "Tema", "Artista", null), true)
             val stuck = withTimeout(8_000) { downloads.entries.first { it["song1"]?.error != null } }.getValue("song1")
             assertEquals(LoadProblem.Offline, stuck.error)
@@ -150,6 +158,7 @@ class DesktopDownloadsTest {
         val downloads = DesktopDownloads(rig.prefs, rig.scope, silentMs = 100) { _, _ -> kotlinx.coroutines.awaitCancellation() }
         try {
             downloads.start()
+            settle(rig.prefs)
             rig.prefs.setDownloadSong(Heard("song1", "Tema", "Artista", null), true)
             val first = withTimeout(8_000) { downloads.entries.first { it["song1"]?.error != null } }.getValue("song1")
             assertEquals("YouTube no contesta", first.error?.title)

@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.playback
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import io.github.iaguito22.oto.eventually
 import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.PlaylistMode
 import io.github.iaguito22.oto.Prefs
@@ -10,7 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -43,7 +43,7 @@ class PlaylistModesTest {
             assertEquals(PlaylistMode(false, LoopMode.All), modes.start("b"))
             assertEquals(PlaylistMode(false, LoopMode.One), modes.start("a"))
             assertEquals(PlaylistMode(false, LoopMode.All), modes.start(null))
-            withTimeout(5_000) { prefs.playlistModes.first { it["b"] == PlaylistMode(false, LoopMode.All) } }
+            prefs.playlistModes.eventually("el modo no se guardó") { it["b"] == PlaylistMode(false, LoopMode.All) }
             Unit
         } finally { scope.cancel() }
     }

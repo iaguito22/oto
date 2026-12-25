@@ -11,7 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -81,7 +80,7 @@ class LibrarySafetyTest {
         val ra = LibraryReplica(a, File(dir, "a.json"))
         val id = a.createPlaylist("Una", listOf(song("1")))
         ra.export()
-        val copy = a.playlists.first { it.isNotEmpty() }.single()
+        val copy = a.playlists.eventually("la lista no se guardó") { it.isNotEmpty() }.single()
         a.deletePlaylist(id)
         a.restore(listOf(copy), emptySet(), emptySet(), emptySet())
         ra.export()
@@ -123,7 +122,7 @@ class LibrarySafetyTest {
         assertEquals(before, a.linkedLibrarySnapshot().lists)
         assertTrue("Viajes" in a.folders.first())
         assertEquals(setOf("d:Viajes"), a.pinned.first())
-        withTimeout(10_000) { a.playlistModes.first { it["folder:Viajes"] == mode } }
+        a.playlistModes.eventually("el modo no se guardó") { it["folder:Viajes"] == mode }
         assertEquals(folderB, b.linkedLibrarySnapshot().lists.associate { it.id to it.folder })
     }
 
@@ -163,8 +162,8 @@ class LibrarySafetyTest {
         a.regroup(gone)
         assertEquals(setOf("viajes"), a.folders.first())
         assertEquals("viajes", a.linkedLibrarySnapshot().lists.single { it.id == una }.folder)
-        withTimeout(10_000) { a.playlistModes.first { it["folder:viajes"] == newMode } }
-        withTimeout(10_000) { a.playlistModes.first { it["folder:Viajes"] == null } }
+        a.playlistModes.eventually("el modo no se guardó") { it["folder:viajes"] == newMode }
+        a.playlistModes.eventually("el modo no se guardó") { it["folder:Viajes"] == null }
     }
 }
 

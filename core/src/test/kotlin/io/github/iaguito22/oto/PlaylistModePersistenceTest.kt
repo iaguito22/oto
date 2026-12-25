@@ -11,7 +11,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Test
 
 class PlaylistModePersistenceTest {
@@ -28,17 +27,17 @@ class PlaylistModePersistenceTest {
             prefs.createFolder("Antes")
             prefs.setPlaylistMode(id, PlaylistMode(true, LoopMode.One))
             prefs.setPlaylistMode("folder:Antes", PlaylistMode(false, LoopMode.All))
-            withTimeout(10_000) { prefs.playlistModes.first { it[id] == PlaylistMode(true, LoopMode.One) } }
+            prefs.playlistModes.eventually("el modo no se guardó") { it[id] == PlaylistMode(true, LoopMode.One) }
             prefs.renameFolder("Antes", "Después")
-            withTimeout(10_000) { prefs.playlistModes.first { "folder:Antes" !in it } }
-            withTimeout(10_000) { prefs.playlistModes.first { it["folder:Después"] == PlaylistMode(false, LoopMode.All) } }
+            prefs.playlistModes.eventually("el modo no se guardó") { "folder:Antes" !in it }
+            prefs.playlistModes.eventually("el modo no se guardó") { it["folder:Después"] == PlaylistMode(false, LoopMode.All) }
             prefs.deletePlaylist(id)
-            withTimeout(10_000) { prefs.playlistModes.first { id !in it } }
+            prefs.playlistModes.eventually("el modo no se guardó") { id !in it }
             scope.coroutineContext[Job]?.cancelAndJoin()
             // Una nueva instancia usa los mismos archivos, como tras reiniciar el proceso.
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             prefs = preferences()
-            withTimeout(10_000) { prefs.playlistModes.first { it["folder:Después"] == PlaylistMode(false, LoopMode.All) } }
+            prefs.playlistModes.eventually("el modo no se guardó") { it["folder:Después"] == PlaylistMode(false, LoopMode.All) }
         } finally { scope.cancel() }
     }
 }

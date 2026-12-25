@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.metrolist.innertube.InnerTube
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.ArtistItem
+import io.github.iaguito22.oto.eventually
 import io.github.iaguito22.oto.FollowedArtist
 import io.github.iaguito22.oto.LibraryCopies
 import io.github.iaguito22.oto.LibraryCopy
@@ -92,7 +93,7 @@ class FollowedArtistsTest {
         val prefs = Prefs(store("main"), store("lists"))
         prefs.setFollowed(artist(1), true); prefs.setFollowed(artist(2), true); prefs.setFollowed(artist(3), true)
         prefs.setFollowed(artist(2), false)
-        assertEquals("el último, primero", listOf(artist(3), artist(1)), prefs.followed.first { it.size == 2 })
+        assertEquals("el último, primero", listOf(artist(3), artist(1)), prefs.followed.eventually("no se guardaron los seguidos") { it.size == 2 })
         scope.coroutineContext[Job]!!.cancelAndJoin()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val again = Prefs(store("main"), store("lists"))
