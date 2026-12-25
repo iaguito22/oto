@@ -47,12 +47,19 @@ class LinuxMprisBusTest {
 
     private val song = MprisMedia("vid-1_x", "Canción", listOf("Uno", "Dos"), "Disco", "https://lh3/x", 180_000, true, false, LoopMode.All, .4f)
 
+    /** dbus-java avisa al abrir el puerto, antes de marcarse en marcha: quien se conecta en ese hueco acaba desconectado. */
+    private fun EmbeddedDBusDaemon.startAndWait() {
+        startInBackgroundAndWait(10_000)
+        val until = System.nanoTime() + 10_000_000_000L
+        while (!isRunning) { check(System.nanoTime() < until) { "El bus de prueba no arranca" }; Thread.sleep(1) }
+    }
+
     @Before
     fun startBus() {
         val port = ServerSocket(0).use { it.localPort }
         address = "tcp:host=127.0.0.1,port=$port"
         daemon = EmbeddedDBusDaemon("$address,listen=true").apply { saslAuthMode = SaslAuthMode.AUTH_ANONYMOUS }
-        daemon.startInBackgroundAndWait(10_000)
+        daemon.startAndWait()
     }
 
     @After
@@ -171,7 +178,7 @@ class LinuxMprisBusTest {
         val auth: (DBusConnectionBuilder) -> Unit = if (isLinuxDesktop) { _ -> } else anonymous
         EmbeddedDBusDaemon("$unix,listen=true").use { bus ->
             if (!isLinuxDesktop) bus.saslAuthMode = SaslAuthMode.AUTH_ANONYMOUS
-            bus.startInBackgroundAndWait(10_000)
+            bus.startAndWait()
             val mpris = LinuxMpris.connect(FakeSource(song), unix, auth).also { opened += it }
             val client = DBusConnectionBuilder.forAddress(unix).withShared(false).also(auth).build().also { opened += it }
             val props = client.getRemoteObject(mpris.busName, Mpris.OBJECT_PATH, Properties::class.java)
