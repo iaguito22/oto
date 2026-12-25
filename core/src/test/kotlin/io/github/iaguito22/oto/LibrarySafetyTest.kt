@@ -1,6 +1,8 @@
 package io.github.iaguito22.oto
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.iaguito22.oto.remote.LibraryReplica
@@ -9,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,6 +32,57 @@ class LibrarySafetyTest {
     private val likedKey = stringPreferencesKey("liked")
 
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
+
+    private class CountedStore(private val source: DataStore<Preferences>) : DataStore<Preferences> by source {
+        var reads = 0
+        var afterRead: (suspend () -> Unit)? = null
+        // Contar las consultas directas, sin sumar emisiones de los flujos compartidos de Prefs.
+        override val data: Flow<Preferences> get() {
+            reads++
+            val action = afterRead ?: return source.data
+            afterRead = null
+            return source.data.onEach { action() }
+        }
+    }
+
+    @Test fun lecturasPorCapturaYTrasRecuperar() = runBlocking {
+        val main = CountedStore(store("main"))
+        val lists = CountedStore(store("lists"))
+        val prefs = Prefs(main, lists)
+        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
+        suspend fun capture(): Pair<Int, Int> {
+            main.reads = 0
+            lists.reads = 0
+            replica.export()
+            return main.reads to lists.reads
+        }
+        val id = prefs.createPlaylist("Una")
+        prefs.setLiked(song("7"), true)
+        val initial = capture()
+        val unchanged = capture()
+        prefs.renamePlaylist(id, "Otra")
+        val changed = capture()
+        lists.edit { it.remove(playlistsKey) }
+        main.edit { it.remove(likedKey) }
+        val recovered = capture()
+        val stable = capture()
+        val state = prefs.linkedLibrarySnapshot()
+        assertEquals("Otra", state.lists.single().name)
+        assertEquals("7", state.likes.single().id)
+        assertEquals(listOf(1 to 1, 1 to 1, 1 to 1, 2 to 2, 1 to 1),
+            listOf(initial, unchanged, changed, recovered, stable))
+    }
+
+    @Test fun unaEdicionDuranteLaLecturaSeExportaConSuVersion() = runBlocking {
+        val lists = CountedStore(store("lists"))
+        val prefs = Prefs(store("main"), lists)
+        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
+        val id = prefs.createPlaylist("Antes")
+        val key = """["name","$id"]"""
+        lists.afterRead = { prefs.renamePlaylist(id, "Después") }
+        assertEquals("Antes", replica.export().getJSONObject(key).getString("v"))
+        assertEquals("Después", replica.export().getJSONObject(key).getString("v"))
+    }
 
     @Test fun unaListaIlegibleNoBorraLasDemas() = runBlocking {
         val lists = store("lists")

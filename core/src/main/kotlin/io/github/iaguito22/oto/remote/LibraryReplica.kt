@@ -90,8 +90,14 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     private lateinit var observed: LinkedLibraryState
 
-    private suspend fun read(): JSONObject {
-        observed = prefs.linkedLibrarySnapshot()
+    private suspend fun readIfChanged(previousVersion: List<Any?>?): JSONObject? {
+        val (version, state) = prefs.linkedLibraryIfChanged(previousVersion) ?: return null
+        observedVersion = version
+        return read(state)
+    }
+
+    private fun read(state: LinkedLibraryState): JSONObject {
+        observed = state
         val out = JSONObject()
         observed.lists.forEach { l ->
             out.put(key("list", l.id), true)
@@ -198,14 +204,10 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     private suspend fun capture() {
         ensureLoaded()
-        val version = prefs.linkedLibraryVersion()
-        if (version == observedVersion) return
-        observedVersion = version
-        var now = read()
+        var now = readIfChanged(observedVersion) ?: return
         val before = previous ?: materialize()
         if (recoverUnexplained(before, now)) {
-            observedVersion = prefs.linkedLibraryVersion()
-            now = read()
+            now = checkNotNull(readIfChanged(null))
         }
         val ent = entries
         val first = ent.length() == 0
@@ -422,7 +424,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 activeLikes.sortWith(compareByDescending<Pair<String, JSONObject>> { it.second.getLong("t") }.thenBy { it.first })
                 val likes = activeLikes.map { it.second.getJSONObject("v").toHeard() }
                 if (prefs.applyLinkedLibrary(expected, lists, likes, folders, pinned, flipped, likeChanges)) {
-                    previous = read(); persist(); return@withLock
+                    previous = read(prefs.linkedLibrarySnapshot()); persist(); return@withLock
                 }
             }
             error("La biblioteca está cambiando; se reintentará la sincronización")
