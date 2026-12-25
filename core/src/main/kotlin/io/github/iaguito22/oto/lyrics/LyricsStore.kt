@@ -3,13 +3,16 @@ package io.github.iaguito22.oto.lyrics
 import io.github.iaguito22.oto.MemCache
 import io.github.iaguito22.oto.remote.LocalLink
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -27,13 +30,16 @@ class LyricsStore(
     private val dir: File,
     /** Lo decidido a mano. Las apps lo guardan en los datos; sin decir nada, junto a las letras. */
     val choices: LyricsChoices = LyricsChoices(File(dir, OFFSETS_FILE)),
-    private val fetch: suspend (LyricsQuery, Set<String>) -> LyricsSource.Fetched = { q, skip -> LyricsSource.fetch(q, skip) },
+    private val fetch: suspend (LyricsQuery, Set<String>) -> LyricsSource.Fetched = { q, skip -> LyricsSource.fetchEarly(q, skip) },
 ) {
     /** [unchecked]: palabra a palabra guardada antes de cotejarla con la duración de la canción (#16). */
     private data class Cached(val lyrics: Lyrics, val refreshSpacing: Boolean = false, val unchecked: Boolean = false)
     private val memory = MemCache<String, Lyrics>(64)
     private val romMemory = MemCache<String, Map<String, String>>(64)
     private val running = ConcurrentHashMap<String, CompletableDeferred<LyricsSource.Fetched>>()
+
+    /** Para la letra buena que llega cuando ya se ha dado una provisional: sigue aunque se cambie de canción. */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** La canción cuya letra ha cambiado sin cambiar de canción: se vuelve a mirar con [peek]. */
     private val _updates = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -64,7 +70,7 @@ class LyricsStore(
         val other = running.putIfAbsent(q.id, mine)
         if (other != null) return other.await()
         return try {
-            val fresh = if (saved == null) fetchFor(q) else runCatching { withTimeoutOrNull(RECHECK_WAIT_MS) { fetchFor(q) } }
+            val fresh = if (saved == null) fetchFor(q, early = true) else runCatching { withTimeoutOrNull(RECHECK_WAIT_MS) { fetchFor(q) } }
                 .onFailure { if (it is CancellationException) throw it }.getOrNull()
             // Sin red, o si ahora solo hay algo peor, sigue valiendo la guardada (mientras sea de esta canción).
             val r = if (saved != null && (fresh?.lyrics as? Lyrics.Synced)?.wordByWord != true && LyricsTiming.fits(saved.lyrics, q.durationMs)) {
@@ -72,7 +78,10 @@ class LyricsStore(
                 memory.put(q.id, saved.lyrics)
                 LyricsSource.Fetched(saved.lyrics, true)
             } else fresh ?: LyricsSource.Fetched(null, false)
-            if (r.final) r.lyrics?.let { if (it !== saved?.lyrics && !discarded(q.id, it)) { memory.put(q.id, it); write(q.id, it) } }
+            if (r.better != null && r.lyrics != null) {
+                if (!discarded(q.id, r.lyrics)) memory.put(q.id, r.lyrics)
+                background.launch { settle(q.id, r.lyrics, r) }
+            } else if (r.final) r.lyrics?.let { if (it !== saved?.lyrics && !discarded(q.id, it)) { memory.put(q.id, it); write(q.id, it) } }
             mine.complete(r)
             r
         } catch (e: Throwable) {
@@ -83,7 +92,17 @@ class LyricsStore(
         }
     }
 
-    private suspend fun fetchFor(q: LyricsQuery) = fetch(q.copy(align = offsetMs(q.id) == 0L), choices.of(q.id).skip)
+    /** [early]: vale una provisional ([LyricsSource.Fetched.better]). */
+    private suspend fun fetchFor(q: LyricsQuery, early: Boolean = false) =
+        fetch(q.copy(align = offsetMs(q.id) == 0L), choices.of(q.id).skip).let { if (early) it else it.settled() }
+
+    /** La provisional no va al disco hasta saber si llega la buena: si Oto se cierra antes, se vuelve a buscar. */
+    private suspend fun settle(id: String, shown: Lyrics, r: LyricsSource.Fetched) {
+        val best = r.settled().lyrics ?: shown
+        // Por si mientras tanto se ha cambiado a mano.
+        if ((peek(id) ?: shown) != shown || discarded(id, best) || discarded(id, shown)) return
+        if (best == shown) write(id, shown) else replace(id, best)
+    }
 
     /** Guarda una letra mejor que llegó al reintentar. */
     suspend fun put(id: String, lyrics: Lyrics) {
@@ -144,7 +163,7 @@ class LyricsStore(
         val provider = sourceOf(current)?.let(LyricsSource::providerOf) ?: return Other.None
         val skip = choices.of(q.id).skip + provider
         val found = try {
-            fetch(q, skip)
+            fetch(q, skip).settled()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -164,7 +183,7 @@ class LyricsStore(
     /** Deshace [discard]: la primera letra, con el desfase que tenía. false si hubo que buscarla y no se pudo. */
     suspend fun restoreFirst(q: LyricsQuery): Boolean {
         val first = withContext(Dispatchers.IO) { File(dir, "${q.id}$FIRST").takeIf { it.exists() } }?.let { read(q.id, it, anySource = true)?.lyrics }
-            ?: fetch(q.copy(align = choices.of(q.id).firstOffset == 0L), emptySet()).let { r -> r.lyrics?.takeIf { r.final || it != Lyrics.Missing } }
+            ?: fetch(q.copy(align = choices.of(q.id).firstOffset == 0L), emptySet()).settled().let { r -> r.lyrics?.takeIf { r.final || it != Lyrics.Missing } }
             ?: return false
         choices.edit(q.id) { it.copy(offsetMs = it.firstOffset, skip = emptySet(), firstOffset = 0) }
         replace(q.id, first)
