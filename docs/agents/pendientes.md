@@ -57,6 +57,7 @@ Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en
 - PC sin gráfica para los stems: la separación usa ahora ¼ de los hilos (antes ½), así que el plan puede quedarse sin stems más veces (`oto.mix`: «Descartado por plazo»). Falta medirlo en un PC así.
 - Mezclas nuevas del 22/12: estirado, relevo suave, drop entero, bucle que se abre, voz separada en listas (`dj/mezclas.md`, `dj/voces.md`). Aprobadas por Iago con los pares del motor, no dentro de la app.
 - Corte de la letra con el bucle de la intro de B (#18): `phraseRelay` no actúa ahí, porque el corte de A lo fija `introLoopPlan` con la vuelta de los golpes de B. En 64 relevos medidos con la voz separada, 4 con bucle siguen partiendo una frase (`m47`, `m117`, `m130` y `m145` de `scratchpad/hueco-18/brusco/muestra-buena.txt`).
+- Red que se traga los paquetes (wifi sin internet, túnel), en el PC y en el móvil: una canción sin descargar debe dar «Sin conexión» y seguir sola al volver la red. `resolve` se rinde a los ~25 s (`SilenceWatch`); solo probado con un servidor simulado.
 - Primera mezcla de cada arranque en el móvil: B ya no debe entrar ~420 ms tarde (`oto.mix`: «B tras saltar err=…», «recuperar WAV→B»).
 - Móvil con mala conexión: corte entre el final de «Mezclando» y B (`oto.mix`: «salta a B en … (tramo en caché: …)», «AÚN CARGANDO»).
 - Selector del DJ: que siga un mood, que la siguiente no cambie nunca y que un cambio de mood no corte la mezcla en marcha. Mirar «candidatas tras …» y «cambiada por …».
@@ -67,7 +68,6 @@ Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en
 ## 2. Fallos abiertos
 
 - Errores que aún salen con el texto técnico, a menudo en inglés (`e.message` a la vista): `BrowserLogin`, `DevicesPane`, `RemoteActions`, `Mp3ExportTask`, `AccountPane`, `DesktopReportDialog`, `LibraryCopies`, `LocalLink` y `DevicesActivity` (Android). Pasarlos por `LoadProblem`.
-- Sin red, `InnerTubeXPlayer.resolve` puede no contestar nunca (visto con la conexión rechazada: 8 min sin error). Las descargas del PC ya lo cortan (`DesktopDownloads.askStream`) y Mezcla custom también; falta mirarlo en la reproducción y en Android, o ponerle el tope a `resolve`.
 - Android sin red: la cabecera de Descargas dice «esperando conexión» y las filas, «Bajando»; y las carátulas de lo descargado dependen de la caché de Coil, que se vacía. Los avisos «Sin conexión» de Buscar, Explorar, Artista e Importar allí solo compilan.
 - **Cuenta iniciada con una identidad de visitante mala** (PC, entrando con la cookie pegada antes de este arreglo; deducido del código, sin probar con una cuenta): listas y búsqueda van, pero no suena ninguna canción, tampoco al reiniciar: salta hasta tres y sale «No se pudo reproducir. Pulsa para reintentar». En el registro, `El reproductor responde 400: failedPrecondition`. Se sale cerrando sesión y volviendo a entrar: las dos cosas piden otra identidad. Falta confirmarlo con una cuenta de verdad.
 - PC: si otro programa tiene abierto `oto.preferences_pb` al leerlo, DataStore lanza `Inoperable file`, sale «Error» y Oto no cierra con WM_CLOSE. Falta reintentar la lectura (visto una vez, 21/12).

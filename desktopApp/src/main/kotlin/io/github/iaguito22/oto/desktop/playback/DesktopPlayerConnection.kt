@@ -4313,9 +4313,10 @@ class DesktopPlayerConnection(
         val studioDir = File(OtoDirs.cacheDir, "mix-studio").apply { mkdirs() }
         val cached = File(studioDir, "$trackId.audio")
         if (cached.isFile && cached.length() > 32_768L) return@withContext cached
-        // Con tope: sin red, puede no contestar nunca y la pista se quedaba cargando.
+        // Con tope: aquí hay alguien mirando cómo carga. Sin red, pedirla en baja solo doblaría la espera.
         val stream = withTimeoutOrNull(40_000) {
             InnerTubeXPlayer.resolve(trackId, Tier.High).getOrElse {
+                if (LoadProblem.isOffline(it)) throw it
                 InnerTubeXPlayer.resolve(trackId, Tier.Low).getOrThrow()
             }
         } ?: throw java.io.IOException("YouTube no contesta")

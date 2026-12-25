@@ -27,10 +27,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,6 +80,9 @@ object InnerTubeXPlayer {
     internal var transport: () -> InnerTube.ExtractionTransport = YouTube::extractionTransport
         set(value) { field = value; currentBundle = null }
 
+    /** Las pruebas la acortan. */
+    @Volatile internal var patience = NetworkPatience()
+
     @Synchronized
     fun initialize(customCallback: PoTokenCallback? = null) {
         if (customCallback != null) {
@@ -101,22 +109,18 @@ object InnerTubeXPlayer {
     suspend fun resolve(videoId: String, tier: Tier): Result<Stream> {
         val key = videoId to tier
         val own = kotlinx.coroutines.CompletableDeferred<Result<Stream>>()
-        val existing = inFlight.putIfAbsent(key, own)
-        if (existing != null) return existing.await()
-        val result = try {
-            var seen = rejections.count
-            var answer = extract(videoId, tier)
-            // Sin cuenta, la identidad puede ser de las que YouTube rechaza: se pide otra y se repite, con tope.
-            for (again in 1..VisitorIdentity.MAX_REPLACEMENTS) {
-                val error = answer.exceptionOrNull() ?: break
-                if (error !is SessionChanged) {
-                    val rejected = rejections.identitySince(seen) ?: break
-                    if (visitor?.replace(rejected) != true) break
-                }
-                seen = rejections.count
-                answer = extract(videoId, tier)
+        while (true) {
+            val existing = inFlight.putIfAbsent(key, own) ?: break
+            try {
+                return existing.await()
+            } catch (_: CancellationException) {
+                // Quien la pedía lo ha dejado (una descarga quitada, un salto): si a esta no la ha parado nadie, la pide ella.
+                currentCoroutineContext().ensureActive()
+                inFlight.remove(key, existing)
             }
-            answer
+        }
+        val result = try {
+            withTimeoutOrNull(patience.totalMs) { ask(videoId, tier) } ?: Result.failure(SocketTimeoutException("YouTube tarda demasiado"))
         } catch (e: CancellationException) {
             inFlight.remove(key, own)
             own.cancel(e)
@@ -127,33 +131,60 @@ object InnerTubeXPlayer {
         return result
     }
 
+    private suspend fun ask(videoId: String, tier: Tier): Result<Stream> {
+        var seen = rejections.count
+        var answer = extract(videoId, tier)
+        // Sin cuenta, la identidad puede ser de las que YouTube rechaza: se pide otra y se repite, con tope.
+        for (again in 1..VisitorIdentity.MAX_REPLACEMENTS) {
+            val error = answer.exceptionOrNull() ?: break
+            if (error !is SessionChanged) {
+                val rejected = rejections.identitySince(seen) ?: break
+                if (visitor?.replace(rejected) != true) break
+            }
+            seen = rejections.count
+            answer = extract(videoId, tier)
+        }
+        return answer
+    }
+
     /** Al cambiar de identidad o de cuenta, InnerTubeX cancela lo que estaba en curso. Nadie ha parado esta canción: se repite. */
     private class SessionChanged(cause: CancellationException) : IllegalStateException("La sesión de YouTube cambió", cause)
 
-    private suspend fun extract(videoId: String, tier: Tier): Result<Stream> =
-        try {
+    private suspend fun extract(videoId: String, tier: Tier): Result<Stream> {
+        val watch = SilenceWatch(patience)
+        return try {
             val hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
             val stream = requireNotNull(
-                bundle().extractor.extract(
-                    videoId = videoId,
-                    hints = hints,
-                    excludedClients = failedClients(videoId),
-                    // HIGH: la mejor que haya (opus ~160 kbps; con Premium, más). LOW: el AAC más ligero (~48 kbps).
-                    audioQuality = if (tier == Tier.Low) AudioQuality.LOW else AudioQuality.HIGH,
-                    clientPlaybackNonce = generateClientPlaybackNonce(),
-                ),
+                withContext(watch) {
+                    bundle().extractor.extract(
+                        videoId = videoId,
+                        hints = hints,
+                        excludedClients = failedClients(videoId),
+                        // HIGH: la mejor que haya (opus ~160 kbps; con Premium, más). LOW: el AAC más ligero (~48 kbps).
+                        audioQuality = if (tier == Tier.Low) AudioQuality.LOW else AudioQuality.HIGH,
+                        clientPlaybackNonce = generateClientPlaybackNonce(),
+                    )
+                },
             ) { "InnerTubeX no devolvió ningún stream" }
             check(stream.sabrBootstrap == null) { "SABR no está soportado" }
             Result.success(stream.toStream())
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            Result.failure(SessionChanged(e))
+            Result.failure(if (watch.gaveUp) SocketTimeoutException("YouTube no contesta") else SessionChanged(e))
         } catch (e: StreamResolveException) {
             // Sin red no es un fallo de la canción: que se distinga siempre, también si InnerTubeX no dice la causa.
-            Result.failure(if (e.reason == StreamResolveException.Reason.NETWORK) e.cause ?: java.io.IOException(e.message, e) else e)
+            Result.failure(if (e.reason == StreamResolveException.Reason.NETWORK) networkCause(e) else e)
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /** El plazo de cada cliente, vencido, llega como una excepción cualquiera: es la red, y así se reintenta. */
+    private fun networkCause(e: StreamResolveException): Throwable {
+        val cause = e.cause ?: return IOException(e.message, e)
+        val late = generateSequence(cause) { it.cause }.take(6).any { it is TimeoutCancellationException }
+        return if (late) IOException("YouTube tarda demasiado", cause) else cause
+    }
 
     /** El cliente que dio esta URL la vio rechazada: se salta durante unos minutos para este vídeo. */
     fun markClientFailed(videoId: String, client: String) {
@@ -193,6 +224,7 @@ object InnerTubeXPlayer {
                 Timber.tag(TAG).w(e, "No se pudo liberar el cifrado anterior")
             }
             rejections.watch(transport.httpClient)
+            SilenceWatch.install(transport.httpClient)
             val store = RemotePlayerConfigStore(transport.httpClient, configRepository, logger)
             val cipher = YouTubeCipherService(transport.httpClient, store, logger)
             val extractor = PatientExtractor.create(
@@ -288,11 +320,14 @@ object InnerTubeXPlayer {
             }
         }
 
+        override suspend fun fetchEmbeddedConfig(videoId: String, useLoginCookies: Boolean): PlayerConfig =
+            SilenceWatch.watching { this@resilient.fetchEmbeddedConfig(videoId, useLoginCookies) }
+
         private suspend fun live(videoId: String, useLoginCookies: Boolean): PlayerConfig =
             try {
-                this@resilient.fetchConfig(videoId, useLoginCookies)
+                SilenceWatch.watching { this@resilient.fetchConfig(videoId, useLoginCookies) }
             } catch (_: IllegalStateException) {
-                this@resilient.fetchEmbeddedConfig(videoId, useLoginCookies = false)
+                fetchEmbeddedConfig(videoId, useLoginCookies = false)
             }.also { saveConfig(useLoginCookies, it) }
     }
 
