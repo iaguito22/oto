@@ -146,16 +146,13 @@ class Importer(
     private suspend fun run(lists: List<SourceList>, merge: Boolean, retrying: Boolean = false) {
         lastMerge = merge
         val isYouTube = lists.all { it.isYouTube }
-        if (!retrying) {
-            createdHere = if (isYouTube) emptySet() else {
-                val known = runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
-                if (known == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in known } }
-            }
-        }
+        // Las que ya tenías. Leerlas rehace la biblioteca entera: una vez, y en YouTube ni eso.
+        val had = if (isYouTube) null else runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
+        if (!retrying) createdHere = if (had == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in had } }
         val source = if (isYouTube) ImportSource.YouTube else ImportSource.Spotify
         val startedAt = System.currentTimeMillis()
         if (isYouTube) runYouTube(lists, startedAt, merge)
-        else runSpotify(lists, startedAt, source, merge)
+        else runSpotify(lists, startedAt, source, merge, had.orEmpty())
     }
 
     /**
@@ -308,7 +305,7 @@ class Importer(
      * 4. Guarda aparte, sin esperas: cada escritura rehace la biblioteca entera, así que se lleva todas las listas que
      *    hayan acabado mientras tanto. Sin guardar queda, como mucho, lo que acabe durante una escritura.
      */
-    private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, source: ImportSource, merge: Boolean) {
+    private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, source: ImportSource, merge: Boolean, had: Set<String>) {
         val total = lists.sumOf { it.tracks.size }
         val missing = mutableListOf<Missing>()
         val failed = ArrayList<SourceList>()
@@ -321,7 +318,6 @@ class Importer(
         val unsaved = ArrayList<SourceList>()
         val gate = Semaphore(PARALLEL_SEARCH)
         val local = buildLocalIndex()
-        val had = runCatching { prefs.storedPlaylists() }.getOrNull().orEmpty().mapNotNullTo(HashSet()) { it.from }
 
         _state.value = ImportState.Running(
             list = lists.first().name,
@@ -341,8 +337,8 @@ class Importer(
                 else prefs.importPlaylists(batch.mapNotNull { it.playlist }, merge = batch[0].merge)
                 savedListsCount += batch.size
                 songs += batch.sumOf { it.songs.size }
-            } catch (e: java.io.IOException) {
-                // De una en una, para que un fallo suelto no deje fuera a las demás.
+            } catch (e: Throwable) {
+                // Falle lo que falle, de una en una como siempre: un fallo suelto no deja fuera a las demás ni para la importación.
                 if (batch.size > 1) return batch.forEach { save(listOf(it)) }
                 Timber.w(e, "No se pudo guardar la lista importada")
                 unsaved += batch[0].source
@@ -464,7 +460,8 @@ class Importer(
                 source = source,
                 elapsedMs = System.currentTimeMillis() - startedAt,
             )
-        } catch (e: CancellationException) {
+        } catch (e: Throwable) {
+            // Cancelada o rota: se guarda lo que ya estaba listo y se da por parada.
             saveReady()
             _state.value = ImportState.Done(
                 lists = savedListsCount,

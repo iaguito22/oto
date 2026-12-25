@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.Prefs
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Cada escritura rehace la biblioteca entera: las listas que acaban durante una van juntas en la siguiente. */
 class ImporterSavingTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val crash = CompletableDeferred<Throwable>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> crash.complete(e) })
     private val dir = Files.createTempDirectory("oto-import-guardar").toFile()
     private val writes = AtomicInteger()
     private var beforeWrite: suspend (Int) -> Unit = {}
@@ -42,6 +44,7 @@ class ImporterSavingTest {
     private val slow = CompletableDeferred<Unit>()
     private val importer = Importer(prefs, scope, searchTrack = { t ->
         if (t.title.startsWith("Lenta")) slow.await()
+        if (t.title == "Rota") { slow.await(); error("rota") }
         if (t.title == "SinRed") Result.failure(IOException("sin red")) else Result.success(song(t.title))
     })
 
@@ -108,12 +111,34 @@ class ImporterSavingTest {
         assertEquals(listOf("Lista 0" to listOf("a0", "b0"), "Vieja 1" to listOf("z1", "a1"), "Lista 2" to listOf("a2", "b2")), stored())
     }
 
-    @Test fun oneFailedWriteDoesNotLoseTheOtherLists() = runBlocking {
+    @Test fun oneFailedWriteDoesNotLoseTheOtherLists() = failedWrite(IOException("disco"))
+
+    @Test fun anyOtherErrorSavingDoesNotHangTheImport() = failedWrite(IllegalStateException("otro"))
+
+    @Test fun runningOutOfMemorySavingTogetherFallsBackToOneByOne() = failedWrite(OutOfMemoryError("prueba"))
+
+    @Test fun anErrorOutsideSavingKeepsWhatWasReady() = runBlocking {
+        val writing = CompletableDeferred<Unit>()
+        val open = CompletableDeferred<Unit>()
+        beforeWrite = { if (it == 1) { writing.complete(Unit); open.await() } }
+        importer.start((0 until 5).map { list(it) } + list(5, "Rota"))
+        withTimeout(20_000) { writing.await() }
+        running { it.index == 5 }
+        slow.complete(Unit)
+        open.complete(Unit)
+        val d = done()
+        assertTrue(d.stopped)
+        assertEquals(5, d.lists)
+        assertEquals((0 until 5).map { "Lista $it" }, stored().map { it.first })
+        assertEquals("rota", withTimeout(20_000) { crash.await() }.message)
+    }
+
+    private fun failedWrite(error: Throwable) = runBlocking {
         val writing = CompletableDeferred<Unit>()
         val open = CompletableDeferred<Unit>()
         // Falla la escritura conjunta y, al ir de una en una, la primera.
         beforeWrite = {
-            if (it == 1) { writing.complete(Unit); open.await() } else if (it <= 3) throw IOException("disco")
+            if (it == 1) { writing.complete(Unit); open.await() } else if (it <= 3) throw error
         }
         importer.start(listOf(list(0)) + (1..9).map { list(it, "Lenta$it") })
         withTimeout(20_000) { writing.await() }
