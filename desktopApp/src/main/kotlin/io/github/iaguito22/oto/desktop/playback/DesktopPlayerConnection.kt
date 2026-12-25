@@ -1492,7 +1492,7 @@ class DesktopPlayerConnection(
         return BridgeAnalysis(analysisCache.outgoing(a)?.isCurrentWhole == true, LongAudio.analyzedEnough(analysisCache.get(b)), hasSyncedLyrics(a), hasSyncedLyrics(b))
     }
 
-    private fun hasSyncedLyrics(id: String): Boolean = lyricsStore.peek(id) is Lyrics.Synced
+    private fun hasSyncedLyrics(id: String): Boolean = lyricsStore.peekAligned(id) is Lyrics.Synced
 
     /**
      * La letra de alguna llegó después del plan (en DJ rápido el plan se hace a los pocos segundos y la de la siguiente

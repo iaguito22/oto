@@ -150,12 +150,16 @@ class LyricsSlowServerTest {
         withStore(better) { store, dir ->
             assertEquals(netease, store.get(q).lyrics)
             store.put("a", netease) // El reproductor la vuelve a guardar al recibirla.
-            assertEquals("el DJ ya la ve", netease, store.peek("a"))
+            assertEquals("la vista ya la enseña", netease, store.peek("a"))
+            assertNull("el DJ no planifica con la provisional", store.peekAligned("a"))
+            assertFalse("no consta como definitiva mientras espera", store.get(q).final)
             assertFalse("al disco solo va la definitiva", File(dir, "a.json").exists())
             val told = async(start = CoroutineStart.UNDISPATCHED) { store.updates.first() }
             better.complete(LyricsSource.Fetched(apple, true))
             assertEquals("a", withTimeout(5000) { told.await() })
             assertEquals(apple, store.peek("a"))
+            assertEquals(apple, store.peekAligned("a"))
+            assertTrue(store.get(q).final)
             assertEquals(apple, LyricsStore(dir) { _, _ -> error("ya está guardada") }.get(q).lyrics)
         }
     }
@@ -163,8 +167,27 @@ class LyricsSlowServerTest {
     @Test fun theProvisionalLyricsAreSavedIfNothingBetterComes() {
         withStore(CompletableDeferred(null as LyricsSource.Fetched?)) { store, dir ->
             store.get(q)
+            withTimeout(5000) { while (store.peekAligned("a") != netease) delay(10) }
             withTimeout(5000) { while (LyricsStore(dir) { _, _ -> LyricsSource.Fetched(null, false) }.cached("a") != netease) delay(10) }
         }
+    }
+
+    @Test fun aFailedBetterStillUnblocksTheDj() {
+        val better = CompletableDeferred<LyricsSource.Fetched?>()
+        withStore(better) { store, _ ->
+            store.get(q)
+            assertNull(store.peekAligned("a"))
+            better.completeExceptionally(IOException("fallo tardío"))
+            withTimeout(5000) { while (store.peekAligned("a") != netease) delay(10) }
+            assertEquals(netease, store.peek("a"))
+        }
+    }
+
+    @Test fun allHealthyServersReturnTheSameResultWithoutProvisional() = runTest {
+        val r = LyricsSource.fetchEarly(q, emptySet(), sources(lpMs = 200, neMs = 150))
+        assertEquals(apple, r.lyrics)
+        assertTrue(r.final)
+        assertNull(r.better)
     }
 
     @Test fun discardingWaitsForTheFinalOne() {

@@ -35,6 +35,7 @@ class LyricsStore(
     /** [unchecked]: palabra a palabra guardada antes de cotejarla con la duración de la canción (#16). */
     private data class Cached(val lyrics: Lyrics, val refreshSpacing: Boolean = false, val unchecked: Boolean = false)
     private val memory = MemCache<String, Lyrics>(64)
+    private val provisional = ConcurrentHashMap<String, Lyrics>()
     private val romMemory = MemCache<String, Map<String, String>>(64)
     private val running = ConcurrentHashMap<String, CompletableDeferred<LyricsSource.Fetched>>()
 
@@ -49,7 +50,12 @@ class LyricsStore(
     fun peek(id: String): Lyrics? = memory.get(id)
 
     /** Como [peek], con el ajuste a mano de la canción ya aplicado: para el DJ, que mira dónde se canta de verdad. */
-    fun peekAligned(id: String): Lyrics? = peek(id).let { if (it is Lyrics.Synced) it.shifted(offsetMs(id)) else it }
+    fun peekAligned(id: String): Lyrics? {
+        val found = peek(id) ?: return null
+        // Una letra provisional puede cambiar cuando conteste lyricsplus: el DJ no planifica con ella.
+        if (provisional.containsKey(id)) return null
+        return if (found is Lyrics.Synced) found.shifted(offsetMs(id)) else found
+    }
 
     fun peekRomanized(id: String): Map<String, String>? = romMemory.get(id)
 
@@ -59,7 +65,7 @@ class LyricsStore(
         memory.get(id) ?: read(id)?.let { c -> c.lyrics.also { if (!c.unchecked) memory.put(id, it) } }
 
     suspend fun get(q: LyricsQuery): LyricsSource.Fetched {
-        memory.get(q.id)?.let { return LyricsSource.Fetched(it, true) }
+        memory.get(q.id)?.let { return LyricsSource.Fetched(it, !provisional.containsKey(q.id)) }
         val saved = read(q.id)
         // Las de antes se vuelven a pedir una vez, cotejadas, y también la que sigue cantando cuando la
         // canción acaba. Si la ajustaste a mano, se queda como está.
@@ -79,7 +85,10 @@ class LyricsStore(
                 LyricsSource.Fetched(saved.lyrics, true)
             } else fresh ?: LyricsSource.Fetched(null, false)
             if (r.better != null && r.lyrics != null) {
-                if (!discarded(q.id, r.lyrics)) memory.put(q.id, r.lyrics)
+                if (!discarded(q.id, r.lyrics)) {
+                    provisional[q.id] = r.lyrics
+                    memory.put(q.id, r.lyrics)
+                }
                 background.launch { settle(q.id, r.lyrics, r) }
             } else if (r.final) r.lyrics?.let { if (it !== saved?.lyrics && !discarded(q.id, it)) { memory.put(q.id, it); write(q.id, it) } }
             mine.complete(r)
@@ -98,16 +107,25 @@ class LyricsStore(
 
     /** La provisional no va al disco hasta saber si llega la buena: si Oto se cierra antes, se vuelve a buscar. */
     private suspend fun settle(id: String, shown: Lyrics, r: LyricsSource.Fetched) {
-        val best = r.settled().lyrics ?: shown
-        // Por si mientras tanto se ha cambiado a mano.
-        if ((peek(id) ?: shown) != shown || discarded(id, best) || discarded(id, shown)) return
-        if (best == shown) write(id, shown) else replace(id, best)
+        try {
+            val best = r.settled().lyrics ?: shown
+            // Por si mientras tanto se ha cambiado a mano.
+            if ((peek(id) ?: shown) != shown || discarded(id, best) || discarded(id, shown)) return
+            if (best == shown) write(id, shown) else replace(id, best)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "No se pudo confirmar la letra provisional: %s", id)
+        } finally {
+            provisional.remove(id, shown)
+        }
     }
 
     /** Guarda una letra mejor que llegó al reintentar. */
     suspend fun put(id: String, lyrics: Lyrics) {
         // Ya guardada: reescribirla le pondría fecha de hoy, y «no hay letra» no caducaría nunca en lo que más suena.
         if (memory.get(id) == lyrics || discarded(id, lyrics)) return
+        provisional.remove(id)
         memory.put(id, lyrics)
         write(id, lyrics)
     }
@@ -235,6 +253,7 @@ class LyricsStore(
     }
 
     private suspend fun forget(id: String) {
+        provisional.remove(id)
         memory.remove(id); romMemory.remove(id)
         withContext(Dispatchers.IO) { File(dir, "$id.json").delete(); File(dir, "$id.rom.json").delete() }
     }
