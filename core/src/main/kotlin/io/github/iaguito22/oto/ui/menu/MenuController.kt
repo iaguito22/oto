@@ -7,6 +7,7 @@ import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
+import com.metrolist.innertube.pages.ArtistPage
 import com.metrolist.innertube.pages.HomePage
 import io.github.iaguito22.oto.LoadProblem
 import io.github.iaguito22.oto.LocalPlaylist
@@ -33,6 +34,8 @@ sealed interface Page {
         val sub: String? = null,
         val error: LoadProblem? = null,
         val allArtistSongs: PlaylistItem? = null,
+        // Para ampliar la cola sin sustituir el título vacío por el del resultado.
+        val rawArtist: ArtistItem? = null,
     ) : Page
 
     /** Una lista tuya, por su id: el contenido se lee de Prefs, que es quien la cambia. */
@@ -76,7 +79,10 @@ data class MenuState(
 /**
  * Estado y acciones del Menú compartidos entre Android (`MenuViewModel`) y Desktop (`AccountPane`, `SettingsSpace`).
  */
-open class MenuController(protected val scope: CoroutineScope) {
+open class MenuController(
+    protected val scope: CoroutineScope,
+    private val fetchArtist: suspend (String) -> Result<ArtistPage> = { YouTube.artist(it) },
+) {
     private val _state = MutableStateFlow(MenuState())
     val state: StateFlow<MenuState> = _state.asStateFlow()
 
@@ -131,7 +137,9 @@ open class MenuController(protected val scope: CoroutineScope) {
     }
 
     /** Las canciones de un álbum, una lista o (las más oídas de) un artista, para ponerlas sin abrirlo. */
-    suspend fun songsOf(item: YTItem): List<SongItem>? = withContext(Dispatchers.IO) { load(item) }.songs?.takeIf { it.isNotEmpty() }
+    suspend fun songsOf(item: YTItem): List<SongItem>? = loadForPlayback(item).songs?.takeIf { it.isNotEmpty() }
+
+    suspend fun loadForPlayback(item: YTItem): Page.Remote = withContext(Dispatchers.IO) { load(item) }
 
     fun open(item: YTItem) {
         _state.update { it.copy(pages = it.pages + Page.Remote(item)) }
@@ -231,7 +239,7 @@ open class MenuController(protected val scope: CoroutineScope) {
             } else {
                 loadArtistSongs(item)
             }
-            is ArtistItem -> YouTube.artist(item.id).map { page ->
+            is ArtistItem -> fetchArtist(item.id).map { page ->
                 // Las canciones más oídas son la lista que se reproduce; el resto, carruseles como en Explorar.
                 val top = page.sections.firstOrNull { s -> s.items.isNotEmpty() && s.items.all { it is SongItem } }
                 val shelves = page.sections.filter { it !== top }.mapNotNull { s ->
@@ -242,6 +250,7 @@ open class MenuController(protected val scope: CoroutineScope) {
                     page.artist.copy(title = page.artist.title.ifEmpty { item.title }),
                     top?.items?.filterIsInstance<SongItem>().orEmpty(),
                     shelves,
+                    rawArtist = page.artist,
                     sub = page.monthlyListenerCount ?: page.subscriberCountText,
                     allArtistSongs = top?.moreEndpoint?.let { endpoint ->
                         val name = page.artist.title.ifEmpty { item.title }

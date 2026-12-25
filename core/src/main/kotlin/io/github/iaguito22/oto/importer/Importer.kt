@@ -142,11 +142,13 @@ class Importer(
 
     private suspend fun run(lists: List<SourceList>, merge: Boolean, retrying: Boolean = false) {
         lastMerge = merge
-        if (!retrying) {
-            val known = runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
-            createdHere = if (known == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in known } }
-        }
         val isYouTube = lists.all { it.isYouTube }
+        if (!retrying) {
+            createdHere = if (isYouTube) emptySet() else {
+                val known = runCatching { prefs.storedPlaylists() }.getOrNull()?.mapNotNullTo(HashSet()) { it.from }
+                if (known == null) emptySet() else lists.mapNotNullTo(HashSet()) { l -> l.id.takeIf { it !in known } }
+            }
+        }
         val source = if (isYouTube) ImportSource.YouTube else ImportSource.Spotify
         val startedAt = System.currentTimeMillis()
         if (isYouTube) runYouTube(lists, startedAt, merge)
