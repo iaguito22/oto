@@ -154,6 +154,14 @@ class SearchSession(
                 finish(source.open(link))
                 return@coroutineScope
             }
+            if (f == Filter.Songs) {
+                val all = cache[q, Filter.All]
+                // La clave normalizada basta para la vista previa, pero la petición depende del texto exacto.
+                if (all != null && all.query == q && all.songs.isNotEmpty()) {
+                    show(Search.rank(q, null, all.songs, taste()), last = true, at = all.at)
+                    return@coroutineScope
+                }
+            }
             val light = if (shown.isEmpty()) launch { suggest() } else null
             if (q.length < MIN_FULL) {
                 light?.join()
@@ -191,24 +199,29 @@ class SearchSession(
                 page.map { Search.rank(q, it, more, taste()) }.recoverCatching { e -> if (more.isEmpty()) throw e else Search.rank(q, null, more, taste()) },
                 // A medias (falló una de las dos): la próxima vez se vuelve a pedir.
                 remember = page.isSuccess && more.isNotEmpty(),
+                songs = more,
             )
         }
 
-        private suspend fun finish(result: Result<List<YTItem>>, remember: Boolean = true) {
+        private suspend fun finish(result: Result<List<YTItem>>, remember: Boolean = true, songs: List<SongItem> = emptyList()) {
             // `YouTube` convierte también una cancelación en un fallo: no es un error que enseñar.
             currentCoroutineContext().ensureActive()
             result
-                .onSuccess { show(it, last = true, remember = remember) }
+                .onSuccess { show(it, last = true, remember = remember, songs = songs) }
                 .onFailure { e -> mine { it.copy(searching = false, results = shown, resultsFor = q, searchError = LoadProblem.noted("Buscar", e)) } }
         }
 
-        private suspend fun show(items: List<YTItem>, last: Boolean = false, light: Boolean = false, remember: Boolean = true) {
+        private suspend fun show(
+            items: List<YTItem>, last: Boolean = false, light: Boolean = false, remember: Boolean = true,
+            songs: List<SongItem> = emptyList(), at: Long? = null,
+        ) {
             currentCoroutineContext().ensureActive()
             synchronized(this) {
                 if (light && full) return
                 full = full || !light
                 shown = settle(shown, items)
-                cache.put(q, f, SearchCache.Entry(shown, complete = last && remember, now()))
+                val complete = last && remember
+                cache.put(q, f, SearchCache.Entry(shown, complete, at ?: now(), q, if (complete) songs else emptyList()))
                 mine { it.copy(searching = !last, results = shown, resultsFor = q) }
             }
         }
@@ -280,7 +293,11 @@ internal fun settle(shown: List<YTItem>, next: List<YTItem>): List<YTItem> {
 
 /** Las últimas búsquedas, en memoria: volver a una (borrando, o a su filtro) no pasa por la red. */
 internal class SearchCache(private val now: () -> Long, private val max: Int = 24, private val ttlMs: Long = 10 * 60_000L) {
-    data class Entry(val items: List<YTItem>, val complete: Boolean, val at: Long)
+    data class Entry(
+        val items: List<YTItem>, val complete: Boolean, val at: Long, val query: String,
+        // Solo «Todo» completo conserva la respuesta de canciones anterior al recorte de Search.rank.
+        val songs: List<SongItem> = emptyList(),
+    )
 
     private val entries = object : LinkedHashMap<String, Entry>(32, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > max
