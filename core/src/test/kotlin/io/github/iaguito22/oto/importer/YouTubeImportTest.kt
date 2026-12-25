@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -33,7 +34,8 @@ class YouTubeImportTest {
             prefs.addLikedAll(listOf(song("spotify")))
             val importer = Importer(prefs, scope)
             suspend fun run(vararg lists: SourceList): ImportState.Done {
-                importer.dismiss()
+                // «Terminado» sale un instante antes de que acabe la tarea, y mientras tanto no se puede empezar otra.
+                withTimeout(10_000) { while (importer.state.value != ImportState.Idle) { importer.dismiss(); delay(1) } }
                 importer.start(lists.toList())
                 return withTimeout(10_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
             }
@@ -43,14 +45,14 @@ class YouTubeImportTest {
             val done = run(liked, list)
             assertTrue(done.missing.isEmpty())
             assertEquals(4, done.songs)
-            assertEquals(setOf("spotify", "a", "b"), prefs.liked.first().map { it.id }.toSet())
-            val saved = prefs.playlists.first().single()
+            assertEquals(setOf("spotify", "a", "b"), withTimeout(10_000) { prefs.liked.first { it.size == 3 } }.map { it.id }.toSet())
+            val saved = prefs.storedPlaylists().single()
             assertEquals("youtube:PL1", saved.from)
             assertEquals(listOf("c", "d"), saved.songs.map { it.id })
 
             // Volver a importarla la rehace en su sitio en vez de duplicarla.
             run(list.copy(tracks = listOf(track(song("e")))))
-            val again = prefs.playlists.first().single()
+            val again = prefs.storedPlaylists().single()
             assertEquals(saved.id, again.id)
             assertEquals(listOf("e"), again.songs.map { it.id })
         } finally {
