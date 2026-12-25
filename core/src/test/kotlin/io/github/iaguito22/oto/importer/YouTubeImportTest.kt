@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -24,6 +25,7 @@ class YouTubeImportTest {
     @Test fun likesJoinOtoLikesAndListsAreRedoneInPlace() = runBlocking {
         val dir = Files.createTempDirectory("oto-yt-import").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val imports = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefs = Prefs(
             PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
             PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") }),
@@ -31,11 +33,15 @@ class YouTubeImportTest {
         try {
             // Un Me gusta que ya venía de Spotify: los de YouTube se suman, no lo sustituyen.
             prefs.addLikedAll(listOf(song("spotify")))
-            val importer = Importer(prefs, scope)
+            val importer = Importer(prefs, imports)
             suspend fun run(vararg lists: SourceList): ImportState.Done {
-                importer.dismiss()
                 importer.start(lists.toList())
-                return withTimeout(10_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
+                return withTimeout(10_000) {
+                    val done = importer.state.first { it is ImportState.Done } as ImportState.Done
+                    // Done se publica antes de que el trabajo termine y permita dismiss y start.
+                    imports.coroutineContext.job.children.forEach { it.join() }
+                    done
+                }
             }
 
             val liked = SourceList(YouTubeImport.listId("LM"), "Música que te gusta", listOf(track(song("a")), track(song("b"))), liked = true)
@@ -43,17 +49,23 @@ class YouTubeImportTest {
             val done = run(liked, list)
             assertTrue(done.missing.isEmpty())
             assertEquals(4, done.songs)
-            assertEquals(setOf("spotify", "a", "b"), prefs.liked.first().map { it.id }.toSet())
-            val saved = prefs.playlists.first().single()
+            val library = prefs.linkedLibrarySnapshot()
+            assertEquals(setOf("spotify", "a", "b"), library.likes.map { it.id }.toSet())
+            val saved = library.lists.single()
             assertEquals("youtube:PL1", saved.from)
             assertEquals(listOf("c", "d"), saved.songs.map { it.id })
 
             // Volver a importarla la rehace en su sitio en vez de duplicarla.
-            run(list.copy(tracks = listOf(track(song("e")))))
-            val again = prefs.playlists.first().single()
+            importer.dismiss()
+            assertEquals(ImportState.Idle, importer.state.value)
+            val second = run(list.copy(tracks = listOf(track(song("e")))))
+            assertEquals(1, second.songs)
+            assertTrue(second.failed.isEmpty())
+            val again = prefs.storedPlaylists().single()
             assertEquals(saved.id, again.id)
             assertEquals(listOf("e"), again.songs.map { it.id })
         } finally {
+            imports.cancel()
             scope.cancel()
         }
     }
