@@ -503,7 +503,7 @@ class Prefs(
     }
 
     private fun encodeLikeChanges(changes: Map<String, LikeChange>): String =
-        LibraryWriter.changes(changes).also { likeChangesRead.written(it, changes) }
+        LibraryJson.writeChanges(changes).also { likeChangesRead.written(it, changes) }
 
     suspend fun clearLikesSent() {
         store.edit { it.remove(LIKES_SENT) }
@@ -915,11 +915,15 @@ class Prefs(
     private fun deletedLists(p: Preferences): Set<String> = p[DELETED_LISTS]?.split('\n')?.filterTo(LinkedHashSet()) { it.isNotEmpty() }.orEmpty()
 
     // Lo que se escribe ya se sabe qué dice: ni el siguiente cambio ni quien esté mirando tienen que volver a leerlo.
-    private fun encodeLists(list: List<LocalPlaylist>): String =
-        LibraryWriter.lists(list).also { raw -> list.asStored()?.let { listsRead.written(raw, it) } }
+    private fun encodeLists(list: List<LocalPlaylist>): String {
+        val stored = list.asStored() ?: return LibraryJson.lists(list).toString()
+        return LibraryJson.writeLists(stored).also { listsRead.written(it, stored) }
+    }
 
-    private fun encodeLiked(list: List<Heard>): String =
-        LibraryWriter.songs(list).also { raw -> list.asStored()?.let { likedRead.written(raw, it) } }
+    private fun encodeLiked(list: List<Heard>): String {
+        val stored = list.asStored() ?: return LibraryJson.songs(list).toString()
+        return LibraryJson.writeSongs(stored).also { likedRead.written(it, stored) }
+    }
 
     /**
      * Lo que se pueda leer. Todo cambio escribe lo leído encima, así que lo ilegible se guarda antes aparte; y si no se
@@ -935,7 +939,7 @@ class Prefs(
         }
     }
 
-    private fun encode(list: List<Heard>) = LibraryWriter.songs(list)
+    private fun encode(list: List<Heard>) = LibraryJson.songs(list).toString()
 
     private fun decode(s: String?): List<Heard> {
         val read = LibraryJson.readSongs(s)
@@ -982,10 +986,10 @@ internal fun recoveredPreferences(name: String, copy: LibraryCopy?): Preferences
     val p = emptyPreferences().toMutablePreferences()
     if (copy == null) return p
     when (name) {
-        "oto_lists" -> p[PLAYLISTS] = LibraryWriter.lists(copy.lists)
+        "oto_lists" -> p[PLAYLISTS] = LibraryJson.lists(copy.lists).toString()
         "oto" -> {
-            p[LIKED] = LibraryWriter.songs(copy.liked)
-            p[HISTORY] = LibraryWriter.songs(copy.history)
+            p[LIKED] = LibraryJson.songs(copy.liked).toString()
+            p[HISTORY] = LibraryJson.songs(copy.history).toString()
             p[FOLLOWED] = FollowedJson.write(copy.followed).toString()
             p[FOLDERS] = copy.folders; p[PINNED] = copy.pinned; p[SORT_FLIPPED] = copy.flipped
             p[TUTORIAL_DONE] = true

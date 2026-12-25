@@ -9,6 +9,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.io.Writer
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
@@ -34,7 +35,14 @@ data class LibraryCopy(
     val isEmpty get() = lists.isEmpty() && liked.isEmpty() && followed.isEmpty()
     val songs get() = lists.sumOf { it.songs.size }
 
-    fun encode(): String = LibraryWriter.copy(this)
+    fun encode(): String = writeChecked(this, LibraryWriter::copy, { LibraryReader.copy(it.reader()) }, LibraryCopy::encodeUsual)
+
+    internal fun encodeUsual(): String = JSONObject()
+        .put("oto", KIND).put("v", 1).put("at", at)
+        .put("lists", LibraryJson.lists(lists)).put("liked", LibraryJson.songs(liked)).put("history", LibraryJson.songs(history))
+        .put("folders", JSONArray(folders.sorted())).put("pinned", JSONArray(pinned.sorted())).put("flipped", JSONArray(flipped.sorted()))
+        .put("followed", FollowedJson.write(followed))
+        .toString()
 
     companion object {
         internal const val KIND = "biblioteca"
@@ -79,6 +87,24 @@ data class LibraryRestore(val lists: List<LocalPlaylist>, val songs: Map<String,
 internal object LibraryJson {
     /** [damaged]: había algo que no se pudo leer; [value] es lo que sí. */
     data class Read<T>(val value: T, val damaged: Boolean, val unreadable: Boolean = false)
+
+    fun songs(list: List<Heard>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("id", it.id).put("t", it.title).put("a", it.artist).put("i", it.artwork).put("ai", it.artistId)) }
+    }
+
+    fun lists(list: List<LocalPlaylist>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("id", it.id).put("n", it.name).put("s", songs(it.songs)).put("f", it.from).put("d", it.folder)) }
+    }
+
+    fun writeSongs(list: List<Heard>): String = writeChecked(list, LibraryWriter::songs, LibraryReader::songs) { songs(it).toString() }
+
+    fun writeLists(list: List<LocalPlaylist>): String = writeChecked(list, LibraryWriter::lists, LibraryReader::lists) { lists(it).toString() }
+
+    fun writeChanges(changes: Map<String, LikeChange>): String = writeChecked(changes, LibraryWriter::changes, LibraryReader::changes) {
+        JSONObject().apply {
+            it.forEach { (id, change) -> put(id, JSONObject().put("t", change.time).put("d", change.token).put("on", change.on)) }
+        }.toString()
+    }
 
     fun readSongs(raw: String?): Read<List<Heard>> =
         raw?.let(LibraryReader::songs)?.let { Read(it, damaged = false) } ?: readSongsTolerant(raw)
@@ -172,7 +198,12 @@ class LibraryVault(val dir: File, private val today: () -> LocalDate = LocalDate
         dir.mkdirs()
         val tag = if (before) "-antes-${copy.at}" else ""
         val out = File(dir, "oto-$date$tag.l${copy.lists.size}.c${copy.songs}.m${copy.liked.size}.json.gz")
-        writeAtomically(out) { f -> OutputStreamWriter(GZIPOutputStream(f.outputStream().buffered()), Charsets.UTF_8).use { LibraryWriter.copy(copy, it) } }
+        writeAtomically(out) { f ->
+            fun write(text: (Writer) -> Unit) = OutputStreamWriter(GZIPOutputStream(f.outputStream().buffered()), Charsets.UTF_8).use(text)
+            // Como [writeChecked], pero releyendo el archivo: la copia de antes no se sustituye por una que no se lea.
+            val good = try { write { LibraryWriter.copy(copy, it) }; readStreaming(f) == copy } catch (_: RuntimeException) { false }
+            if (!good) write { it.write(copy.encodeUsual()) }
+        }
         val all = entries()
         if (!before) all.filter { !it.before && it.date == date && it.file != out }.forEach { it.file.delete() }
         val keep = keepDates(all.filter { !it.before }.map { it.date })

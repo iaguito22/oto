@@ -1,6 +1,6 @@
 package io.github.iaguito22.oto
 
-import java.io.IOException
+import timber.log.Timber
 import java.io.Reader
 import java.io.StringReader
 import java.io.Writer
@@ -225,11 +225,11 @@ internal class LibraryReader private constructor(private val source: Reader) {
     }
 
     companion object {
-        /** Hasta el final: así también se comprueba la suma de un archivo comprimido. */
+        /** Hasta el final: así también se comprueba la suma de un archivo comprimido. Cualquier tropiezo, y decide el de siempre. */
         private inline fun <T> read(source: Reader, what: LibraryReader.() -> T): T? = try {
             val reader = LibraryReader(source)
             reader.what().takeIf { reader.peekOrEnd() == null }
-        } catch (_: Odd) { null } catch (_: IOException) { null }
+        } catch (_: Exception) { null }
 
         fun songs(raw: String): List<Heard>? = read(StringReader(raw)) { songs() }
         fun lists(raw: String): List<LocalPlaylist>? = read(StringReader(raw)) { lists() }
@@ -332,6 +332,16 @@ internal class LibraryWriter private constructor(private val target: Writer?, ca
         fun copy(copy: LibraryCopy): String = build((copy.songs + copy.liked.size) * PER_SONG + 256) { copy(copy) }
         fun copy(copy: LibraryCopy, target: Writer) = LibraryWriter(target, FLUSH + 4096).run { copy(copy); flush() }
     }
+}
+
+/**
+ * Escribe con [fast] y, antes de darlo por bueno, lo relee: si no dice exactamente [value], o algo falla, escribe [usual], el
+ * de org.json. Como [read] solo acepta lo que org.json lee igual, lo guardado lo entiende también un Oto anterior.
+ */
+internal fun <T : Any> writeChecked(value: T, fast: (T) -> String, read: (String) -> T?, usual: (T) -> String): String {
+    val raw = try { fast(value).takeIf { read(it) == value } } catch (_: Exception) { null }
+    if (raw == null) Timber.w("biblioteca: se escribe con org.json")
+    return raw ?: usual(value)
 }
 
 /**

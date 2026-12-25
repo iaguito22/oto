@@ -229,4 +229,33 @@ class LibraryTextTest {
         assertEquals(raw, vault.dir.listFiles()!!.single { it.name.startsWith("ilegible-me-gusta") }.readText())
         assertEquals(listOf("9", "1"), prefs.linkedLibrarySnapshot().likes.map { it.id })
     }
+
+    /** Si el escritor rápido falla o lo releído no coincide, cae a org.json y lo guardado sigue leyéndolo la 2.5.0. */
+    @Test fun alGuardarSiElEscritorFallaOReleeDistintoUsaOrgJson() {
+        var usualCalls = 0
+        assertEquals("hola", writeChecked("hola", { it }, { it }) { usualCalls++; "usual:$it" })
+        assertEquals(0, usualCalls)
+        assertEquals("usual:hola", writeChecked("hola", { error("boom") }, { it }) { usualCalls++; "usual:$it" })
+        assertEquals("usual:hola", writeChecked("hola", { "roto" }, { null }) { usualCalls++; "usual:$it" })
+        assertEquals("usual:hola", writeChecked("hola", { "otro" }, { it }) { usualCalls++; "usual:$it" })
+        assertEquals(3, usualCalls)
+
+        val songs = listOf(song("1"))
+        val lists = listOf(LocalPlaylist("a", "Una", songs, "sp:1", "Casa"))
+        val changes = mapOf("1" to LikeChange(5, "tok", true))
+        val copy = LibraryCopy(7, lists, listOf(song("2")), setOf("Casa"), setOf("a"), setOf("b"), listOf(song("3")),
+            listOf(FollowedArtist("UC1", "Artista", "https://i/1", "ch1")))
+        assertEquals(LibraryJson.Read(songs, false), LibraryJson.readSongsTolerant(LibraryJson.writeSongs(songs)))
+        assertEquals(LibraryJson.Read(lists, false), LibraryJson.readListsTolerant(LibraryJson.writeLists(lists)))
+        assertEquals(changes, Before.readChanges(LibraryJson.writeChanges(changes)))
+        assertEquals(copy, LibraryCopy.decodeTolerant(copy.encode()))
+        assertEquals(copy, LibraryCopy.decode(copy.encodeUsual()))
+
+        // Un carácter partido no vuelve igual tras UTF-8: la copia en archivo usa encodeUsual y sigue siendo legible.
+        val vault = LibraryVault(File(dir, "copia-fallback"))
+        val surrogate = LibraryCopy(9, listOf(LocalPlaylist("a", "Una \ud83d", listOf(song("1")))), emptyList())
+        val saved = vault.save(surrogate)!!
+        val expected = LibraryCopy.decodeTolerant(surrogate.encodeUsual().toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8))
+        assertEquals(expected, vault.read(saved))
+    }
 }
