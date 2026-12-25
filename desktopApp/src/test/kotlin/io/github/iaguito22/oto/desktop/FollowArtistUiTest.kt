@@ -90,8 +90,7 @@ class FollowArtistUiTest {
             }
         }
     }
-    /** Pasa [ms] de reloj simulado a fotogramas de 32 ms: aquí solo se mira cómo queda todo ya quieto, y dibujar es casi todo el test. */
-    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { val step = minOf(left, 32L); clock += step * 1_000_000L; render(clock).close(); left -= step; Thread.sleep(2) } }
+    private fun ImageComposeScene.pass(ms: Long) = repeat((ms / 16).toInt()) { clock += 16_000_000L; render(clock); Thread.sleep(1) }
     private fun ImageComposeScene.waitFor(what: String, ready: () -> Boolean) {
         val until = System.nanoTime() + 15_000_000_000L
         while (!ready()) { check(System.nanoTime() < until) { "No llega: $what. Se ve ${texts()}" }; pass(50) }
