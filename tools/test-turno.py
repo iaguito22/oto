@@ -247,6 +247,46 @@ def varios_a_la_vez_nunca_dos_dentro(b):
     assert b.registro() == ["+", "-"] * 5, b.registro()
 
 
+def lanzar_suelto_win32_popen_y_fallback_wmi(b):
+    import importlib.util
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location("turno_mod", GUION)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    orden, entorno = [sys.executable, "-c", "pass"], {"OTO_TURNO_DIR": str(b.base)}
+    esperado = (
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    )
+    with mock.patch.object(mod, "WINDOWS", True), \
+            mock.patch.object(mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True), \
+            mock.patch.object(mod.subprocess, "DETACHED_PROCESS", 0x00000008, create=True), \
+            mock.patch.object(mod.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+            mock.patch.object(mod.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True), \
+            mock.patch.object(mod.subprocess, "Popen") as popen, \
+            mock.patch.object(mod, "_lanzar_suelto_wmi") as wmi:
+        mod.lanzar_suelto(orden, entorno)
+        popen.assert_called_once_with(
+            orden,
+            env=entorno,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=esperado,
+        )
+        wmi.assert_not_called()
+
+        popen.reset_mock()
+        popen.side_effect = OSError(5, "Access is denied")
+        mod.lanzar_suelto(orden, entorno)
+        popen.assert_called_once()
+        wmi.assert_called_once_with(orden, entorno)
+
+
 pruebas = [f for n, f in list(globals().items()) if callable(f) and n not in ("Banco", "ThreadPoolExecutor", "Path", "matar_sesion")]
 with ThreadPoolExecutor(len(pruebas)) as hilos:
     fallos = 0

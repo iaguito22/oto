@@ -333,11 +333,7 @@ def apuntar(carpeta_trabajo, **campos):
     raise OSError(f"no se puede escribir en {carpeta_trabajo}")
 
 
-def lanzar_suelto(orden, entorno):
-    """Un proceso que no cuelga de esta sesión: ni de su árbol ni de su grupo de Windows, que se paran con ella."""
-    if not WINDOWS:
-        subprocess.Popen(orden, env=entorno, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        return
+def _lanzar_suelto_wmi(orden, entorno):
     # Lo crea Windows (WMI) con este mismo entorno y una consola oculta, que heredan sus órdenes.
     guion = """$d = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $i = New-CimInstance -ClientOnly -Namespace root/cimv2 -ClassName Win32_ProcessStartup -Property @{ CreateFlags = [uint32]16; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$d.entorno }
@@ -347,6 +343,32 @@ exit $r.ReturnValue"""
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", guion], input=datos, capture_output=True, text=True, encoding="ascii")
     if r.returncode:
         sys.exit(f"No se pudo lanzar suelto (código {r.returncode}) {r.stderr.strip()}")
+
+
+def lanzar_suelto(orden, entorno):
+    """Un proceso que no cuelga de esta sesión: ni de su árbol ni de su grupo de Windows, que se paran con ella."""
+    if not WINDOWS:
+        subprocess.Popen(orden, env=entorno, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
+    flags = (
+        subprocess.CREATE_NEW_PROCESS_GROUP
+        | subprocess.DETACHED_PROCESS
+        | subprocess.CREATE_NO_WINDOW
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    )
+    try:
+        subprocess.Popen(
+            orden,
+            env=entorno,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+        return
+    except OSError:
+        _lanzar_suelto_wmi(orden, entorno)
 
 
 def soltar_trabajo(turno, args, comando):
@@ -363,7 +385,7 @@ def soltar_trabajo(turno, args, comando):
     while not (leer_ficha(t)["en_cola"] or leer_ficha(t)["fin"]):
         if time.time() > limite:
             sys.exit(f"El trabajo no ha llegado a la cola en 30 s. Registro: {t}")
-        time.sleep(0.2)
+        time.sleep(0.05)
     print(f"{nombre}: en la cola y suelto.\nRecógelo con: python tools/turno.py resultado {nombre} --esperar\nRegistro: {t / 'salida.log'}")
 
 
