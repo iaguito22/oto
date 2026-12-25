@@ -35,7 +35,41 @@ ESPERA_MIN, TOPE_MIN = 12 * 60, 60
 PENDIENTE, PERDIDO, PASADO_DE_TOPE = 75, 76, 124  # códigos de salida propios
 # Segundos que se suman a la hora de llegada para ordenar la cola.
 PRIORIDADES = {"alta": 0, "normal": 30 * 60, "baja": 90 * 60}
+POLL_BACKOFF = (0.2, 0.5, 1.0, 2.0)
 WINDOWS = os.name == "nt"
+
+if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    _KERNEL32 = ctypes.WinDLL("kernel32")
+    _KERNEL32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.GetProcessTimes.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    )
+    _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+    _FILETIME = wintypes.FILETIME
+    _HANDLE = wintypes.HANDLE
+    _BYREF = ctypes.byref
+
+
+def _raiz_git(repo):
+    for base in (repo, *repo.parents):
+        git_dir = base / ".git"
+        if git_dir.is_dir():
+            return base
+        if git_dir.is_file():
+            break
+    git = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    return Path(git.stdout.strip()).parent if git.returncode == 0 else repo
 
 
 def carpeta():
@@ -44,9 +78,7 @@ def carpeta():
     repo = Path(__file__).resolve().parent.parent
     if (repo.parent / "oto" / "AGENTS.md").is_file():  # copias y worktrees junto al principal
         return repo.parent / "oto" / "scratchpad"
-    git = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         capture_output=True, text=True)
-    return (Path(git.stdout.strip()).parent if git.returncode == 0 else repo) / "scratchpad"
+    return _raiz_git(repo) / "scratchpad"
 
 
 def nacido(pid):
@@ -57,20 +89,16 @@ def nacido(pid):
             return None if campos[0] == "Z" else campos[19]
         except OSError:
             return None
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.WinDLL("kernel32")
-    k.OpenProcess.restype = wintypes.HANDLE
-    h = wintypes.HANDLE(k.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    h = _HANDLE(_KERNEL32.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
     try:
-        t = [wintypes.FILETIME() for _ in range(4)]
-        if not k.GetProcessTimes(h, *map(ctypes.byref, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
+        t = [_FILETIME() for _ in range(4)]
+        if not _KERNEL32.GetProcessTimes(h, *map(_BYREF, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
             return None
         return str(t[0].dwHighDateTime << 32 | t[0].dwLowDateTime)
     finally:
-        k.CloseHandle(h)
+        _KERNEL32.CloseHandle(h)
 
 
 class Turno:
@@ -204,7 +232,7 @@ class Turno:
         with self.cola() as lista:
             self.recuperar_puesto(lista, yo)
         en_cola()
-        limite, dicho = time.time() + minutos * 60, None
+        limite, dicho, paso = time.time() + minutos * 60, None, 0
         try:
             while True:
                 with self.cola() as lista:
@@ -221,7 +249,8 @@ class Turno:
                     with self.cola():
                         self.guardar_puesto(yo)
                     sys.exit(f"[turno] sin turno tras {minutos} min; no se ha ejecutado nada")
-                time.sleep(2)
+                time.sleep(POLL_BACKOFF[min(paso, len(POLL_BACKOFF) - 1)])
+                paso += 1
         except BaseException:
             self.quitar(yo["id"])
             raise
@@ -396,17 +425,57 @@ def situacion(f):
     return PENDIENTE, f"ejecutándose desde {hora(f['empezo'])}" if f["empezo"] else "en la cola"
 
 
+def _sanear(quien):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", quien)
+
+
+def _fichas_por_mtime(carpeta_trabajos, patron="*/ficha.json"):
+    if not carpeta_trabajos.is_dir():
+        return []
+    rutas = []
+    for f in carpeta_trabajos.glob(patron):
+        try:
+            rutas.append((f.stat().st_mtime_ns, f))
+        except OSError:
+            pass
+    rutas.sort(key=lambda x: x[0], reverse=True)
+    return [f for _, f in rutas]
+
+
+def _buscar_trabajo(carpeta_trabajos, cual):
+    if Path(cual).name == cual:
+        exacta = carpeta_trabajos / cual
+        if (exacta / "ficha.json").is_file():
+            return exacta
+    prefijo = _sanear(cual)
+    for f in _fichas_por_mtime(carpeta_trabajos, f"{prefijo}-*/ficha.json"):
+        try:
+            ficha = leer_ficha(f.parent)
+        except (OSError, ValueError):
+            continue
+        if cual in (ficha.get("id"), ficha.get("quien")):
+            return f.parent
+    return None
+
+
 def resultado(turno, args):
-    trabajos = sorted((leer_ficha(f.parent) for f in (turno.dir / "trabajos").glob("*/ficha.json")), key=lambda f: f["lanzado"])
+    trabajos_dir = turno.dir / "trabajos"
     if not args.cual:
-        print("\n".join(f"{f['id']}: {situacion(f)[1]}" for f in trabajos[-30:]) or "no hay trabajos sueltos")
+        recientes = _fichas_por_mtime(trabajos_dir)[:30]
+        trabajos = sorted((leer_ficha(f.parent) for f in recientes), key=lambda f: f["lanzado"])
+        print("\n".join(f"{f['id']}: {situacion(f)[1]}" for f in trabajos) or "no hay trabajos sueltos")
         return 0
-    mios = [f for f in trabajos if args.cual in (f["id"], f["quien"])]
-    if not mios:
+    t = _buscar_trabajo(trabajos_dir, args.cual)
+    if t is None:
         sys.exit(f"No hay ningún trabajo suelto de «{args.cual}»")
-    t = turno.dir / "trabajos" / mios[-1]["id"]
-    while (s := situacion(leer_ficha(t)))[0] == PENDIENTE and not leer_ficha(t)["fin"] and args.esperar:
-        time.sleep(2)
+    paso = 0
+    while True:
+        ficha = leer_ficha(t)
+        s = situacion(ficha)
+        if not (s[0] == PENDIENTE and not ficha["fin"] and args.esperar):
+            break
+        time.sleep(POLL_BACKOFF[min(paso, len(POLL_BACKOFF) - 1)])
+        paso += 1
     log = t / "salida.log"
     lineas = log.read_text("utf-8", "replace").splitlines() if log.exists() else []
     print("\n".join(lineas[-args.lineas:]))

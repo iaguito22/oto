@@ -247,6 +247,91 @@ def varios_a_la_vez_nunca_dos_dentro(b):
     assert b.registro() == ["+", "-"] * 5, b.registro()
 
 
+def resultado_busca_exacto_y_por_mtime_sin_leer_todos(b):
+    trabajos = b.base / "turno" / "trabajos"
+    # Trabajo histórico corrupto: si resultado() escanease todo en O(N), fallaría al parsearlo.
+    roto = trabajos / "otro-01-000000-1"
+    roto.mkdir(parents=True)
+    (roto / "ficha.json").write_text("{json invalido", "utf-8")
+
+    def crear(nombre, quien, texto, codigo, mtime):
+        t = trabajos / nombre
+        t.mkdir(parents=True)
+        ahora = time.time()
+        ficha = {"id": nombre, "quien": quien, "lanzado": mtime, "empezo": mtime, "fin": ahora,
+                 "codigo": codigo, "proceso": None}
+        (t / "ficha.json").write_text(json.dumps(ficha), "utf-8")
+        (t / "salida.log").write_text(texto + "\n", "utf-8")
+        os.utime(t / "ficha.json", (mtime, mtime))
+
+    ahora = time.time()
+    crear("a_b-01-000001-1", "a/b", "viejo", 1, ahora - 20)
+    crear("a_b-01-000002-2", "a/b", "nuevo", 0, ahora - 10)
+
+    texto, codigo = b.resultado("a_b-01-000001-1")
+    assert codigo == 1 and "viejo" in texto, (codigo, texto)
+
+    texto, codigo = b.resultado("a/b")
+    assert codigo == 0 and "nuevo" in texto, (codigo, texto)
+
+
+def polling_backoff_y_lectura_unica(b):
+    import argparse, importlib.util
+
+    spec = importlib.util.spec_from_file_location("turno_mod", GUION)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    turno = mod.Turno(b.base)
+    pausas = []
+    real_sleep = mod.time.sleep
+
+    def fake_sleep(s):
+        pausas.append(s)
+        if len(pausas) == 5 and b.candado.exists():
+            b.candado.rmdir()
+
+    b.candado.mkdir()
+    mod.time.sleep = fake_sleep
+    try:
+        yo = turno.esperar("medir", "bk", 1, "normal")
+        turno.quitar(yo["id"])
+    finally:
+        mod.time.sleep = real_sleep
+    assert pausas == [0.2, 0.5, 1.0, 2.0, 2.0], pausas
+
+    # resultado --esperar debe usar backoff y leer ficha.json una sola vez por vuelta.
+    t = b.base / "turno" / "trabajos" / "bk-01-000001-1"
+    t.mkdir(parents=True)
+    ahora = time.time()
+    ficha = {"id": t.name, "quien": "bk", "lanzado": ahora, "empezo": ahora, "fin": None,
+             "codigo": None, "proceso": [os.getpid(), mod.nacido(os.getpid())]}
+    (t / "ficha.json").write_text(json.dumps(ficha), "utf-8")
+
+    pausas.clear()
+    lecturas = 0
+    real_leer = mod.leer_ficha
+
+    def fake_leer(carpeta):
+        nonlocal lecturas
+        lecturas += 1
+        datos = real_leer(carpeta)
+        if lecturas >= 6:
+            datos["fin"] = time.time()
+            datos["codigo"] = 0
+        return datos
+
+    mod.time.sleep = lambda s: pausas.append(s)
+    mod.leer_ficha = fake_leer
+    try:
+        rc = mod.resultado(turno, argparse.Namespace(cual=t.name, esperar=True, lineas=20))
+    finally:
+        mod.time.sleep = real_sleep
+        mod.leer_ficha = real_leer
+    assert rc == 0 and pausas == [0.2, 0.5, 1.0, 2.0, 2.0], (rc, pausas)
+    assert lecturas == 6, lecturas
+
+
 pruebas = [f for n, f in list(globals().items()) if callable(f) and n not in ("Banco", "ThreadPoolExecutor", "Path", "matar_sesion")]
 with ThreadPoolExecutor(len(pruebas)) as hilos:
     fallos = 0
