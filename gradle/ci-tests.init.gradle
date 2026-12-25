@@ -1,0 +1,36 @@
+// Solo para la CI (`./gradlew -I gradle/ci-tests.init.gradle`): reparte las clases de test de un módulo
+// entre varios runners.
+//   OTO_TEST_PARTE=2/4    qué parte toca en este runner (sin ella, todas)
+// Cada parte quita las clases de las demás. Una clase que aquí no se reconozca corre en todas: repetida, nunca perdida.
+
+// Segundos en la CI de las clases caras; el resto cuenta 0,3. Solo equilibran: si se quedan viejos, no falta ningún test.
+def segundos = [
+    BottomActionsUiTest: 148, BackCornerUiTest: 128, LyricsRevealTest: 90, LibraryStartUiTest: 73, LyricsOpenUiTest: 70,
+    FollowArtistUiTest: 50, BridgePositionTest: 43, LyricsMotionTest: 30, DjStageUiTest: 28, BridgeDurationTest: 24,
+    SingleIdeasUiTest: 18, SinglePanelUiTest: 18, StreamedAudioTest: 18, DesktopReportSessionTest: 18,
+    PanelAlignmentUiTest: 17, LongAudioStartTest: 15, BridgeMarkTest: 10, WelcomeMediaTest: 8, WallpaperRenderTest: 6,
+    BridgeClockTest: 52, IntroLoopTest: 17, VocalHandoffTest: 15, OfflineTest: 13, BeatLockTest: 8, LayeredEntryTest: 7,
+    FollowedArtistsTest: 7, ImporterNetworkTest: 7, DjBridgePlannerAndRendererTest: 6,
+]
+def (parte, partes) = (System.getenv('OTO_TEST_PARTE') ?: '1/1').split('/').collect { it as int }
+if (parte < 1 || parte > partes) throw new GradleException("OTO_TEST_PARTE=$parte/$partes no existe")
+
+allprojects { proyecto ->
+    tasks.withType(Test).configureEach { test ->
+        if (partes == 1) return
+        def clases = new TreeSet<String>()
+        proyecto.fileTree('src/test').matching { include '**/*.kt' }.each { archivo ->
+            archivo.eachLine('UTF-8') { linea -> (linea =~ /^(?:(?:internal|public|open) )*class (\w+)/).each { clases << it[1] } }
+        }
+        // De la más larga a la más corta, cada una a la parte que menos lleva. Mismo commit, mismo reparto.
+        def carga = [0] * partes
+        def ajenas = []
+        clases.sort(false) { a, b -> (segundos[b] ?: 0.3) <=> (segundos[a] ?: 0.3) ?: a <=> b }.each { clase ->
+            def destino = carga.indexOf(carga.min())
+            carga[destino] += segundos[clase] ?: 0.3
+            if (destino != parte - 1) ajenas << clase
+        }
+        test.exclude ajenas.collectMany { ["**/${it}.class".toString(), "**/${it}\$*.class".toString()] }
+        println "Tests de ${proyecto.path}: parte $parte de $partes, ${clases.size() - ajenas.size()} de ${clases.size()} clases (~${Math.round(carga[parte - 1])} s)"
+    }
+}
