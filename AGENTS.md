@@ -44,6 +44,13 @@ tools\check.ps1           # ídem; plantilla de env en tools/env.example.ps1 (bu
 - Bug de lógica (DJ, letras, sincronización, ventanas): primero un test que falle, luego el arreglo. Bug visual: captura antes/después.
 - Empaquetar en Windows: `--no-configuration-cache` (WiX falla con la caché).
 
+## Eficiencia de herramientas
+
+- **Búsquedas:** usar `rg` o herramienta nativa (respeta `.gitignore`), no `grep -r` ni `Select-String` sobre el repo entero (`build/`, `.gradle/` y `scratchpad/` provocan búsquedas de minutos y timeouts).
+- **Esperas:** usar `python tools/turno.py resultado <tema> --esperar` en segundo plano / notificación en vez de bucles manuales `sleep` + polling.
+- **Lecturas:** leer por rangos de líneas cuando se revisan archivos grandes o calientes en lugar de releer el archivo completo en cada turno.
+- **Shell en Windows:** preferir bash/Python directo cuando no hagan falta cmdlets de PowerShell.
+
 ## Cómo trabajar con Iago
 
 - Español en respuestas, interfaz y commits; frases claras y breves.

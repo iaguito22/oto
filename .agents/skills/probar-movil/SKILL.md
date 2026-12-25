@@ -15,7 +15,7 @@ Con turno (`AGENTS.md`): meter estas líneas en un `.ps1` de `scratchpad/` y `py
 . ..\env.ps1
 $env:ANDROID_HOME = (Resolve-Path ..\tools\android-sdk).Path
 $env:OTO_PHONE_KEYSTORE = (Resolve-Path ..\tools\signing\oto-mobile-linux.keystore).Path
-.\gradlew.bat :app:assemblePhone :app:testDebugUnitTest --offline --no-configuration-cache
+.\gradlew.bat :app:assemblePhone :app:testDebugUnitTest --offline
 ```
 
 APK: `app/build/outputs/apk/phone/app-phone.apk`. Si solo se tocó código compartido, comprobar también que la pública pasa R8: `:app:minifyReleaseWithR8`.

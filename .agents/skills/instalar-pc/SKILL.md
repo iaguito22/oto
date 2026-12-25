@@ -9,7 +9,7 @@ Instalar solo si Iago lo pide, y confirmar antes **en qué PC**: tiene más de u
 
 ## Probar sin instalar
 
-1. Con turno (`python tools/turno.py compilar …`, ver `AGENTS.md`): `:desktopApp:createDistributable --no-configuration-cache` → `desktopApp/build/compose/binaries/main/app/Oto/Oto.exe`.
+1. Con turno (`python tools/turno.py compilar …`, ver `AGENTS.md`): `:desktopApp:createDistributable` → `desktopApp/build/compose/binaries/main/app/Oto/Oto.exe`.
 2. Lanzarlo (`turno.py abrir`, para no estropear la medida de otro) con `APPDATA` y `LOCALAPPDATA` apuntando a una carpeta vacía de `scratchpad/`. Así no toca `%APPDATA%\oto` y convive con la Oto abierta de Iago.
 3. Probar los dos modos: «Una ventana» y varias ventanas.
 
