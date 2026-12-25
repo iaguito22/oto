@@ -168,7 +168,12 @@ class Downloads(private val app: OtoApp) {
         override fun onInitialized(downloadManager: DownloadManager) {
             app.scope.launch(Dispatchers.IO) {
                 val all = HashMap<String, Int>()
-                downloadManager.downloadIndex.getDownloads().use { c -> while (c.moveToNext()) all[c.download.request.id] = c.download.state }
+                downloadManager.downloadIndex.getDownloads().use { c ->
+                    while (c.moveToNext()) {
+                        val download = c.download
+                        all[download.request.id] = download.state
+                    }
+                }
                 _states.update { all + it }
                 ready.complete(Unit)
             }

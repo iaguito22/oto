@@ -45,7 +45,13 @@ class SearchSessionTest {
         var songs: (String) -> Result<List<YTItem>> = { q -> Result.success(listOf(song("$q-1"), song("$q-4"), song("$q-5"))) }
         override suspend fun suggestions(q: String): Result<List<YTItem>> { asked += "light:$q"; delay(lightMs); return light(q) }
         override suspend fun summary(q: String): Result<SearchSummaryPage> { asked += "full:$q"; delay(summaryMs); return page(q) }
-        override suspend fun search(q: String, filter: YouTube.SearchFilter): Result<List<YTItem>> { asked += "songs:$q"; delay(songsMs); return songs(q) }
+        var songRequests = 0
+        override suspend fun search(q: String, filter: YouTube.SearchFilter): Result<List<YTItem>> {
+            if (filter == YouTube.SearchFilter.FILTER_SONG) songRequests++
+            asked += "songs:$q"
+            delay(songsMs)
+            return songs(q)
+        }
         override suspend fun open(link: YouTubeLink): Result<List<YTItem>> { asked += "open"; delay(100); return Result.success(listOf(song("abierta"))) }
         override suspend fun warmUp() { asked += "warm" }
         fun full() = asked.filter { it.startsWith("full:") }.map { it.removePrefix("full:") }
@@ -146,6 +152,77 @@ class SearchSessionTest {
         advanceUntilIdle(); assertEquals(asked, fake.asked.size)
     }
 
+    @Test fun deTodoACancionesSinRepetirPeticionNiRenovarLaCaducidad() = runTest {
+        val s = session()
+        s.onQuery("queen"); advanceUntilIdle()
+        advanceTimeBy(9 * 60_000L)
+        val start = currentTime
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertEquals("Todo → Canciones en ${currentTime - start} ms virtuales", 1, fake.songRequests)
+        assertEquals(start, currentTime)
+        assertFalse(state.value.searching)
+        s.onFilter(Filter.All)
+        advanceTimeBy(60_001L)
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertEquals(2, fake.songRequests)
+    }
+
+    @Test fun cancionesConservaLasFilasYOrdenaElRestoConElGustoActual() = runTest {
+        val raw = (1..65).map { song("$it", "Tema $it") }
+        fake.songs = { Result.success(raw) }
+        fake.light = { Result.success(emptyList()) }
+        var taste = Taste()
+        val s = SearchSession(this, state, { taste }, fake, work = StandardTestDispatcher(testScheduler)) { currentTime }
+        s.onQuery("tema"); advanceUntilIdle()
+        val seed = state.value.results.filterIsInstance<SongItem>()
+        s.onFilter(Filter.Songs)
+        assertEquals(seed, state.value.results)
+        taste = Taste(songs = setOf(io.github.iaguito22.oto.importer.songKey("Tema 38", "Grupo")))
+        advanceUntilIdle()
+        assertEquals(settle(seed, Search.rank("tema", null, raw, taste)), state.value.results)
+        assertEquals(1, fake.songRequests)
+    }
+
+    @Test fun laClaveNormalizadaDeTodoNoBastaParaReutilizarCanciones() = runTest {
+        val s = session()
+        s.onQuery("queen"); advanceUntilIdle()
+        s.onQuery("QUEEN"); advanceUntilIdle()
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertTrue("songs:QUEEN" in fake.asked)
+    }
+
+    @Test fun todoIncompletoNoSustituyeLaPeticionDeCanciones() = runTest {
+        val s = session()
+        val songs = fake.songs
+        fake.songs = { Result.success(emptyList()) }
+        s.onQuery("queen"); advanceUntilIdle()
+        fake.songs = songs
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertTrue("queen-5" in ids)
+        fake.page = { Result.failure(IOException("sin red")) }
+        s.onFilter(Filter.All)
+        s.onQuery("muse"); advanceUntilIdle()
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertEquals(4, fake.songRequests)
+    }
+
+    @Test fun cancionesPreviasTienenPreferenciaYUnCambioRapidoCancelaElCalculo() = runTest {
+        val s = session()
+        s.onFilter(Filter.Songs)
+        s.onQuery("queen"); advanceUntilIdle()
+        val previous = ids
+        s.onFilter(Filter.All); advanceUntilIdle()
+        s.onFilter(Filter.Songs)
+        assertFalse(state.value.searching)
+        assertEquals(previous, ids)
+        s.onFilter(Filter.All)
+        s.onQuery("muse"); advanceUntilIdle()
+        s.onFilter(Filter.Songs)
+        s.onFilter(Filter.All); advanceUntilIdle()
+        assertEquals("A-muse", ids.first())
+        assertEquals(3, fake.songRequests)
+    }
+
     @Test fun introYPegarNoEsperan() = runTest {
         val s = session()
         s.onQuery("q"); s.onQuery("qu"); runCurrent(); s.searchNow(); runCurrent()
@@ -154,6 +231,8 @@ class SearchSessionTest {
         assertEquals(listOf("qu", "una canción pegada"), fake.full())
         s.onQuery("https://music.youtube.com/watch?v=dQw4w9WgXcQ"); advanceUntilIdle()
         assertEquals(listOf("abierta"), ids); assertEquals(1, fake.asked.count { it == "open" })
+        s.onFilter(Filter.Songs); advanceUntilIdle()
+        assertEquals(2, fake.asked.count { it == "open" })
     }
 
     @Test fun hayUnTopeDePeticiones() = runTest {
