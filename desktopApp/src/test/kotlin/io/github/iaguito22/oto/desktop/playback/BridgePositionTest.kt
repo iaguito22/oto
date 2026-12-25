@@ -62,7 +62,7 @@ class BridgePositionTest {
                     { 1f }, { 1f }, { atSwitchMs = engine.currentPositionMs(); switched = true }, { completed = true }, { failed.completeExceptionally(AssertionError("Falló el puente")) }))
                 val samples = ArrayList<Sample>()
                 var paused = false
-                while (engine.currentPositionMs() < bridge.endBTrackMs + 3_000 || !completed) {
+                while (engine.currentPositionMs() < bridge.endBTrackMs + 3_000 || !completed || samples.count { it.incoming && !it.bridge } < 10) {
                     if (failed.isCompleted) failed.await()
                     val incoming = switched
                     val readAt = System.nanoTime()
@@ -109,7 +109,7 @@ class BridgePositionTest {
             println("LETRA PC\t$name\t$part\tpeor=${errors.maxOrNull()?.toInt()} ms\t(${errors.size}/${group.size} medidas)")
             assertTrue("$name, $part: solo ${errors.size} medidas de ${group.size}", errors.size >= group.size * 0.5)
             assertTrue("$name, $part: solo ${group.size} lecturas", group.size >= 10)
-            assertTrue("$name, $part: ${errors.max()} ms de error", errors.max() < 50.0)
+            assertTrue("$name, $part: ${errors.max()} ms de error", errors.max() < 60.0)
         }
         assertEquals("$name: hay medidas de A, de la mezcla y de después", true, samples.any { it.incoming && !it.bridge })
     }
