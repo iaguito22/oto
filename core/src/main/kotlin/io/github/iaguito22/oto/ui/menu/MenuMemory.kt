@@ -24,16 +24,29 @@ private val LISTS_SORT = stringPreferencesKey("lists_sort")
  * Lo que recuerda el Menú y nada más necesita: lo buscado hace poco y cuándo sonó por última vez cada lista o carpeta.
  * En su propio DataStore: no se mezcla con Prefs ni con las listas.
  */
-class MenuMemory private constructor(private val menuStore: DataStore<Preferences> = OtoDirs.dataStore("oto_menu")) {
+class MenuMemory internal constructor(private val menuStore: DataStore<Preferences>) {
 
     /** Lo último buscado o abierto desde la búsqueda, lo más reciente primero. */
     val recents: Flow<List<Recent>> = menuStore.data.map { it[RECENTS] }.distinctUntilChanged().map(::decodeRecents)
 
     /** Lo buscado entra arriba; si ya estaba (el mismo texto o lo mismo abierto), sube. */
-    suspend fun remember(r: Recent) {
+    suspend fun remember(r: Recent) = rememberAll(listOf(r))
+
+    suspend fun rememberSearch(q: String, item: YTItem?) {
+        val query = Recent.query(q).takeIf { it.title.length >= 2 }
+        rememberAll(listOfNotNull(query, item?.let(Recent::of)))
+    }
+
+    private suspend fun rememberAll(entries: List<Recent>) {
+        if (entries.isEmpty()) return
         menuStore.edit { p ->
-            val rest = decodeRecents(p[RECENTS]).filter { it.key != r.key }
-            p[RECENTS] = encodeRecents((listOf(r) + rest).take(RECENTS_SIZE))
+            var history = decodeRecents(p[RECENTS])
+            for (r in entries) {
+                // La consulta puede expulsar el resultado que se abre a continuación.
+                val key = r.key
+                history = (listOf(r) + history.filter { it.key != key }).take(RECENTS_SIZE)
+            }
+            p[RECENTS] = encodeRecents(history)
         }
     }
 
@@ -81,7 +94,7 @@ class MenuMemory private constructor(private val menuStore: DataStore<Preference
         @Volatile private var instance: MenuMemory? = null
 
         fun of(@Suppress("UNUSED_PARAMETER") context: Any? = null): MenuMemory = instance ?: synchronized(this) {
-            instance ?: MenuMemory().also { instance = it }
+            instance ?: MenuMemory(OtoDirs.dataStore("oto_menu")).also { instance = it }
         }
     }
 }

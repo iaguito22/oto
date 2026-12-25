@@ -135,7 +135,8 @@ object NeuralBeatTracker {
     ): Array<BeatLogits?>? {
         val total = starts.size
         val outs = arrayOfNulls<BeatLogits>(total)
-        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val progressLock = Any()
+        var done = 0
         val lock = Object()
         // Todo lo de abajo, solo con [lock].
         var next = total - 1
@@ -166,7 +167,10 @@ object NeuralBeatTracker {
                             try {
                                 spec.copyFrames(starts[idx], CHUNK, input)
                                 outs[idx] = model.run(input)
-                                onProgress?.invoke(done.incrementAndGet(), total)
+                                // Numerar y entregar juntos, sin retener el monitor del planificador.
+                                if (onProgress != null) synchronized(progressLock) {
+                                    onProgress(++done, total)
+                                }
                                 grow()
                             } catch (t: Throwable) {
                                 synchronized(lock) { if (failed == null) failed = t }
