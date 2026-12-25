@@ -22,8 +22,14 @@ object Smart {
         val known = HashMap<String, Heard>()
         (history + liked + lists.flatMap { it.songs }).forEach { known.putIfAbsent(it.id, it) }
         fun heard(p: Play) = known[p.id] ?: Heard(p.id, p.title, p.artist, null, p.artistId)
-        val saved = (liked + lists.flatMap { it.songs }).distinctBy { it.toTrack().key }
-        val savedKeys = saved.mapTo(HashSet()) { it.toTrack().key }
+        val savedKeys = HashSet<String>()
+        val saved = ArrayList<Pair<Heard, String>>()
+        fun addSaved(h: Heard) {
+            val k = h.toTrack().key
+            if (savedKeys.add(k)) saved += h to k
+        }
+        liked.forEach(::addSaved)
+        for (list in lists) list.songs.forEach(::addSaved)
 
         val out = ArrayList<LocalPlaylist>()
 
@@ -62,9 +68,15 @@ object Smart {
 
         // Hace tiempo que no: de lo guardado, lo que no suena desde hace mes y medio, antes lo que más guardas.
         val rnd = Random(day)
-        saved.filter { (profile.heardAt[it.toTrack().key] ?: 0) < now - 45 * DAY }
-            .sortedByDescending { (profile.weight[it.toTrack().key] ?: 0.0) + rnd.nextDouble() * 1.5 }
+        val cutoff = now - 45 * DAY
+        saved.asSequence()
+            .filter { (_, k) -> (profile.heardAt[k] ?: 0L) < cutoff }
+            // Precalcular la puntuación evita llamar a rnd.nextDouble() en cada comparación (rompe TimSort) y recalcular key.
+            .map { (h, k) -> h to ((profile.weight[k] ?: 0.0) + rnd.nextDouble() * 1.5) }
+            .sortedByDescending { it.second }
             .take(MAX)
+            .map { it.first }
+            .toList()
             .takeIf { it.size >= 10 }
             ?.let { out += LocalPlaylist(PREFIX + "forgotten", "Hace tiempo que no", it) }
 
