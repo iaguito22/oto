@@ -4,7 +4,7 @@
 
 ## Perfiles y datos privados
 
-- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`; sus carátulas, en `downloads\art` (`SavedArtwork`: 544 px, se borran con la descarga y las que falten se piden cuando haya red).
+- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`; sus carátulas, en `downloads\art` (`SavedArtwork`: 544 px, se borran con la descarga y las que falten se piden cuando haya red). Cada canción acabada se apunta en `index.nuevas` y pasa a `index.json` cada 30 s (`DesktopDownloads.saveIndex`): reescribir el índice por canción es cuadrático, y escribirlo en el sitio lo perdía entero si Oto moría a mitad.
 - Probar siempre con un perfil aislado (`APPDATA` y `LOCALAPPDATA` propios) y confirmar cuál está usando Oto.
 - Nunca subir cookies, secretos QR, DataStore, claves de firma, perfiles ni logs privados a Git. Nunca restaurar un respaldo antiguo sobre cambios nuevos del móvil.
 - No ejecutar `connectedAndroidTest` contra el móvil real (ver `android-movil.md`).

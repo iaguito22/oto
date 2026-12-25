@@ -40,6 +40,13 @@ import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.nio.file.FileVisitOption
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /** El id con el que suena «todo lo descargado» (y se vuelve a abrir desde lo que suena). */
 const val DOWNLOADS_ID = "downloads"
@@ -53,7 +60,8 @@ const val DOWNLOADS_ID = "downloads"
  * - Descarga en alta, por trozos de 1 MB, con reanudación (`.part`) y hasta [RETRIES] intentos por canción.
  * - Sus carátulas van en `downloads/art` ([SavedArtwork]): se piden al acabar cada canción, y las que falten, cuando haya red.
  * - Si algo falla, el motivo queda en [Entry.error] desde el primer intento aunque se siga probando.
- * - Índice `index.json` para saber qué hay y con qué calidad sin volver a preguntar a YouTube.
+ * - Índice `index.json` para saber qué hay y con qué calidad sin volver a preguntar a YouTube. Reescribirlo entero por
+ *   canción sale caro con miles: cada una acabada se apunta al final de `index.nuevas` y pasa al índice cada [indexEveryMs].
  */
 class DesktopDownloads(
     private val prefs: Prefs,
@@ -61,6 +69,7 @@ class DesktopDownloads(
     fetchCover: suspend (String) -> ByteArray? = { null },
     /** Cada cuánto se mira si YouTube sigue sin contestar: a la primera se dice, y a la [SILENT_ROUNDS] se corta. */
     private val silentMs: Long = 8_000L,
+    private val indexEveryMs: Long = 30_000L,
     private val resolve: suspend (String, Tier) -> Result<InnerTubeXPlayer.Stream> = InnerTubeXPlayer::resolve,
 ) {
     enum class State { Queued, Downloading, Done, Failed }
@@ -83,6 +92,8 @@ class DesktopDownloads(
 
     private val dir = File(OtoDirs.filesDir, "downloads")
     private val indexFile = File(dir, "index.json")
+    /** Una canción acabada por línea, todavía sin pasar a [indexFile]: si el proceso muere, no se pierde ninguna. */
+    private val freshFile = File(dir, "index.nuevas")
     private val indexLock = Mutex()
     val covers = SavedArtwork(File(dir, "art"), fetchCover)
 
@@ -101,6 +112,9 @@ class DesktopDownloads(
     private var syncJob: Job? = null
     private var retryJob: Job? = null
     private var coverJob: Job? = null
+    private var indexJob: Job? = null
+    /** Hay algo que pasar al índice. */
+    private val indexDirty = Channel<Unit>(Channel.CONFLATED)
     /** Cambió lo descargado: repasar sus carátulas. */
     private val coverCheck = Channel<Unit>(Channel.CONFLATED)
     /** «Reintentar» en una canción que está esperando para el siguiente intento. */
@@ -165,9 +179,16 @@ class DesktopDownloads(
         retryJob = scope.launch {
             while (isActive) {
                 delay(RETRY_EVERY_MS)
-                _entries.value.values
-                    .filter { it.state == State.Failed }
-                    .forEach { enqueue(it.id, _wanted.value[it.id] ?: return@forEach) }
+                val wanted = _wanted.value
+                enqueue(_entries.value.values.filter { it.state == State.Failed }.mapNotNull { wanted[it.id] })
+            }
+        }
+
+        indexJob = scope.launch(Dispatchers.IO) {
+            indexLoaded.await()
+            for (change in indexDirty) {
+                delay(indexEveryMs)
+                saveIndex()
             }
         }
 
@@ -189,6 +210,8 @@ class DesktopDownloads(
         retryJob = null
         coverJob?.cancel()
         coverJob = null
+        indexJob?.cancel()
+        indexJob = null
         workers.forEach { it.cancel() }
         workers.clear()
         active.values.forEach { it.cancel() }
@@ -200,37 +223,50 @@ class DesktopDownloads(
 
     private suspend fun sync(wanted: Map<String, Heard>) {
         val drop = _entries.value.keys - wanted.keys
-        drop.forEach { remove(it) }
-        for ((id, heard) in wanted) {
-            val entry = _entries.value[id]
-            when {
-                entry == null -> enqueue(id, heard)
-                entry.state == State.Failed -> enqueue(id, heard)
-                entry.state == State.Done && localFile(id) == null -> enqueue(id, heard)
+        if (drop.isNotEmpty()) remove(drop)
+        val now = _entries.value
+        val sizes = if (now.isEmpty()) emptyMap() else fileSizes()
+        enqueue(wanted.values.filter { heard ->
+            val entry = now[heard.id]
+            when (entry?.state) {
+                null, State.Failed -> true
+                // Solo se pregunta por el archivo suelto si el listado no lo trae.
+                State.Done -> (sizes[entry.file] ?: 0L) <= 0L && localFile(heard.id) == null
+                else -> false
             }
-        }
+        })
         coverCheck.trySend(Unit)
     }
 
-    private fun enqueue(id: String, heard: Heard) {
-        val current = _entries.value[id]
-        if (current != null && (current.state == State.Queued || current.state == State.Downloading)) return
-        val entry = Entry(
-            id = id,
-            title = heard.title,
-            artist = heard.artist,
-            artwork = heard.artwork,
-            file = current?.file.orEmpty(),
-            state = State.Queued,
-            error = current?.error,
-        )
-        _entries.update { it + (id to entry) }
-        queue.trySend(id)
+    /** A la cola, en este orden. El mapa se copia una vez por tanda, no por canción. */
+    private fun enqueue(songs: List<Heard>) {
+        if (songs.isEmpty()) return
+        val added = ArrayList<String>(songs.size)
+        _entries.update { map ->
+            added.clear()
+            val next = LinkedHashMap(map)
+            for (heard in songs) {
+                val current = next[heard.id]
+                if (current != null && (current.state == State.Queued || current.state == State.Downloading)) continue
+                next[heard.id] = Entry(
+                    id = heard.id,
+                    title = heard.title,
+                    artist = heard.artist,
+                    artwork = heard.artwork,
+                    file = current?.file.orEmpty(),
+                    state = State.Queued,
+                    error = current?.error,
+                )
+                added += heard.id
+            }
+            next
+        }
+        added.forEach { queue.trySend(it) }
     }
 
     fun retry(id: String) {
         update(id) { it.copy(error = null) }
-        if (_entries.value[id]?.state == State.Failed) _wanted.value[id]?.let { enqueue(id, it) }
+        if (_entries.value[id]?.state == State.Failed) _wanted.value[id]?.let { enqueue(listOf(it)) }
         else hurry.tryEmit(id)
     }
 
@@ -298,7 +334,7 @@ class DesktopDownloads(
                 update(id) { it.copy(error = problem) }
                 if (attempt >= RETRIES) {
                     update(id) { it.copy(state = State.Failed) }
-                    saveIndex()
+                    indexDirty.trySend(Unit)
                     return
                 }
                 withTimeoutOrNull(1_000L * attempt) { hurry.first { it == id } }
@@ -318,9 +354,10 @@ class DesktopDownloads(
     }
 
     private suspend fun markDone(id: String, file: File, quality: Quality, itag: Int, loudnessDb: Double?) {
-        _entries.update { map ->
-            val entry = map[id] ?: return@update map
-            map + (id to entry.copy(
+        // Con el candado del índice: lo que sale como descargado ya está apuntado en disco, y nadie borra el apunte antes de tiempo.
+        indexLock.withLock {
+            val entry = _entries.value[id] ?: return@withLock
+            val done = entry.copy(
                 file = file.name,
                 quality = quality.encode(),
                 itag = itag,
@@ -329,9 +366,12 @@ class DesktopDownloads(
                 state = State.Done,
                 progress = 1f,
                 error = null,
-            ))
+            )
+            // El salto de línea va delante: si un corte dejó la última a medias, no estropea la siguiente.
+            runCatching { freshFile.appendText("\n" + toJson(done)) }.onFailure { Timber.w(it, "No se pudo apuntar una descarga") }
+            update(id) { done }
         }
-        saveIndex()
+        indexDirty.trySend(Unit)
         coverCheck.trySend(Unit)
     }
 
@@ -350,13 +390,18 @@ class DesktopDownloads(
 
     fun loudness(id: String): Double? = _entries.value[id]?.loudnessDb?.takeIf { it.isFinite() }
 
-    suspend fun remove(id: String) = withContext(Dispatchers.IO) {
-        active.remove(id)?.cancelAndJoin()
-        val entry = _entries.value[id] ?: return@withContext
-        runCatching { if (entry.file.isNotEmpty()) File(dir, entry.file).delete() }
-        runCatching { File(dir, "$id.part").delete() }
-        _entries.update { it - id }
-        saveIndex()
+    private suspend fun remove(ids: Set<String>) = withContext(Dispatchers.IO) {
+        ids.forEach { active.remove(it)?.cancelAndJoin() }
+        // Por tandas: en una lista enorme se ve cómo se van, sin copiar el mapa por cada canción.
+        ids.chunked(REMOVE_BATCH).forEach { batch ->
+            batch.forEach { id ->
+                val entry = _entries.value[id] ?: return@forEach
+                runCatching { if (entry.file.isNotEmpty()) File(dir, entry.file).delete() }
+                runCatching { File(dir, "$id.part").delete() }
+            }
+            _entries.update { it - batch.toSet() }
+        }
+        saveIndex() // Si se corta antes, al abrir se saltan las que ya no tienen archivo.
     }
 
     /** Todo fuera: lo pedido en Prefs y lo bajado. */
@@ -371,39 +416,71 @@ class DesktopDownloads(
         saveIndex()
     }
 
-    private fun loadIndex() {
-        if (!indexFile.exists()) return
+    /** Tamaño de cada archivo de la carpeta. En Windows viene con el listado: miles de canciones, una sola pregunta al disco. */
+    private fun fileSizes(): Map<String, Long> {
+        val sizes = HashMap<String, Long>()
         runCatching {
-            // Una sola lectura de directorio en lugar de 3 syscalls stat() por canción.
-            val fileSizes = HashMap<String, Long>()
-            dir.listFiles()?.forEach { f -> if (f.isFile) fileSizes[f.name] = f.length() }
+            Files.walkFileTree(dir.toPath(), setOf(FileVisitOption.FOLLOW_LINKS), 1, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isRegularFile) sizes[file.fileName.toString()] = attrs.size().takeIf { it > 0L } ?: file.toFile().length()
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, exc: IOException) = FileVisitResult.CONTINUE
+            })
+        }
+        return sizes
+    }
+
+    private fun loadIndex() {
+        val sizes = fileSizes()
+        val map = LinkedHashMap<String, Entry>()
+        fun add(o: JSONObject) {
+            val entry = fromJson(o, sizes) ?: return
+            map[entry.id] = entry
+        }
+        if (indexFile.exists()) runCatching {
             val array = JSONArray(indexFile.readText())
-            val map = LinkedHashMap<String, Entry>(array.length() * 2)
-            for (i in 0 until array.length()) {
-                val o = array.optJSONObject(i) ?: continue
-                val id = o.optString("id")
-                if (id.isEmpty()) continue
-                val fileName = o.optString("file")
-                val len = fileSizes[fileName] ?: 0L
-                if (len <= 0L) continue
-                map[id] = Entry(
-                    id = id,
-                    title = o.optString("title"),
-                    artist = o.optString("artist"),
-                    artwork = o.optString("artwork").takeIf { it.isNotEmpty() },
-                    file = fileName,
-                    quality = o.optString("quality").takeIf { it.isNotEmpty() },
-                    itag = o.optInt("itag", 0),
-                    bytes = len,
-                    loudnessDb = if (o.has("loudnessDb") && !o.isNull("loudnessDb")) {
-                        o.optDouble("loudnessDb").takeIf { it.isFinite() }
-                    } else null,
-                    state = State.Done,
-                    progress = 1f,
-                )
-            }
-            _entries.value = map
+            for (i in 0 until array.length()) array.optJSONObject(i)?.let(::add)
         }.onFailure { Timber.w(it, "No se pudo leer el índice de descargas") }
+        if (freshFile.exists()) {
+            runCatching {
+                freshFile.forEachLine { line -> if (line.isNotBlank()) runCatching { add(JSONObject(line)) } }
+            }.onFailure { Timber.w(it, "No se pudieron leer las últimas descargas") }
+            indexDirty.trySend(Unit)
+        }
+        if (map.isNotEmpty()) _entries.value = map
+    }
+
+    private fun fromJson(o: JSONObject, sizes: Map<String, Long>): Entry? {
+        val id = o.optString("id").ifEmpty { return null }
+        val fileName = o.optString("file")
+        val len = sizes[fileName]?.takeIf { it > 0L } ?: return null
+        return Entry(
+            id = id,
+            title = o.optString("title"),
+            artist = o.optString("artist"),
+            artwork = o.optString("artwork").takeIf { it.isNotEmpty() },
+            file = fileName,
+            quality = o.optString("quality").takeIf { it.isNotEmpty() },
+            itag = o.optInt("itag", 0),
+            bytes = len,
+            loudnessDb = if (o.has("loudnessDb") && !o.isNull("loudnessDb")) {
+                o.optDouble("loudnessDb").takeIf { it.isFinite() }
+            } else null,
+            state = State.Done,
+            progress = 1f,
+        )
+    }
+
+    private fun toJson(entry: Entry) = JSONObject().apply {
+        put("id", entry.id)
+        put("title", entry.title)
+        put("artist", entry.artist)
+        put("artwork", entry.artwork.orEmpty())
+        put("file", entry.file)
+        put("quality", entry.quality.orEmpty())
+        put("itag", entry.itag)
+        entry.loudnessDb?.takeIf { it.isFinite() }?.let { put("loudnessDb", it) }
     }
 
     private suspend fun saveIndex() = indexLock.withLock {
@@ -411,25 +488,19 @@ class DesktopDownloads(
             val array = JSONArray()
             _entries.value.values
                 .filter { it.state == State.Done && it.file.isNotEmpty() }
-                .forEach { entry ->
-                    array.put(JSONObject().apply {
-                        put("id", entry.id)
-                        put("title", entry.title)
-                        put("artist", entry.artist)
-                        put("artwork", entry.artwork.orEmpty())
-                        put("file", entry.file)
-                        put("quality", entry.quality.orEmpty())
-                        put("itag", entry.itag)
-                        entry.loudnessDb?.takeIf { it.isFinite() }?.let { put("loudnessDb", it) }
-                    })
-                }
+                .forEach { array.put(toJson(it)) }
             dir.mkdirs()
-            indexFile.writeText(array.toString())
+            // Entero o nada: un corte a mitad no puede dejar el índice roto.
+            val temp = File(dir, "index.json.tmp")
+            temp.writeText(array.toString())
+            Files.move(temp.toPath(), indexFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            freshFile.delete()
         }.onFailure { Timber.w(it, "No se pudo guardar el índice de descargas") }
     }
 
     private companion object {
         const val PARALLEL = 2
+        const val REMOVE_BATCH = 250
         const val RETRIES = 6
         const val SYNC_DEBOUNCE_MS = 400L
         const val RETRY_EVERY_MS = 60_000L

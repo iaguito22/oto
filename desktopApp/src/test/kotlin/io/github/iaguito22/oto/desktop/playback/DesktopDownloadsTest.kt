@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.takeWhile
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -114,9 +115,9 @@ class DesktopDownloadsTest {
         )
         suspend fun close(d: DesktopDownloads) { d.stop(); scope.coroutineContext[Job]!!.cancelAndJoin(); root.deleteRecursively() }
     }
-    private fun stream(id: String) = io.github.iaguito22.oto.playback.InnerTubeXPlayer.Stream(
+    private fun stream(id: String, loudnessDb: Double? = null) = io.github.iaguito22.oto.playback.InnerTubeXPlayer.Stream(
         url = "https://example.invalid/$id", headers = emptyMap(), client = "TEST", expiresInSeconds = 3600, requireBoundedRange = false,
-        rangeChunkSizeBytes = 0L, useRangeChunks = false, loudnessDb = null, contentLength = 128L,
+        rangeChunkSizeBytes = 0L, useRangeChunks = false, loudnessDb = loudnessDb, contentLength = 128L,
         quality = io.github.iaguito22.oto.playback.Quality("opus", 128_000, 48_000), itag = 251, tracking = null,
     )
 
@@ -171,6 +172,134 @@ class DesktopDownloadsTest {
             until("no se guardó la carátula") { downloads.covers.file(url) != null }
             rig.prefs.setDownloadSong(song, false)
             until("la carátula sigue en disco") { File(dir, "art").list().orEmpty().isEmpty() }
+        } finally { rig.close(downloads) }
+    }
+
+    private fun songs(n: Int) = (0 until n).map { Heard("s%04d".format(it), "Tema $it", "Artista", null) }
+    private fun ids(songs: List<Heard>) = songs.map { it.id }.toSet()
+    private suspend fun DesktopDownloads.untilDone(ids: Set<String>) =
+        withTimeout(60_000) { entries.first { map -> ids.all { map[it]?.state == DesktopDownloads.State.Done } } }
+
+    /** Pedir una lista copiaba el mapa entero por canción: 20.000 eran 17 s. Ahora sale toda de una vez, y en su orden. */
+    @Test fun aWholeListIsQueuedAtOnceAndInOrder(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-bulk").toFile())
+        val songs = songs(2_000)
+        val asked = CopyOnWriteArrayList<String>()
+        val downloads = DesktopDownloads(rig.prefs, rig.scope, silentMs = 60_000) { id, _ -> asked += id; awaitCancellation() }
+        val sizes = CopyOnWriteArrayList<Int>()
+        try {
+            val seen = rig.scope.launch(Dispatchers.Unconfined) { downloads.entries.takeWhile { sizes += it.size; it.size < songs.size }.collect {} }
+            downloads.start()
+            rig.prefs.addLikedAll(songs)
+            val liked = withTimeout(30_000) { rig.prefs.liked.first { it.size == songs.size } }
+            rig.prefs.setDownloadList(LIKED_ID, true)
+            withTimeout(30_000) { seen.join() }
+            assertEquals("se publica una vez, no una por canción", listOf(0, songs.size), sizes.toList())
+            assertEquals(liked.map { it.id }, downloads.entries.value.keys.toList())
+            withTimeout(30_000) { while (asked.size < 2) delay(10) }
+            assertEquals("empieza por las primeras", liked.take(2).map { it.id }.toSet(), asked.toSet())
+            assertEquals(2, downloads.entries.value.values.count { it.state == DesktopDownloads.State.Downloading })
+            assertEquals(songs.size - 2, downloads.entries.value.values.count { it.state == DesktopDownloads.State.Queued })
+        } finally { rig.close(downloads) }
+    }
+
+    /** El proceso muere sin avisar antes de pasar lo nuevo al índice, y encima a mitad de un apunte. */
+    @Test fun finishedSongsSurviveAKillBeforeTheIndexIsWritten(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-kill").toFile())
+        val songs = songs(40)
+        val dir = File(rig.root, "downloads").apply { mkdirs() }
+        songs.forEach { File(dir, "${it.id}.webm").writeBytes(ByteArray(128)) }
+        val downloads = DesktopDownloads(rig.prefs, rig.scope) { id, _ -> Result.success(stream(id, loudnessDb = -6.5)) }
+        val killed = Files.createTempDirectory("oto-download-killed").toFile()
+        var rig2: Rig? = null
+        var again: DesktopDownloads? = null
+        try {
+            downloads.start()
+            songs.forEach { rig.prefs.setDownloadSong(it, true) }
+            downloads.untilDone(ids(songs))
+            assertFalse("el índice entero no se reescribe con cada canción", File(dir, "index.json").exists())
+            dir.copyRecursively(File(killed, "downloads"))
+            File(killed, "downloads/index.nuevas").appendText("\n{\"id\":\"s9999\",\"title\":\"a med")
+
+            val asked = CopyOnWriteArrayList<String>()
+            val r = Rig(killed).also { rig2 = it }
+            val extra = Heard("nueva", "Nueva", "Artista", null)
+            File(killed, "downloads/nueva.webm").writeBytes(ByteArray(128))
+            (songs + extra).forEach { r.prefs.setDownloadSong(it, true) }
+            val d = DesktopDownloads(r.prefs, r.scope, indexEveryMs = 300) { id, _ -> asked += id; Result.success(stream(id)) }.also { again = it }
+            d.start()
+            d.untilDone(ids(songs) + extra.id)
+            assertEquals("las acabadas no se vuelven a pedir a YouTube", listOf(extra.id), asked.toList())
+            assertEquals(-6.5, d.loudness("s0000")!!, 1e-6)
+            assertEquals("opus", d.quality("s0039")?.codec)
+
+            // Y todo acaba en el índice de siempre, que es lo que lee una versión anterior.
+            val fresh = File(killed, "downloads/index.nuevas")
+            val index = File(killed, "downloads/index.json")
+            fun indexed() = org.json.JSONArray(index.readText()).let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") }.toSet() }
+            withTimeout(30_000) { while (!index.exists() || fresh.exists()) delay(20) }
+            assertEquals(ids(songs) + extra.id, indexed())
+        } finally {
+            again?.let { rig2?.close(it) }
+            rig.close(downloads)
+            killed.deleteRecursively()
+        }
+    }
+
+    @Test fun aSongFinishedAfterACutLineIsNotLost(): Unit = runBlocking {
+        val root = Files.createTempDirectory("oto-download-cut").toFile()
+        val dir = File(root, "downloads").apply { mkdirs() }
+        listOf("a", "b").forEach { File(dir, "$it.webm").writeBytes(ByteArray(128)) }
+        File(dir, "index.json").writeText("""[{"id":"a","title":"Vieja","artist":"X","artwork":"","file":"a.webm","quality":"","itag":251}]""")
+        File(dir, "index.nuevas").writeText("\n{\"id\":\"c\",\"ti\n{\"id\":\"b\",\"title\":\"Nueva\",\"artist\":\"X\",\"file\":\"b.webm\"}")
+        val rig = Rig(root)
+        listOf("a", "b").forEach { rig.prefs.setDownloadSong(Heard(it, it, "X", null), true) }
+        val downloads = DesktopDownloads(rig.prefs, rig.scope) { _, _ -> Result.failure(java.io.IOException()) }
+        try {
+            downloads.start()
+            assertEquals(setOf("a", "b"), downloads.untilDone(setOf("a", "b")).keys)
+        } finally { rig.close(downloads) }
+    }
+
+    @Test fun droppingAListRemovesItsFilesAndKeepsTheRest(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-drop").toFile())
+        val songs = songs(600)
+        val dir = File(rig.root, "downloads").apply { mkdirs() }
+        songs.forEach { File(dir, "${it.id}.webm").writeBytes(ByteArray(128)) }
+        File(dir, "index.json").writeText(songs.joinToString(",", "[", "]") { """{"id":"${it.id}","title":"${it.title}","artist":"X","file":"${it.id}.webm"}""" })
+        val keep = songs.first()
+        rig.prefs.setDownloadSong(keep, true)
+        rig.prefs.addLikedAll(songs)
+        withTimeout(30_000) { rig.prefs.liked.first { it.size == songs.size } }
+        rig.prefs.setDownloadList(LIKED_ID, true)
+        val downloads = DesktopDownloads(rig.prefs, rig.scope) { _, _ -> Result.failure(java.io.IOException()) }
+        try {
+            downloads.start()
+            downloads.untilDone(ids(songs))
+            rig.prefs.setDownloadList(LIKED_ID, false)
+            withTimeout(30_000) { downloads.entries.first { it.keys == setOf(keep.id) } }
+            assertEquals(listOf("${keep.id}.webm"), dir.list().orEmpty().filter { it.endsWith(".webm") })
+            // Sin abrirlo mientras se espera: en Windows, leerlo choca con el cambio de archivo.
+            val index = File(dir, "index.json")
+            withTimeout(30_000) { while (index.length() > 300) delay(20) }
+            assertEquals(keep.id, org.json.JSONArray(index.readText()).let { it.getJSONObject(it.length() - 1).getString("id") })
+            assertNotNull(downloads.localFile(keep.id))
+        } finally { rig.close(downloads) }
+    }
+
+    @Test fun aFailedSongGoesBackToTheQueueWithRetry(): Unit = runBlocking {
+        val rig = Rig(Files.createTempDirectory("oto-download-failed").toFile())
+        var online = false
+        val downloads = DesktopDownloads(rig.prefs, rig.scope) { id, _ -> if (online) Result.success(stream(id)) else Result.failure(java.io.IOException("no")) }
+        try {
+            File(rig.root, "downloads").mkdirs()
+            File(rig.root, "downloads/s0000.webm").writeBytes(ByteArray(128))
+            downloads.start()
+            rig.prefs.setDownloadSong(songs(1).single(), true)
+            withTimeout(60_000) { downloads.entries.first { it["s0000"]?.state == DesktopDownloads.State.Failed } }
+            online = true
+            downloads.retry("s0000")
+            downloads.untilDone(setOf("s0000"))
         } finally { rig.close(downloads) }
     }
 
