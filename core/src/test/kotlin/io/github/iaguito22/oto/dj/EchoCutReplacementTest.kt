@@ -168,18 +168,12 @@ class EchoCutReplacementTest {
     }
 
     @Test
-    fun withARecentVinylThePhraseCutGivesWayToTheEndLink() {
-        val spec = phrasePlan(listOf(DjBridgeStyle.SmartFade, DjBridgeStyle.BrakeCut, DjBridgeStyle.SmartFade))
-        assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.OutroTail, spec.style)
-        assertFalse(spec.phraseEndCut)
-    }
-
-    @Test
     fun theEndLinkStartsBFromItsBeginning() {
         // Escucha a ciegas del 12/12 («Enlace al final»): con A ya acabada, B entrando a mitad de canción «corta letra»
         // (WACHA a 0:17, en su primer verso) o entra «muy brusca» (FIRESTARTER a 0:44). Ganó B desde su principio.
         val spec = phrasePlan(listOf(DjBridgeStyle.SmartFade, DjBridgeStyle.BrakeCut, DjBridgeStyle.SmartFade))
         assertEquals("${spec.reason} · ${spec.tempoNote}", DjBridgeStyle.OutroTail, spec.style)
+        assertFalse(spec.phraseEndCut)
         assertTrue("B entra a ${spec.entryInMs} ms y no desde su principio (suena desde 200 ms)", spec.entryInMs <= 200L)
     }
 

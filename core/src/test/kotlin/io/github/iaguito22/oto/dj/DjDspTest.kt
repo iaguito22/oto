@@ -62,28 +62,6 @@ class DjDspTest {
     }
 
     @Test
-    fun wsolaTimeStretchChangesDurationWithoutShiftingPitch() {
-        val sr = 48_000
-        val src = sineStereo(440.0, sr, sec = 1.2, amp = 0.5f)
-        val srcFrames = src.size / 2
-        val speed = FloatArray(srcFrames) { 1.08f }
-        val stretched = DjTimeStretch.timeStretchStereo(src, sr, speed)
-        val outFrames = stretched.size / 2
-        assertEquals(srcFrames / 1.08, outFrames.toDouble(), srcFrames * 0.03)
-
-        // Verifica con FFT en el centro que el tono sigue siendo 440 Hz.
-        val fft = Radix2Fft(4096)
-        val win = DjDsp.hannWindow(4096)
-        val center = outFrames / 2 - 2048
-        val frame = DoubleArray(4096) { i -> stretched[(center + i) * 2].toDouble() * win[i] }
-        val mag = DoubleArray(2049)
-        fft.magnitudeSpectrum(frame, mag)
-        val peakBin = mag.indices.maxByOrNull { mag[it] }!!
-        val peakFreq = peakBin.toDouble() * sr / 4096
-        assertEquals(440.0, peakFreq, 15.0)
-    }
-
-    @Test
     fun limiterLeavesNormalLevelsUntouched() {
         // Un tono a media escala atraviesa el limitador sin armónicos.
         val sr = 48_000

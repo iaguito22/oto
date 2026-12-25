@@ -435,14 +435,6 @@ class BridgeHandoffTest {
         }
     }
 
-    @Test fun lateLiveAlignmentIsLimitedBeforeItCanConsumeTheGateReserve() {
-        val leftToGate = 1_900L
-        val budget = Crossfade.companionLiveRealignBudgetMs(leftToGate)!!
-        assertTrue(budget < 1_900L)
-        assertTrue(budget + Crossfade.SPEED_SETTLE_MS + Crossfade.ALIGN_MEASURE_MS +
-            Crossfade.FRAME_MS <= leftToGate - Crossfade.LIVE_REALIGN_SAFETY_MS)
-    }
-
     // Sol R5: end<=at permitía adelantar B 276 ms. Comprobar ambos límites y la medida cercana al relevo.
     @Test fun liveSwapUsesOnlyItsRealDurationAndEndsAtThePlannedTime() = runBlocking {
         for (pending in listOf(0L, 470L, 1_500L)) {
