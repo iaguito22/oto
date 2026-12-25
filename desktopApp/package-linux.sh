@@ -23,7 +23,7 @@ WORK="$DIST/work"
 ICON="desktopApp/src/main/resources/oto-icon.png"
 
 echo "==> Compilando la imagen de aplicación (Oto $VERSION)"
-./gradlew :desktopApp:packageAppImage
+./gradlew :desktopApp:createDistributable
 
 rm -rf "$WORK"
 mkdir -p "$DIST" "$WORK"

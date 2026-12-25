@@ -315,7 +315,9 @@ class DesktopPlayerConnection(
         }
         resumeAtMs = at
         resolvingTrack = true
-        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (failure == PlaybackRecovery.Failure.Network && attempt > 1) PlaybackNotice.Offline else null) }
+        // Un corte de un momento no se anuncia; si ya se ha esperado a que alguien conteste, sí.
+        val tell = failure == PlaybackRecovery.Failure.Network && (attempt > 1 || err is java.net.SocketTimeoutException)
+        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (tell) PlaybackNotice.Offline else null) }
         resolveJob?.cancel()
         resolveJob = scope.launch {
             PlaybackRecovery.await(wait)
@@ -1492,7 +1494,7 @@ class DesktopPlayerConnection(
         return BridgeAnalysis(analysisCache.outgoing(a)?.isCurrentWhole == true, LongAudio.analyzedEnough(analysisCache.get(b)), hasSyncedLyrics(a), hasSyncedLyrics(b))
     }
 
-    private fun hasSyncedLyrics(id: String): Boolean = lyricsStore.peek(id) is Lyrics.Synced
+    private fun hasSyncedLyrics(id: String): Boolean = lyricsStore.peekAligned(id) is Lyrics.Synced
 
     /**
      * La letra de alguna llegó después del plan (en DJ rápido el plan se hace a los pocos segundos y la de la siguiente
@@ -4316,9 +4318,10 @@ class DesktopPlayerConnection(
         val studioDir = File(OtoDirs.cacheDir, "mix-studio").apply { mkdirs() }
         val cached = File(studioDir, "$trackId.audio")
         if (cached.isFile && cached.length() > 32_768L) return@withContext cached
-        // Con tope: sin red, puede no contestar nunca y la pista se quedaba cargando.
+        // Con tope: aquí hay alguien mirando cómo carga. Sin red, pedirla en baja solo doblaría la espera.
         val stream = withTimeoutOrNull(40_000) {
             InnerTubeXPlayer.resolve(trackId, Tier.High).getOrElse {
+                if (LoadProblem.isOffline(it)) throw it
                 InnerTubeXPlayer.resolve(trackId, Tier.Low).getOrThrow()
             }
         } ?: throw java.io.IOException("YouTube no contesta")

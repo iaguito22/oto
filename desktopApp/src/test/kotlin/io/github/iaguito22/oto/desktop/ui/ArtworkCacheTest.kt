@@ -23,6 +23,18 @@ class ArtworkCacheTest {
         assertEquals("https://example.test/cover=w128-h128-l90-rj",artworkUrl("https://example.test/cover=w544-h544-l90-rj",128))
         assertEquals("https://example.test/cover.jpg",artworkUrl("https://example.test/cover.jpg",128))
     }
+    @Test fun artistAvatarsResizeSquareParameterWithoutBreakingOtherUrls() {
+        val avatar="https://yt3.ggpht.com/abc123=s800-c-k-c0x00ffffff-no-rj"
+        val small="https://yt3.ggpht.com/abc123=s64-c-k-c0x00ffffff-no-rj"
+        assertEquals(small,artworkUrl(avatar,64))
+        assertEquals(listOf(small),artworkCandidates(avatar,64))
+        assertEquals(artworkKey(avatar),artworkKey(small))
+        assertEquals("https://yt3.ggpht.com/abc123=s64",artworkUrl("https://yt3.ggpht.com/abc123=s800",64))
+        assertEquals("https://yt3.ggpht.com/abc123=s64?sqp=1",artworkUrl("https://yt3.ggpht.com/abc123=s800?sqp=1",64))
+        assertEquals("https://example.test/cover=s800foo",artworkUrl("https://example.test/cover=s800foo",64))
+        assertEquals("https://example.test/page?v=s800",artworkUrl("https://example.test/page?v=s800",64))
+        assertEquals("https://example.test/page?v=w544-h544",artworkUrl("https://example.test/page?v=w544-h544",64))
+    }
     @Test fun videoThumbnailsAskForTheSharpVersionAndFallBack() {
         val small="https://i.ytimg.com/vi/r0WTNZAthHM/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3lQb2F9"
         assertEquals(listOf("https://i.ytimg.com/vi/r0WTNZAthHM/maxresdefault.jpg",small),artworkCandidates(small,544))

@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,7 +63,7 @@ class LibraryAndLyricsUiTest {
     @After fun clean() { scope.cancel(); dir.deleteRecursively() }
 
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16; Thread.sleep(1) } }
-    private fun ImageComposeScene.shot(name: String) { pass(600); File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+    private fun ImageComposeScene.shot(name: String) { pass(600); render(clock).capture(File(out, "$name.png")) }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         for (t in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) { sendPointerEvent(t, Offset(x, y)); pass(32) }
     }
@@ -101,7 +103,9 @@ class LibraryAndLyricsUiTest {
         try {
             s.shot("letra-1"); s.click(80f, Y_WRONG)
             s.until("la fuente mala tenía que quedar descartada") { store.choices.of("s1").skip == setOf(LyricsSource.LRCLIB) }
-            shown = runBlocking { store.peek("s1") }!!
+            var next: Lyrics? = null
+            s.until("la letra buena tenía que llegar") { next = runBlocking { store.peek("s1") }; next != null }
+            shown = next!!
             assertEquals(right, shown)
             s.shot("letra-2"); s.click(200f, Y_WRONG)
             s.until("«Volver a la primera» tenía que quitar el descarte") { store.choices.of("s1").skip.isEmpty() }

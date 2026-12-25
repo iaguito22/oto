@@ -19,6 +19,7 @@ import io.github.iaguito22.oto.dj.*
 import io.github.iaguito22.oto.playback.DjSlotChange
 import org.junit.Assert.*
 import org.junit.Test
+import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 
@@ -51,21 +52,27 @@ class IconRestTest {
         }
         try {
             var time = 0L
-            fun shot(name: String) = run {
-                repeat(24) { scene.render(time).close(); time += 16_000_000L }
-                val bytes = scene.render(time).use { it.encodeToData()!!.bytes }
-                System.getenv("OTO_ICON_SHOTS")?.let { File(it, "$name.png").writeBytes(bytes) }
-                ImageIO.read(bytes.inputStream())
+            /** [ready]: con la máquina cargada, el aviso del ratón puede llegar después de los cuadros dibujados. */
+            fun shot(name: String, ready: (BufferedImage) -> Boolean = { true }): BufferedImage {
+                var tries = 0
+                while (true) {
+                    repeat(24) { scene.render(time).close(); time += 16_000_000L }
+                    val bytes = scene.render(time).use { it.encodeToData()!!.bytes }
+                    val image = ImageIO.read(bytes.inputStream())
+                    if (!ready(image) && tries++ < 20) { Thread.sleep(50); continue }
+                    System.getenv("OTO_ICON_SHOTS")?.let { File(it, "$name.png").writeBytes(bytes) }
+                    return image
+                }
             }
             val rest = shot("reposo")
             scene.sendPointerEvent(PointerEventType.Move, Offset(53f, 26f))
-            val hover = shot("hover")
+            val hover = shot("hover") { it.getRGB(39, 26) != rest.getRGB(0, 0) }
             scene.sendPointerEvent(PointerEventType.Move, Offset(118f, 26f))
-            val sheet = shot("aleatorio")
+            val sheet = shot("aleatorio") { it.getRGB(109, 26) != rest.getRGB(0, 0) }
             scene.sendPointerEvent(PointerEventType.Move, Offset(385f, 86f))
-            val another = shot("otra")
+            val another = shot("otra") { it.getRGB(337, 96) != it.getRGB(353, 96) }
             scene.sendPointerEvent(PointerEventType.Move, Offset(390f, 170f))
-            val compact = shot("compacto")
+            val compact = shot("compacto") { it.getRGB(368, 179) != it.getRGB(384, 179) }
             val bg = rest.getRGB(0, 0)
             for ((x, width) in listOf(0 to 34, 34 to 38, 72 to 32, 104 to 42, 188 to 36)) {
                 for (dx in 0..5) assertEquals("x=${x+dx}", bg, rest.getRGB(x + dx, 26))

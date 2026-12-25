@@ -48,10 +48,10 @@ class DjStageUiTest {
     private fun art(i: Int) = server?.let { "http://127.0.0.1:${it.address.port}/$i.jpg" }
 
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16 } }
-    private fun ImageComposeScene.shot(name: String) {
+    private fun ImageComposeScene.shot(name: String, settleMs: Long = 1200) {
         if (arts.isNotEmpty()) { pass(200); Thread.sleep(700) }
-        pass(1200)
-        File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        pass(settleMs)
+        render(clock).capture(File(out, "$name.png"))
     }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(32)
@@ -123,7 +123,7 @@ class DjStageUiTest {
         for (density in listOf(1f, 1.25f)) for (w in listOf(320, 360, 430, 447, 448, 498, 560, 647, 648, 760, 1000, 1500)) {
             val s = Stage(long, w, 760, density)
             try {
-                s.scene.shot("en-marcha-$w-${(density * 100).toInt()}")
+                s.scene.shot("en-marcha-$w-${(density * 100).toInt()}", if (CAPTURES) 1200 else 400)
                 val width = (w - 48).dp
                 val size = djBoothSize(width, true)
                 // La cabina empieza bajo la fila del título; el disco, centrado en sus 208 dp de arriba.

@@ -40,9 +40,16 @@ tools\check.ps1           # ídem; plantilla de env en tools/env.example.ps1 (bu
 
 - Tocar `:core` ejecuta también los tests de Android y escritorio.
 - Antes de decir «hecho», ejecutar `check` y decir qué se probó y qué no.
-- CI (`.github/workflows/ci.yml`): en cada push y PR, solo los tests de los módulos afectados (regla común en `tools/affected-tasks.sh`, casos en `tools/test-affected-tasks.sh`). Todos: cada lunes o a mano (`workflow_dispatch`, «todos»).
+- CI (`.github/workflows/ci.yml`): en cada push y PR, solo los tests de los módulos afectados (regla común en `tools/affected-tasks.sh`, casos en `tools/test-affected-tasks.sh`). Todos: cada lunes o a mano (`workflow_dispatch`, «todos»). Van repartidos en varios runners (`gradle/ci-tests.init.gradle`; una clase nueva entra sola), con un solo proceso en cada uno: con la CPU compartida, los tests que miden tiempos fallan.
 - Bug de lógica (DJ, letras, sincronización, ventanas): primero un test que falle, luego el arreglo. Bug visual: captura antes/después.
 - Empaquetar en Windows: `--no-configuration-cache` (WiX falla con la caché).
+
+## Eficiencia de herramientas
+
+- **Búsquedas:** usar `rg` o herramienta nativa (respeta `.gitignore`), no `grep -r` ni `Select-String` sobre el repo entero (`build/`, `.gradle/` y `scratchpad/` provocan búsquedas de minutos y timeouts).
+- **Esperas:** usar `python tools/turno.py resultado <tema> --esperar` en segundo plano / notificación en vez de bucles manuales `sleep` + polling.
+- **Lecturas:** leer por rangos de líneas cuando se revisan archivos grandes o calientes en lugar de releer el archivo completo en cada turno.
+- **Shell en Windows:** preferir bash/Python directo cuando no hagan falta cmdlets de PowerShell.
 
 ## Cómo trabajar con Iago
 

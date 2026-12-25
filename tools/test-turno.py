@@ -247,6 +247,169 @@ def varios_a_la_vez_nunca_dos_dentro(b):
     assert b.registro() == ["+", "-"] * 5, b.registro()
 
 
+def lanzar_suelto_win32_popen_y_fallback_wmi(b):
+    import importlib.util
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location("turno_mod", GUION)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    orden, entorno = [sys.executable, "-c", "pass"], {"OTO_TURNO_DIR": str(b.base)}
+    esperado = (
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    )
+    with mock.patch.object(mod, "WINDOWS", True), \
+            mock.patch.object(mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True), \
+            mock.patch.object(mod.subprocess, "DETACHED_PROCESS", 0x00000008, create=True), \
+            mock.patch.object(mod.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+            mock.patch.object(mod.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True), \
+            mock.patch.object(mod.subprocess, "Popen") as popen, \
+            mock.patch.object(mod, "_lanzar_suelto_wmi") as wmi:
+        mod.lanzar_suelto(orden, entorno)
+        popen.assert_called_once_with(
+            orden,
+            env=entorno,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=esperado,
+        )
+        wmi.assert_not_called()
+
+        popen.reset_mock()
+        popen.side_effect = OSError(5, "Access is denied")
+        mod.lanzar_suelto(orden, entorno)
+        popen.assert_called_once()
+        wmi.assert_called_once_with(orden, entorno)
+
+
+def resultado_busca_exacto_y_prefiere_lanzado_sin_leer_todos(b):
+    trabajos = b.base / "turno" / "trabajos"
+    # Trabajo histórico corrupto: si resultado() escanease todo en O(N), fallaría al parsearlo.
+    roto = trabajos / "otro-01-000000-1"
+    roto.mkdir(parents=True)
+    (roto / "ficha.json").write_text("{json invalido", "utf-8")
+
+    def crear(nombre, quien, texto, codigo, lanzado, mtime=None):
+        t = trabajos / nombre
+        t.mkdir(parents=True)
+        ahora = time.time()
+        ficha = {"id": nombre, "quien": quien, "lanzado": lanzado, "empezo": lanzado, "fin": ahora,
+                 "codigo": codigo, "proceso": None}
+        (t / "ficha.json").write_text(json.dumps(ficha), "utf-8")
+        (t / "salida.log").write_text(texto + "\n", "utf-8")
+        mt = lanzado if mtime is None else mtime
+        os.utime(t / "ficha.json", (mt, mt))
+
+    ahora = time.time()
+    # El trabajo anterior acaba más tarde (mtime más reciente), pero debe elegirse el de lanzado mayor.
+    crear("a_b-01-000001-1", "a/b", "viejo", 1, ahora - 20, mtime=ahora - 5)
+    crear("a_b-01-000002-2", "a/b", "nuevo", 0, ahora - 10, mtime=ahora - 10)
+
+    texto, codigo = b.resultado("a_b-01-000001-1")
+    assert codigo == 1 and "viejo" in texto, (codigo, texto)
+
+    texto, codigo = b.resultado("a/b")
+    assert codigo == 0 and "nuevo" in texto, (codigo, texto)
+
+
+def polling_backoff_y_lectura_unica(b):
+    import argparse, importlib.util
+
+    spec = importlib.util.spec_from_file_location("turno_mod", GUION)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    turno = mod.Turno(b.base)
+    pausas = []
+    real_sleep = mod.time.sleep
+
+    def fake_sleep(s):
+        pausas.append(s)
+        if len(pausas) == 5 and b.candado.exists():
+            b.candado.rmdir()
+
+    b.candado.mkdir()
+    mod.time.sleep = fake_sleep
+    try:
+        yo = turno.esperar("medir", "bk", 1, "normal")
+        turno.quitar(yo["id"])
+    finally:
+        mod.time.sleep = real_sleep
+    assert pausas == [0.2, 0.5, 1.0, 2.0, 2.0], pausas
+
+    # resultado --esperar debe usar backoff y leer ficha.json una sola vez por vuelta.
+    t = b.base / "turno" / "trabajos" / "bk-01-000001-1"
+    t.mkdir(parents=True)
+    ahora = time.time()
+    ficha = {"id": t.name, "quien": "bk", "lanzado": ahora, "empezo": ahora, "fin": None,
+             "codigo": None, "proceso": [os.getpid(), mod.nacido(os.getpid())]}
+    (t / "ficha.json").write_text(json.dumps(ficha), "utf-8")
+
+    pausas.clear()
+    lecturas = 0
+    real_leer = mod.leer_ficha
+
+    def fake_leer(carpeta):
+        nonlocal lecturas
+        lecturas += 1
+        datos = real_leer(carpeta)
+        if lecturas >= 6:
+            datos["fin"] = time.time()
+            datos["codigo"] = 0
+        return datos
+
+    mod.time.sleep = lambda s: pausas.append(s)
+    mod.leer_ficha = fake_leer
+    try:
+        rc = mod.resultado(turno, argparse.Namespace(cual=t.name, esperar=True, lineas=20))
+    finally:
+        mod.time.sleep = real_sleep
+        mod.leer_ficha = real_leer
+    assert rc == 0 and pausas == [0.2, 0.5, 1.0, 2.0, 2.0], (rc, pausas)
+    assert lecturas == 6, lecturas
+
+
+def estado_no_reescribe_cola_sin_cambios(b):
+    a = b.tarea("compilar", "a", None)
+    cola = b.base / "turno/cola.json"
+    antes = time.time() - 60
+    os.utime(cola, (antes, antes))
+    mtime_antes = cola.stat().st_mtime_ns
+    assert "a (compilar" in b.estado()
+    assert "a (compilar" in b.estado()
+    assert cola.stat().st_mtime_ns == mtime_antes, "cola.json se reescribió sin cambios"
+    b.acaban(a)
+
+
+def poda_trabajos_viejos_y_conserva_recientes(b):
+    raiz = b.base / "turno/trabajos"
+    raiz.mkdir(parents=True, exist_ok=True)
+    hace_10d = time.time() - 10 * 24 * 3600
+    for i in range(55):
+        t = raiz / f"viejo-{i:02d}"
+        t.mkdir()
+        (t / "ficha.json").write_text(json.dumps({"id": t.name, "quien": "x", "lanzado": hace_10d + i, "fin": hace_10d + i, "codigo": 0}), "utf-8")
+    pendiente = raiz / "pendiente-viejo"
+    pendiente.mkdir()
+    (pendiente / "ficha.json").write_text(json.dumps({"id": pendiente.name, "quien": "x", "lanzado": hace_10d, "fin": None, "codigo": None}), "utf-8")
+    sesion, trabajo = b.suelto("compilar", "poda", b.apunta("poda", 0.1))
+    matar_sesion(sesion)
+    assert b.resultado(trabajo, "--esperar")[1] == 0
+    restantes = {p.name for p in raiz.iterdir() if p.is_dir()}
+    for i in range(5):
+        assert f"viejo-{i:02d}" not in restantes, f"viejo-{i:02d} debía haberse podado"
+    for i in range(5, 55):
+        assert f"viejo-{i:02d}" in restantes, f"viejo-{i:02d} debía conservarse (últimos 50)"
+    assert "pendiente-viejo" in restantes, "un trabajo sin fin no debe podarse"
+    assert trabajo in restantes
+    b.acaban()
+
+
 pruebas = [f for n, f in list(globals().items()) if callable(f) and n not in ("Banco", "ThreadPoolExecutor", "Path", "matar_sesion")]
 with ThreadPoolExecutor(len(pruebas)) as hilos:
     fallos = 0

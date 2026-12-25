@@ -53,7 +53,7 @@ import io.github.iaguito22.oto.desktop.RamSaverState
 import io.github.iaguito22.oto.desktop.playback.AudioTap
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.desktop.playback.DesktopPlayerConnection
-import io.github.iaguito22.oto.desktop.ui.artworkUrl
+import io.github.iaguito22.oto.desktop.ui.ArtworkLoader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -279,9 +279,11 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         if (demo == null && url == null) return@LaunchedEffect scene.setCover(null)
         val key = demo ?: url
         if (last.image != null && last.url == key) { scene.setCover(last.image, last.colors); widgets.cover = last.image; return@LaunchedEffect }
-        val (img, cols) = withContext(Dispatchers.IO) {
-            val i = if (demo != null) loadFile(File(demo)) else loadImage(runCatching { artworkUrl(url!!, 544) }.getOrDefault(url!!))
-            i to i?.let(::coverColors)
+        val (img, cols) = if (demo != null) {
+            withContext(Dispatchers.IO) { val i = loadFile(File(demo)); i to i?.let(::coverColors) }
+        } else {
+            val i = loadWallpaperImage(url!!, 544)
+            i to withContext(Dispatchers.IO) { i?.let(::coverColors) }
         }
         last.url = key; last.image = img; last.colors = cols
         scene.setCover(img, cols); widgets.cover = img
@@ -375,7 +377,7 @@ private fun WallpaperContent(player: DesktopPlayerConnection, monitor: Monitor, 
         for (q in widgets.queue) {
             val art = q.art ?: continue
             if (art in widgets.thumbs) continue
-            withContext(Dispatchers.IO) { loadImage(runCatching { artworkUrl(art, 120) }.getOrDefault(art)) }?.let { widgets.thumbs[art] = it }
+            loadWallpaperImage(art, 128)?.let { widgets.thumbs[art] = it }
         }
         // que no crezca sin fin: solo las de ahora
         widgets.thumbs.keys.retainAll(widgets.queue.mapNotNull { it.art }.toSet())
@@ -687,8 +689,9 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
     LaunchedEffect(Unit) { snapshotFlow { actions.liked() }.collect { st.liked = it } }
     LaunchedEffect(np.artwork) {
         val url = np.artwork
-        val (img, cols) = if (url == null) null to null else withContext(Dispatchers.IO) {
-            val i = loadImage(runCatching { artworkUrl(url, 544) }.getOrDefault(url)); i to i?.let(::coverColors)
+        val (img, cols) = if (url == null) null to null else {
+            val i = loadWallpaperImage(url, 544)
+            i to withContext(Dispatchers.IO) { i?.let(::coverColors) }
         }
         scene.setCover(img, cols); st.cover = img
         // los colores de la carátula (opción «de la carátula») se asientan poco a poco en el fondo vivo: aquí, de golpe
@@ -701,7 +704,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
         for (q in st.queue) {
             val art = q.art ?: continue
             if (art in st.thumbs) continue
-            withContext(Dispatchers.IO) { loadImage(runCatching { artworkUrl(art, 120) }.getOrDefault(art)) }?.let { st.thumbs[art] = it }
+            loadWallpaperImage(art, 128)?.let { st.thumbs[art] = it }
         }
         st.thumbs.keys.retainAll(st.queue.mapNotNull { it.art }.toSet())
     }
@@ -744,11 +747,19 @@ private fun androidx.compose.ui.window.FrameWindowScope.WidgetControls(
 
 @Volatile private var lyricTime = 0f
 
-private fun loadImage(url: String): ImageBitmap? = runCatching {
-    val bytes = if (url.startsWith("http")) URI(url).toURL().openConnection().apply { connectTimeout = 6000; readTimeout = 8000 }.getInputStream().use { it.readBytes() }
-        else File(URI(url)).readBytes()
-    Image.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
-}.onFailure { Timber.w(it, "Fondo vivo: no se pudo cargar la carátula") }.getOrNull()
+/** Usa la caché compartida de [ArtworkLoader] para no bajar dos veces la misma carátula; las rutas locales siguen leyéndose del disco. */
+internal suspend fun loadWallpaperImage(
+    url: String,
+    size: Int,
+    loader: suspend (String, Int) -> ImageBitmap? = { u, s -> ArtworkLoader.load(u, s).first },
+): ImageBitmap? = if (url.startsWith("http")) {
+    loader(url, size)
+} else {
+    withContext(Dispatchers.IO) {
+        runCatching { Image.makeFromEncoded(File(URI(url)).readBytes()).use { it.toComposeImageBitmap() } }
+            .onFailure { Timber.w(it, "Fondo vivo: no se pudo cargar la carátula") }.getOrNull()
+    }
+}
 
 private fun loadFile(f: File): ImageBitmap? = runCatching { Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() } }
     .onFailure { Timber.w(it, "Fondo vivo: no se pudo leer el fondo de pantalla") }.getOrNull()

@@ -224,6 +224,9 @@ class PlaybackService : MediaLibraryService() {
     }
     /** Lo último que sonaba, para retomarlo desde el coche con la app cerrada (ver [PlaybackResume]). */
     private val resumeFile by lazy { PlaybackResume.file(filesDir) }
+    private val resumePositionFile by lazy { PlaybackResume.positionFile(filesDir) }
+    private val resumeLock = Any()
+    private var lastSavedResume: ResumeState? = null
     private var resumeJob: Job? = null
 
     /** La última búsqueda desde Android Auto: la pide en dos pasos (cuántos hay, luego cuáles). */
@@ -594,9 +597,14 @@ class PlaybackService : MediaLibraryService() {
             djMode = if (inDj) djMode else null,
             djGenre = if (inDj) djGenreName else null,
         )
+        val persist = {
+            synchronized(resumeLock) {
+                lastSavedResume = PlaybackResume.saveSplit(resumeFile, resumePositionFile, state, lastSavedResume)
+            }
+        }
         resumeJob?.cancel()
-        if (now) PlaybackResume.write(resumeFile, state)
-        else resumeJob = scope.launch(Dispatchers.IO) { PlaybackResume.write(resumeFile, state) }
+        if (now) persist()
+        else resumeJob = scope.launch(Dispatchers.IO) { persist() }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -3459,7 +3467,7 @@ class PlaybackService : MediaLibraryService() {
         val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
         scope.launch {
             runCatching {
-                val saved = withContext(Dispatchers.IO) { PlaybackResume.read(resumeFile) }
+                val saved = withContext(Dispatchers.IO) { PlaybackResume.readWithPosition(resumeFile, resumePositionFile) }
                 val mode = saved?.djMode
                 if (saved != null && mode != null && forPlayback) {
                     djGenreName = saved.djGenre

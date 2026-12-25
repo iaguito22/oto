@@ -26,6 +26,7 @@ import kotlin.math.abs
  * canción que sale de verdad por la salida ([SweepProbe]), antes y después del empalme y al pausar.
  */
 class BridgePositionTest {
+    private companion object { const val LEAD_MS = 1_500 }
     private class Sample(val output: FakeOutput, val frame: Int, val shownMs: Long, val incoming: Boolean, val bridge: Boolean)
 
     private fun FakeOutput.pcm(): FloatArray {
@@ -41,7 +42,7 @@ class BridgePositionTest {
         val failed = CompletableDeferred<Nothing>()
         val engine = DesktopAudioEngine(dir, worker, {}, { failed.completeExceptionally(it) })
         val outputs = java.util.concurrent.CopyOnWriteArrayList<FakeOutput>()
-        engine.outputForTest = { FakeOutput(speed = 2.0, leadMs = 1_500, record = true).also(outputs::add) }
+        engine.outputForTest = { FakeOutput(speed = 2.0, leadMs = LEAD_MS, record = true).also(outputs::add) }
         try {
             fun wav(name: String, hz: Double, seconds: Int) = File(dir, name).also {
                 RenderedDjBridge(SweepProbe.track(hz, 0L, seconds), 48_000, seconds * 48_000, 0, 0, 0L, seconds * 1_000L, spec).writeWavPcm16(it)
@@ -61,14 +62,21 @@ class BridgePositionTest {
                     { 1f }, { 1f }, { atSwitchMs = engine.currentPositionMs(); switched = true }, { completed = true }, { failed.completeExceptionally(AssertionError("Falló el puente")) }))
                 val samples = ArrayList<Sample>()
                 var paused = false
-                while (engine.currentPositionMs() < bridge.endBTrackMs + 3_000 || !completed) {
+                while (engine.currentPositionMs() < bridge.endBTrackMs + 3_000 || !completed || samples.count { it.incoming && !it.bridge } < 10) {
                     if (failed.isCompleted) failed.await()
                     val incoming = switched
+                    val readAt = System.nanoTime()
                     val out = outputs.lastOrNull() ?: run { delay(5); continue }
+                    // Con la reserva vaciándose, el motor está esperando (al FFmpeg de B, o a que el sistema le dé paso) y la
+                    // posición se queda quieta: eso mide la máquina, no la cuenta.
+                    val full = out.pendingMs > LEAD_MS - 40
                     val shown = engine.currentPositionMs()
                     val es = engine.state.value
-                    if (es.playing && !es.buffering && out.isRunning && incoming == switched)
-                        samples += Sample(out, out.heardFrames.toInt(), shown, incoming, engine.isBridgeHeard)
+                    val heard = out.heardFrames.toInt()
+                    // Si el sistema para este hilo entre las dos lecturas, la diferencia es suya y no del motor.
+                    val together = System.nanoTime() - readAt < 10_000_000L
+                    if (together && full && es.playing && !es.buffering && out.isRunning && incoming == switched)
+                        samples += Sample(out, heard, shown, incoming, engine.isBridgeHeard)
                     if (pauseAtBMs != null && !paused && incoming && shown >= pauseAtBMs) {
                         paused = true
                         engine.pause()
@@ -100,6 +108,7 @@ class BridgePositionTest {
             }.let { if (stretched) SweepProbe.steady(it, side = 6) else it }.map(::abs)
             println("LETRA PC\t$name\t$part\tpeor=${errors.maxOrNull()?.toInt()} ms\t(${errors.size}/${group.size} medidas)")
             assertTrue("$name, $part: solo ${errors.size} medidas de ${group.size}", errors.size >= group.size * 0.5)
+            assertTrue("$name, $part: solo ${group.size} lecturas", group.size >= 10)
             assertTrue("$name, $part: ${errors.max()} ms de error", errors.max() < 50.0)
         }
         assertEquals("$name: hay medidas de A, de la mezcla y de después", true, samples.any { it.incoming && !it.bridge })

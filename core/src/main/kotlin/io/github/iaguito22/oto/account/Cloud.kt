@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.account
 
+import com.metrolist.innertube.ReadLimit
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -14,11 +15,13 @@ import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.toFollowed
 import io.github.iaguito22.oto.toHeard
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +30,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +42,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Cómo va la copia: lo que se enseña en Tu cuenta. */
 sealed interface CloudState {
@@ -88,26 +95,16 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                     val raw=YouTube.browseRaw("VL$yt").getOrThrow()
                     val meta=ListMeta.find(raw) ?: continue
                     if(requested.any { it.id==meta.id }) {
-                        val tracks=songs(yt) ?: error("No se pudo leer «${item.title}»")
+                        val tracks=readList(yt,item.title).songs
                         saved=saved.copy(lists=saved.lists+(meta.id to Synced(yt,item.title,tracks.map{it.id},meta.encode())))
                         save(saved)
                     }
                 }
-                for(yt in choice.imports) {
-                    if(yt=="LM") { restoreLikes(); continue }
-                    if(yt==YOUTUBE_ARTISTS_ID) {
-                        _state.value=CloudState.Working("Trayendo los artistas que sigues")
-                        prefs.addFollowed(accountArtists())
-                        continue
-                    }
-                    val item=catalog.firstOrNull { it.id.removePrefix("VL")==yt } ?: error("Una lista seleccionada ya no está disponible. Actualiza la selección.")
-                    _state.value=CloudState.Working("Importando «${item.title}»")
-                    val tracks=songs(yt) ?: error("No se pudo leer «${item.title}»")
-                    val raw=YouTube.browseRaw("VL$yt").getOrThrow()
-                    val meta=ListMeta.find(raw)
-                    val id=meta?.id ?: "youtube:$yt"
-                    importCloudPlaylist(prefs,LocalPlaylist(id,item.title,tracks,meta?.from ?: "youtube:$yt",meta?.folder))
-                    if(meta!=null) { saved=saved.copy(lists=saved.lists+(id to Synced(yt,item.title,tracks.map{it.id},meta.encode())));save(saved) }
+                readAhead(choice.imports.toList(), read={ readImport(it,catalog) }) { read ->
+                    importCloudPlaylists(prefs,read.mapNotNull { it.list })
+                    read.forEach { r -> r.artists?.let { prefs.addFollowed(it) } }
+                    val known=read.mapNotNull { r -> r.synced?.let { r.list!!.id to it } }
+                    if(known.isNotEmpty()) { saved=saved.copy(lists=saved.lists+known);save(saved) }
                 }
                 prefs.setCloudSelection(choice.encode())
                 _state.value=if(choice.exports.isEmpty()) CloudState.Done(0) else CloudState.Working("Preparando las listas elegidas")
@@ -199,16 +196,37 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
         _state.value = CloudState.Done(lists.size)
     }
 
-    /** Importa los Me gusta de YouTube como una lista independiente de los de Oto. */
-    private suspend fun restoreLikes() {
-        _state.value = CloudState.Working("Recuperando Me gusta")
-        val songs = songs("LM") ?: error("No se pudieron leer los Me gusta de YouTube Music")
-        importCloudPlaylist(prefs,LocalPlaylist(YOUTUBE_LIKES_LIST_ID,"Me gusta de YouTube Music",songs,"youtube:LM"))
+    /** Algo elegido para importar, ya leído entero y sin guardar. [synced]: si es una copia hecha por Oto. */
+    private class Import(val list: LocalPlaylist? = null, val synced: Synced? = null, val artists: List<FollowedArtist>? = null)
+
+    private suspend fun readImport(yt: String, catalog: List<PlaylistItem>): Import {
+        if (yt == "LM") {
+            // Los Me gusta de YouTube son una lista independiente de los de Oto.
+            _state.value = CloudState.Working("Recuperando Me gusta")
+            val songs = read("LM")?.songs ?: error("No se pudieron leer los Me gusta de YouTube Music")
+            return Import(LocalPlaylist(YOUTUBE_LIKES_LIST_ID, "Me gusta de YouTube Music", songs, "youtube:LM"))
+        }
+        if (yt == YOUTUBE_ARTISTS_ID) {
+            _state.value = CloudState.Working("Trayendo los artistas que sigues")
+            return Import(artists = accountArtists())
+        }
+        val title = catalog.firstOrNull { it.id.removePrefix("VL") == yt }?.title ?: error("Una lista seleccionada ya no está disponible. Actualiza la selección.")
+        _state.value = CloudState.Working("Importando «$title»")
+        val (songs, meta) = readList(yt, title)
+        return Import(
+            LocalPlaylist(meta?.id ?: "youtube:$yt", title, songs, meta?.from ?: "youtube:$yt", meta?.folder),
+            meta?.let { m -> Synced(yt, title, songs.map { it.id }, m.encode()) },
+        )
     }
 
-    /** Todas las canciones de una lista de YouTube, página a página. */
-    private suspend fun songs(yt: String): List<Heard>? {
-        val first = YouTube.playlist(yt).getOrElse { Timber.w(it, "copia: leer %s", yt); return null }
+    private data class ReadList(val songs: List<Heard>, val meta: ListMeta?)
+
+    private suspend fun readList(yt: String, title: String) = read(yt) ?: error("No se pudo leer «$title»")
+
+    /** Todas las canciones de una lista de YouTube, página a página, y lo que Oto apuntó en ella. */
+    private suspend fun read(yt: String): ReadList? {
+        var meta: ListMeta? = null
+        val first = YouTube.playlist(yt) { meta = ListMeta.find(it) }.getOrElse { Timber.w(it, "copia: leer %s", yt); return null }
         if (first.playlist.title.isBlank()) { Timber.w("copia: respuesta incompleta al leer %s", yt); return null }
         val all = first.songs.toMutableList<SongItem>()
         var next = first.songsContinuation ?: first.continuation
@@ -217,7 +235,7 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
             all += page.songs
             next = page.continuation
         }
-        return all.map { it.toHeard() }.distinctBy { it.id }
+        return ReadList(all.map { it.toHeard() }.distinctBy { it.id }, meta)
     }
 
     /** Tus listas de YouTube Music, página a página, hasta que [stop] diga basta. */
@@ -326,12 +344,61 @@ internal suspend fun retrying(changes: Flow<*>, waits: LongArray = CLOUD_RETRY_M
     }
 }
 
-internal suspend fun importCloudPlaylist(prefs: Prefs, list: LocalPlaylist) {
-    if (list.id == YOUTUBE_LIKES_LIST_ID || list.from == "youtube:LM") {
-        prefs.restore(listOf(list.copy(id=YOUTUBE_LIKES_LIST_ID,name="Me gusta de YouTube Music",from="youtube:LM")),emptySet(),emptySet(),emptySet())
+/** Cuántas listas de la cuenta se leen a la vez. */
+internal const val CLOUD_READERS = 4
+
+/** Peticiones a la vez como mucho, contando las que `InnerTube` repite porque tardan o fallan. */
+internal const val CLOUD_REQUESTS = 6
+
+/** Lo que se espera tras un fallo antes de seguir de una en una. */
+internal const val CLOUD_PAUSE_MS = 2_000L
+
+/**
+ * Lee [items] de [CLOUD_READERS] en [CLOUD_READERS] y los guarda en su orden. [write] recibe de golpe todos los que ya se
+ * puedan guardar: cada escritura rehace el archivo de listas entero, y de una en una pesaría más que la red.
+ * Al primer fallo (YouTube limita, se corta la red) se deja de leer a la vez: tras una pausa se siguen leyendo de uno en
+ * uno los que falten. Si ahí falla alguno, los anteriores quedan guardados y sale su error.
+ */
+internal suspend fun <T, R> readAhead(items: List<T>, read: suspend (T) -> R, write: suspend (List<R>) -> Unit): Unit = coroutineScope {
+    val results = items.map { CompletableDeferred<R>() }
+    val next = AtomicInteger()
+    val ahead = launch(ReadLimit(CLOUD_REQUESTS)) {
+        val all = coroutineContext.job
+        repeat(minOf(CLOUD_READERS, items.size)) {
+            launch {
+                while (isActive) {
+                    val i = next.getAndIncrement()
+                    if (i >= items.size) break
+                    runCatching { read(items[i]) }.onSuccess { results[i].complete(it) }.onFailure { all.cancel() }
+                }
+            }
+        }
     }
-    else if (list.id == LIKED_ID) prefs.restoreLiked(list.songs)
-    else prefs.restore(listOf(list),list.folder?.let { setOf(it) }.orEmpty(),emptySet(),emptySet())
+    var paused = false
+    var done = 0
+    while (done < items.size) {
+        select { results[done].onAwait {}; ahead.onJoin {} }
+        if (!results[done].isCompleted) {
+            if (!paused) { delay(CLOUD_PAUSE_MS); paused = true }
+            results[done].complete(read(items[done]))
+        }
+        val ready = results.drop(done).takeWhile { it.isCompleted }.map { it.await() }
+        write(ready)
+        done += ready.size
+    }
+}
+
+internal suspend fun importCloudPlaylist(prefs: Prefs, list: LocalPlaylist) = importCloudPlaylists(prefs, listOf(list))
+
+/** En una sola escritura. Las que ya están (por id) se quedan como están. */
+internal suspend fun importCloudPlaylists(prefs: Prefs, lists: List<LocalPlaylist>) {
+    fun ofYouTubeLikes(l: LocalPlaylist) = l.id == YOUTUBE_LIKES_LIST_ID || l.from == "youtube:LM"
+    val (likes, rest) = lists.partition { it.id == LIKED_ID && !ofYouTubeLikes(it) }
+    if (rest.isNotEmpty()) prefs.restore(
+        rest.map { if (ofYouTubeLikes(it)) it.copy(id = YOUTUBE_LIKES_LIST_ID, name = "Me gusta de YouTube Music", from = "youtube:LM") else it },
+        rest.filterNot(::ofYouTubeLikes).mapNotNullTo(HashSet()) { it.folder }, emptySet(), emptySet(),
+    )
+    likes.forEach { prefs.restoreLiked(it.songs) }
 }
 
 /** Lo que YouTube no sabe de una lista: su id en Oto, su carpeta y de dónde vino. Va en su descripción. */

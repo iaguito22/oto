@@ -12,9 +12,14 @@ permissions:
   contents: write
 jobs:
   linux:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/check-desktop-session.py
+          sparse-checkout-cone-mode: false
       - name: Descargar paquetes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -25,7 +30,7 @@ jobs:
       - name: Instalar dependencias de escritorio
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg xvfb openbox xdotool zstd libx11-6 libxext6 libxrender1 libxtst6 libxi6 libfreetype6 libfontconfig1 libasound2 libgl1 libegl1
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb openbox xdotool zstd libx11-6 libxext6 libxrender1 libxtst6 libxi6 libfreetype6 libfontconfig1 libasound2 libgl1 libegl1
       - name: Verificar paquetes y ejecutar Oto
         shell: bash
         run: |

@@ -68,7 +68,7 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     internal val mirror: RemoteMirror by lazy { RemoteMirror(link.remote, player.state, scope) }
     val link = LocalLink(scope, { adapter.snapshot().put("libraryHash", replica.digest()).put("lyricsHash", lyrics?.choices?.digest()) }) { command ->
         when (command.optString("action")) {
-            "library" -> replica.export()
+            "library" -> replica.answer(command)
             "lyrics" -> lyrics?.choices?.export() ?: JSONObject()
             "sendAccount" -> {
                 check(acceptingAccount) { "Abre el acceso desde el móvil en Oto Desktop primero" }
@@ -99,8 +99,8 @@ internal class DeviceConnection(val player: DesktopPlayerConnection, private val
     private val sync = scope.launch {
         link.remote.collect { state ->
             state?.textOrNull("name")?.takeIf { it != peerMutable.value }?.let { kv.putString("peer", it); peerMutable.value = it }
-            if (state != null && state.optString("libraryHash") != replica.digest()) {
-                runCatching { replica.merge(link.command(JSONObject().put("action", "library"))) }
+            if (state != null) {
+                runCatching { replica.pull(state.optString("libraryHash"), link::command) }
                     .onSuccess { syncIssueMutable.value = null }.onFailure { syncIssueMutable.value = "No se pudo sincronizar la biblioteca con el móvil."; timber.log.Timber.w(it, "No se pudo sincronizar la biblioteca local") }
             } else { syncIssueMutable.value = null }
         }

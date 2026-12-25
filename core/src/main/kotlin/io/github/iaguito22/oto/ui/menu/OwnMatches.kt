@@ -13,10 +13,11 @@ class SongFilter(query: String) {
     private val raw = query.trim()
     private val words = Matcher.norm(raw).split(' ').filter { it.isNotEmpty() }
     val blank get() = raw.isEmpty()
+    val literal get() = !blank && words.isEmpty()
     fun matches(text: String): Boolean = if (words.isEmpty()) text.contains(raw, ignoreCase = true) else matchesNorm(Matcher.norm(text))
 
     /** [norm]: ya pasado por [Matcher.norm]. */
-    internal fun matchesNorm(norm: String): Boolean = words.isNotEmpty() && words.all { it in norm }
+    fun matchesNorm(norm: String): Boolean = words.isNotEmpty() && words.all { it in norm }
 }
 
 /** Una canción tuya encontrada al buscar y dónde la tienes. */

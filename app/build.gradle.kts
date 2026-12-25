@@ -7,7 +7,10 @@ plugins {
 }
 
 // Claves que no van al repo: la del PoToken y la de firmar las releases.
-val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.reader()?.use(::load) }
+val localPropertiesText = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText
+val local = Properties().apply {
+    localPropertiesText.orNull?.reader()?.use(::load)
+}
 
 android {
     sourceSets["main"].kotlin.srcDir(rootProject.file("core/composeUi"))
@@ -24,7 +27,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // La clave del PoToken va en local.properties (o en la variable de entorno), nunca en el repo.
-        val googleApiKey = local.getProperty("GOOGLE_API_KEY") ?: System.getenv("GOOGLE_API_KEY").orEmpty()
+        val googleApiKey = local.getProperty("GOOGLE_API_KEY")
+            ?: providers.environmentVariable("GOOGLE_API_KEY").orNull.orEmpty()
         buildConfigField("String", "GOOGLE_API_KEY", "\"$googleApiKey\"")
     }
 
@@ -36,9 +40,9 @@ android {
         if (phoneKey != null) create("phoneExternal") {
             require(phoneKey.isFile) { "No existe el keystore indicado por OTO_PHONE_KEYSTORE" }
             storeFile = phoneKey
-            storePassword = System.getenv("OTO_PHONE_STORE_PASSWORD") ?: "android"
-            keyAlias = System.getenv("OTO_PHONE_KEY_ALIAS") ?: "androiddebugkey"
-            keyPassword = System.getenv("OTO_PHONE_KEY_PASSWORD") ?: storePassword
+            storePassword = providers.environmentVariable("OTO_PHONE_STORE_PASSWORD").orNull ?: "android"
+            keyAlias = providers.environmentVariable("OTO_PHONE_KEY_ALIAS").orNull ?: "androiddebugkey"
+            keyPassword = providers.environmentVariable("OTO_PHONE_KEY_PASSWORD").orNull ?: storePassword
         }
         if (releaseKey != null) create("release") {
             storeFile = releaseKey

@@ -139,7 +139,7 @@ class FollowArtistUiTest {
         try {
             for ((name, tint) in listOf("rojizo" to Color(0xFF4A1F22), "verde" to Color(0xFF1D3B26), "oscuro" to Color(0xFF0E0E10))) {
                 val s = scene(900, 90) { Box(Modifier.fillMaxSize().background(tint)) { ArtistSpace(Page.Remote(item, songs, shelves), null, player, prefs, palette, {}, {}, {}, {}) } }
-                fun shot(step: String): Bitmap { val image = s.render(clock); File(out, "artista-$name-$step.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes); return Bitmap.makeFromImage(image) }
+                fun shot(step: String): Bitmap { val image = s.render(clock); image.capture(File(out, "artista-$name-$step.png")); return Bitmap.makeFromImage(image) }
                 fun top(label: String) = s.nodes().firstOrNull { it.label == label }?.boundsInWindow?.top
                 try {
                     s.waitFor("las canciones") { "Tema 1" in s.texts() }
@@ -181,7 +181,7 @@ class FollowArtistUiTest {
         try {
             for (dock in listOf(0, 90)) {
                 val s = scene(900, dock, 1100) { Box(Modifier.padding(horizontal = if (dock == 0) 28.dp else 0.dp)) { ArtistSpace(Page.Remote(item, emptyList(), shelves), null, player, prefs, palette, {}, {}, {}, {}) } }
-                fun shot(name: String) = File(out, "$name-$dock.png").writeBytes(s.render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                fun shot(name: String) = s.render(clock).capture(File(out, "$name-$dock.png"))
                 try {
                     s.waitFor("los álbumes") { "Segundo" in s.texts() }
                     if (art != null) { Thread.sleep(700); s.pass(300) }

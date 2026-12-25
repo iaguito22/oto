@@ -76,7 +76,8 @@ class BackCornerUiTest {
 
     @After fun clean() { YouTube.proxy = savedProxy; scope.cancel(); dir.deleteRecursively() }
 
-    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 32_000_000L; render(clock); left -= 32; if (left % 128 < 32) Thread.sleep(1) } }
+    /** Pasa [ms] de reloj simulado a fotogramas de 48 ms: aquí solo se mira cómo queda todo ya quieto, y dibujar es casi todo el test. */
+    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { val step = minOf(left, 48L); clock += step * 1_000_000L; render(clock).close(); left -= step; Thread.sleep(1) } }
     private fun ImageComposeScene.move(x: Float, y: Float) { sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(400) }
     private fun ImageComposeScene.click(x: Float, y: Float) {
         for (t in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) { sendPointerEvent(t, Offset(x, y)); pass(32) }
@@ -84,7 +85,7 @@ class BackCornerUiTest {
     }
     private fun ImageComposeScene.shot(name: String): Image {
         val image = render(clock)
-        File(out, "$name.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        image.capture(File(out, "$name.png"))
         return image
     }
 

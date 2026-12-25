@@ -1,22 +1,24 @@
 package io.github.iaguito22.oto
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 
 class IdleWorkTest {
-    @Test fun headsetPlayWakesRetriesEvenBeforeAudioStarts() = runBlocking {
-        val gate = IdleWork(this, graceMs = 20)
+    /** Se espera a que duerma en vez de dormir justo un poco más: con la máquina cargada, ese poco no basta. */
+    private suspend fun IdleWork.sleeps() = withTimeout(10_000) { allowed.first { !it } }
+
+    @Test fun headsetPlayWakesRetriesEvenBeforeAudioStarts(): Unit = runBlocking {
+        val gate = IdleWork(this, graceMs = 300)
         gate.interactive(false)
-        delay(50)
-        assertFalse(gate.allowed.value)
+        gate.sleeps()
         gate.resumeRequested()
         assertTrue(gate.allowed.value)
-        delay(50)
-        assertFalse(gate.allowed.value)
+        gate.sleeps()
     }
 
-    @Test fun sleepsOnlyAfterGraceAndWakesForPlaybackOrScreen() = runBlocking {
+    @Test fun sleepsOnlyAfterGraceAndWakesForPlaybackOrScreen(): Unit = runBlocking {
         val gate = IdleWork(this, graceMs = 30)
         gate.interactive(true)
         gate.interactive(false)
@@ -25,15 +27,13 @@ class IdleWorkTest {
         delay(60)
         assertTrue(gate.allowed.value)
         gate.playing(false)
-        delay(60)
-        assertFalse(gate.allowed.value)
+        gate.sleeps()
         val waiting = launch(start = CoroutineStart.UNDISPATCHED) { gate.awaitAllowed() }
         assertFalse(waiting.isCompleted)
         gate.interactive(true)
         withTimeout(1000) { waiting.join() }
         gate.interactive(false)
-        delay(60)
-        assertFalse(gate.allowed.value)
+        gate.sleeps()
         gate.playing(true)
         assertTrue(gate.allowed.value)
     }

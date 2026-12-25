@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -95,7 +97,7 @@ class SearchSpaceUiTest {
     @After fun close() { scene.close(); YouTube.proxy = savedProxy; scope.cancel(); dir.deleteRecursively() }
 
     private fun frames(n: Int): Image { var last: Image? = null; repeat(n) { clock += 16_000_000L; last = scene.render(clock); Thread.sleep(2) }; return last!! }
-    private fun shot(name: String, n: Int = 40) = frames(n).also { File(out, "$name.png").writeBytes(it.encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+    private fun shot(name: String, n: Int = 40) = frames(n).also { it.capture(File(out, "$name.png")) }
     private fun same(a: Image, b: Image, height: Int): Boolean {
         val x = Bitmap.makeFromImage(a); val y = Bitmap.makeFromImage(b)
         return (60 until height step 2).all { py -> (0 until a.width step 3).all { px -> x.getColor(px, py) == y.getColor(px, py) } }

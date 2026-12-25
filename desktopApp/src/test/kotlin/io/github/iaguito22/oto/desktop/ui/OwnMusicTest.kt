@@ -22,6 +22,31 @@ class OwnMusicTest {
         assertTrue(findInList(songs, "zzz").isEmpty())
     }
 
+    @Test fun laBusquedaPreparadaCoincideConFindInListYNormalizaUnaSolaVez() {
+        var normCalls = 0
+        val prepared = PreparedListSearch(songs) { text ->
+            normCalls++
+            io.github.iaguito22.oto.importer.Matcher.norm(text)
+        }
+        val queries = listOf(
+            "", "   ", "corazon", "Corazón", "CORAZÓN", "aitana", "AITANA",
+            "aitana baby", "las babys", "sanz", "alejandro corazon", "super",
+            "+", "ed", "partio", "zzz", "aitana zzz", "  corazon  partio  ",
+            "+++", "a"
+        )
+        assertEquals(20, queries.size)
+        // Sin buscar nada todavía (o con consultas vacías o solo signos) no normaliza ninguna canción.
+        assertEquals(findInList(songs, ""), prepared.find(""))
+        assertEquals(findInList(songs, "   "), prepared.find("   "))
+        assertEquals(findInList(songs, "+"), prepared.find("+"))
+        assertEquals(0, normCalls)
+
+        for (q in queries) {
+            assertEquals("consulta «$q»", findInList(songs, q), prepared.find(q))
+        }
+        assertEquals("20 consultas seguidas solo normalizan cada canción una vez", songs.size, normCalls)
+    }
+
     @Test fun lasFijadasVanArribaEnSuOrdenYElRestoPorUso() {
         fun list(id: String, folder: String? = null) = LocalPlaylist(id, id, emptyList(), folder = folder)
         val lists = listOf(list("a"), list("b"), list("c", "F"), list("d"))

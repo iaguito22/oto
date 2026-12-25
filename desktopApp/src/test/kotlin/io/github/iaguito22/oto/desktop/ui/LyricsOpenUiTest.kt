@@ -69,7 +69,7 @@ class LyricsOpenUiTest {
             } finally { scene.close() }
         }
         try {
-            play()
+            if (!warm) { play(); warm = true }
             val frames = play()
             // Las frases, por las franjas con texto del último fotograma.
             val last = frames.last().second; val bands = ArrayList<IntRange>(); var from = -1
@@ -90,5 +90,5 @@ class LyricsOpenUiTest {
         IntArray(HEIGHT) { y -> var m = 0; for (x in 0 until WIDTH) m = maxOf(m, px[(y * WIDTH + x) * 4 + 1].toInt() and 255); m }
     }
 
-    private companion object { const val WIDTH = 420; const val HEIGHT = 640 }
+    private companion object { const val WIDTH = 420; const val HEIGHT = 640; var warm = false }
 }

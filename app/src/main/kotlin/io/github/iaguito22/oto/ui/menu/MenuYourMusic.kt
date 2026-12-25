@@ -266,10 +266,10 @@ private fun ShelfRow(
 private fun Modifier.arranging(key: String, movable: Boolean, dragging: Boolean, degrees: Float, corner: Dp): Modifier {
     val wobble = if (movable && !dragging) {
         val t = rememberInfiniteTransition(label = "wobble")
-        t.animateFloat(-degrees, degrees, infiniteRepeatable(tween(150 + (key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "wobble").value
-    } else 0f
+        t.animateFloat(-degrees, degrees, infiniteRepeatable(tween(150 + (key.hashCode() and 63), easing = LinearEasing), RepeatMode.Reverse), label = "wobble")
+    } else null
     return graphicsLayer {
-        rotationZ = wobble
+        rotationZ = wobble?.value ?: 0f
         if (dragging) {
             scaleX = 1.05f; scaleY = 1.05f
             shadowElevation = 12.dp.toPx()

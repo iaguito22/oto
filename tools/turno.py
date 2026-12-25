@@ -35,7 +35,45 @@ ESPERA_MIN, TOPE_MIN = 12 * 60, 60
 PENDIENTE, PERDIDO, PASADO_DE_TOPE = 75, 76, 124  # códigos de salida propios
 # Segundos que se suman a la hora de llegada para ordenar la cola.
 PRIORIDADES = {"alta": 0, "normal": 30 * 60, "baja": 90 * 60}
+POLL_BACKOFF = (0.2, 0.5, 1.0, 2.0)
+TRABAJOS_MAX_EDAD_S = 7 * 24 * 3600
+TRABAJOS_CONSERVAR = 50
 WINDOWS = os.name == "nt"
+
+if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.GetProcessTimes.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    )
+    _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+    _KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
+    _NTDLL = ctypes.WinDLL("ntdll")
+    _FILETIME = wintypes.FILETIME
+    _HANDLE = wintypes.HANDLE
+    _BYREF = ctypes.byref
+
+
+def _raiz_git(repo):
+    for base in (repo, *repo.parents):
+        git_dir = base / ".git"
+        if git_dir.is_dir():
+            return base
+        if git_dir.is_file():
+            break
+    git = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    return Path(git.stdout.strip()).parent if git.returncode == 0 else repo
 
 
 def carpeta():
@@ -44,9 +82,7 @@ def carpeta():
     repo = Path(__file__).resolve().parent.parent
     if (repo.parent / "oto" / "AGENTS.md").is_file():  # copias y worktrees junto al principal
         return repo.parent / "oto" / "scratchpad"
-    git = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         capture_output=True, text=True)
-    return (Path(git.stdout.strip()).parent if git.returncode == 0 else repo) / "scratchpad"
+    return _raiz_git(repo) / "scratchpad"
 
 
 def nacido(pid):
@@ -57,20 +93,16 @@ def nacido(pid):
             return None if campos[0] == "Z" else campos[19]
         except OSError:
             return None
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.WinDLL("kernel32")
-    k.OpenProcess.restype = wintypes.HANDLE
-    h = wintypes.HANDLE(k.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    h = _HANDLE(_KERNEL32.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
     try:
-        t = [wintypes.FILETIME() for _ in range(4)]
-        if not k.GetProcessTimes(h, *map(ctypes.byref, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
+        t = [_FILETIME() for _ in range(4)]
+        if not _KERNEL32.GetProcessTimes(h, *map(_BYREF, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
             return None
         return str(t[0].dwHighDateTime << 32 | t[0].dwLowDateTime)
     finally:
-        k.CloseHandle(h)
+        _KERNEL32.CloseHandle(h)
 
 
 class Turno:
@@ -96,9 +128,12 @@ class Turno:
                 fcntl.flock(f, fcntl.LOCK_EX)
             datos = self.dir / "cola.json"
             try:
-                antes = json.loads(datos.read_text("utf-8"))
+                raw_antes = datos.read_text("utf-8")
+                antes = json.loads(raw_antes)
             except (OSError, ValueError):
+                raw_antes = None
                 antes = []
+            antes_json = json.dumps(antes, ensure_ascii=False, indent=1)
             lista = [e for e in antes if self.vivo(e)]
             for e in antes:
                 if e not in lista:
@@ -110,9 +145,11 @@ class Turno:
             finally:
                 if not any(e["desde"] for e in lista) and self.es_mio():
                     self.borrar_candado()
-                tmp = datos.with_suffix(".tmp")
-                tmp.write_text(json.dumps(lista, ensure_ascii=False, indent=1), "utf-8")
-                os.replace(tmp, datos)
+                despues_json = json.dumps(lista, ensure_ascii=False, indent=1)
+                if despues_json != antes_json or (raw_antes is None and lista):
+                    tmp = datos.with_suffix(".tmp")
+                    tmp.write_text(despues_json, "utf-8")
+                    os.replace(tmp, datos)
                 if WINDOWS:
                     f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
@@ -204,7 +241,7 @@ class Turno:
         with self.cola() as lista:
             self.recuperar_puesto(lista, yo)
         en_cola()
-        limite, dicho = time.time() + minutos * 60, None
+        limite, dicho, paso = time.time() + minutos * 60, None, 0
         try:
             while True:
                 with self.cola() as lista:
@@ -221,7 +258,8 @@ class Turno:
                     with self.cola():
                         self.guardar_puesto(yo)
                     sys.exit(f"[turno] sin turno tras {minutos} min; no se ha ejecutado nada")
-                time.sleep(2)
+                time.sleep(POLL_BACKOFF[min(paso, len(POLL_BACKOFF) - 1)])
+                paso += 1
         except BaseException:
             self.quitar(yo["id"])
             raise
@@ -261,16 +299,13 @@ class Arbol:
         if not WINDOWS:
             self.hijo = subprocess.Popen(comando, start_new_session=True, **opciones)
             return
-        import ctypes
-        from ctypes import wintypes
-        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.k.CreateJobObjectW.restype = wintypes.HANDLE
-        self.grupo = wintypes.HANDLE(self.k.CreateJobObjectW(None, None))
+        self.k = _KERNEL32
+        self.grupo = _HANDLE(self.k.CreateJobObjectW(None, None))
         # Nace parada y entra en el grupo antes de poder lanzar a nadie.
         self.hijo = subprocess.Popen(comando, creationflags=0x4, **opciones)
-        h = wintypes.HANDLE(int(self.hijo._handle))
+        h = _HANDLE(int(self.hijo._handle))
         self.agrupado = bool(self.k.AssignProcessToJobObject(self.grupo, h))
-        ctypes.WinDLL("ntdll").NtResumeProcess(h)
+        _NTDLL.NtResumeProcess(h)
 
     def parar(self):
         if not WINDOWS:
@@ -333,11 +368,7 @@ def apuntar(carpeta_trabajo, **campos):
     raise OSError(f"no se puede escribir en {carpeta_trabajo}")
 
 
-def lanzar_suelto(orden, entorno):
-    """Un proceso que no cuelga de esta sesión: ni de su árbol ni de su grupo de Windows, que se paran con ella."""
-    if not WINDOWS:
-        subprocess.Popen(orden, env=entorno, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        return
+def _lanzar_suelto_wmi(orden, entorno):
     # Lo crea Windows (WMI) con este mismo entorno y una consola oculta, que heredan sus órdenes.
     guion = """$d = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $i = New-CimInstance -ClientOnly -Namespace root/cimv2 -ClassName Win32_ProcessStartup -Property @{ CreateFlags = [uint32]16; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$d.entorno }
@@ -349,10 +380,60 @@ exit $r.ReturnValue"""
         sys.exit(f"No se pudo lanzar suelto (código {r.returncode}) {r.stderr.strip()}")
 
 
+def lanzar_suelto(orden, entorno):
+    """Un proceso que no cuelga de esta sesión: ni de su árbol ni de su grupo de Windows, que se paran con ella."""
+    if not WINDOWS:
+        subprocess.Popen(orden, env=entorno, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
+    flags = (
+        subprocess.CREATE_NEW_PROCESS_GROUP
+        | subprocess.DETACHED_PROCESS
+        | subprocess.CREATE_NO_WINDOW
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    )
+    try:
+        subprocess.Popen(
+            orden,
+            env=entorno,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+        return
+    except OSError:
+        _lanzar_suelto_wmi(orden, entorno)
+
+
+def podar_trabajos(turno, max_edad_s=TRABAJOS_MAX_EDAD_S, conservar=TRABAJOS_CONSERVAR):
+    """Borra trabajos acabados de hace más de 7 días, conservando siempre los últimos 50."""
+    raiz = turno.dir / "trabajos"
+    if not raiz.exists():
+        return
+    ahora = time.time()
+    acabados = []
+    for ficha_path in raiz.glob("*/ficha.json"):
+        try:
+            ficha = json.loads(ficha_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        fin = ficha.get("fin")
+        if fin:
+            acabados.append((fin, ficha_path.parent))
+    if len(acabados) <= conservar:
+        return
+    acabados.sort(key=lambda par: par[0])
+    for fin, carpeta_trabajo in acabados[:-conservar]:
+        if ahora - fin > max_edad_s:
+            shutil.rmtree(carpeta_trabajo, ignore_errors=True)
+
+
 def soltar_trabajo(turno, args, comando):
     if not shutil.which(comando[0]):
         sys.exit(f"No encuentro «{comando[0]}»")
-    nombre = f"{re.sub(r'[^A-Za-z0-9_-]', '_', args.quien)}-{time.strftime('%d-%H%M%S')}-{os.getpid()}"
+    podar_trabajos(turno)
+    nombre = f"{_sanear(args.quien)}-{time.strftime('%d-%H%M%S')}-{os.getpid()}"
     t = turno.dir / "trabajos" / nombre
     t.mkdir(parents=True)
     apuntar(t, id=nombre, quien=args.quien, accion=args.accion, prioridad=args.prioridad, espera=args.espera, tope=args.tope,
@@ -360,10 +441,10 @@ def soltar_trabajo(turno, args, comando):
     lanzar_suelto([sys.executable, str(Path(__file__).resolve()), "_trabajo", str(t)],
                   {**{k: v for k, v in os.environ.items() if k != "OTO_TURNO"}, "OTO_TURNO_DIR": str(turno.dir.parent)})
     limite = time.time() + 30
-    while not (leer_ficha(t)["en_cola"] or leer_ficha(t)["fin"]):
+    while not ((f := leer_ficha(t))["en_cola"] or f["fin"]):
         if time.time() > limite:
             sys.exit(f"El trabajo no ha llegado a la cola en 30 s. Registro: {t}")
-        time.sleep(0.2)
+        time.sleep(0.05)
     print(f"{nombre}: en la cola y suelto.\nRecógelo con: python tools/turno.py resultado {nombre} --esperar\nRegistro: {t / 'salida.log'}")
 
 
@@ -396,17 +477,66 @@ def situacion(f):
     return PENDIENTE, f"ejecutándose desde {hora(f['empezo'])}" if f["empezo"] else "en la cola"
 
 
+def _sanear(quien):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", quien)
+
+
+def _fichas_por_mtime(carpeta_trabajos, patron="*/ficha.json"):
+    if not carpeta_trabajos.is_dir():
+        return []
+    rutas = []
+    for f in carpeta_trabajos.glob(patron):
+        try:
+            rutas.append((f.stat().st_mtime_ns, f))
+        except OSError:
+            pass
+    rutas.sort(key=lambda x: x[0], reverse=True)
+    return [f for _, f in rutas]
+
+
+def _buscar_trabajo(carpeta_trabajos, cual):
+    if cual not in ("", ".", "..") and Path(cual).name == cual:
+        exacta = carpeta_trabajos / cual
+        if (exacta / "ficha.json").is_file():
+            return exacta
+    prefijo = _sanear(cual)
+    mejor = None
+    for f in _fichas_por_mtime(carpeta_trabajos, f"{prefijo}-*/ficha.json"):
+        try:
+            ficha = leer_ficha(f.parent)
+        except (OSError, ValueError):
+            continue
+        if cual in (ficha.get("id"), ficha.get("quien")):
+            lanzado = ficha.get("lanzado") or 0
+            if mejor is None or lanzado > mejor[0]:
+                mejor = (lanzado, f.parent)
+    return mejor[1] if mejor else None
+
+
 def resultado(turno, args):
-    trabajos = sorted((leer_ficha(f.parent) for f in (turno.dir / "trabajos").glob("*/ficha.json")), key=lambda f: f["lanzado"])
+    trabajos_dir = turno.dir / "trabajos"
     if not args.cual:
-        print("\n".join(f"{f['id']}: {situacion(f)[1]}" for f in trabajos[-30:]) or "no hay trabajos sueltos")
+        recientes = _fichas_por_mtime(trabajos_dir)[:30]
+        trabajos = []
+        for f in recientes:
+            try:
+                trabajos.append(leer_ficha(f.parent))
+            except (OSError, ValueError):
+                continue
+        trabajos.sort(key=lambda f: f.get("lanzado") or 0)
+        print("\n".join(f"{f['id']}: {situacion(f)[1]}" for f in trabajos) or "no hay trabajos sueltos")
         return 0
-    mios = [f for f in trabajos if args.cual in (f["id"], f["quien"])]
-    if not mios:
+    t = _buscar_trabajo(trabajos_dir, args.cual)
+    if t is None:
         sys.exit(f"No hay ningún trabajo suelto de «{args.cual}»")
-    t = turno.dir / "trabajos" / mios[-1]["id"]
-    while (s := situacion(leer_ficha(t)))[0] == PENDIENTE and not leer_ficha(t)["fin"] and args.esperar:
-        time.sleep(2)
+    paso = 0
+    while True:
+        ficha = leer_ficha(t)
+        s = situacion(ficha)
+        if not (s[0] == PENDIENTE and not ficha["fin"] and args.esperar):
+            break
+        time.sleep(POLL_BACKOFF[min(paso, len(POLL_BACKOFF) - 1)])
+        paso += 1
     log = t / "salida.log"
     lineas = log.read_text("utf-8", "replace").splitlines() if log.exists() else []
     print("\n".join(lineas[-args.lineas:]))

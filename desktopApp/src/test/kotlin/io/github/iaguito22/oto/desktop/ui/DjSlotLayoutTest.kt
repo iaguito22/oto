@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
@@ -34,7 +36,7 @@ class DjSlotLayoutTest {
             }
             try {
                 scene.render(System.nanoTime())
-                File("build/queue-$width.png").writeBytes(scene.render(System.nanoTime() + 1_000_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                scene.render(System.nanoTime() + 1_000_000_000L).capture(File("build/queue-$width.png"))
                 assertTrue(heights.contentToString(), heights[1] < heights[0])
             } finally { scene.close() }
         }

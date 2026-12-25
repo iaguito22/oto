@@ -28,12 +28,16 @@ class SavedArtwork(private val dir: File, private val fetch: suspend (String) ->
     /** Las que YouTube no tiene: no se vuelven a pedir hasta el próximo arranque. */
     private val missing = ConcurrentHashMap.newKeySet<String>()
     private val keepMutex = Mutex()
+    /** Nombres de la última pasada: con miles de descargas, [keep] no vuelve a calcularlos por cada canción que acaba. */
+    private var names = emptyMap<String, String>()
 
     fun file(url: String): File? = File(dir, name(url)).takeIf { it.isFile }
 
     /** Deja en disco justo las de [urls]: borra las que sobran y pide las que faltan. `false` si se quedó a medias por falta de red. */
     suspend fun keep(urls: Collection<String>): Boolean = keepMutex.withLock {
-        val wanted = urls.associateBy(::name)
+        val known = names
+        names = urls.associateWith { known[it] ?: name(it) }
+        val wanted = urls.associateBy(names::getValue)
         val have = dir.list().orEmpty().toSet()
         (have - wanted.keys).forEach { File(dir, it).delete() }
         for ((name, url) in wanted) {

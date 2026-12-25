@@ -333,7 +333,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
         val subtitle = if (item is SongItem) item.artists.joinToString { it.name } else ""
         val onPlay = if (item is AlbumItem || item is PlaylistItem) ({ playRemoteCollection(item) }) else null
         LibraryCard(item.title, subtitle, item.thumbnail, Modifier.width(width),
-            playback = collectionPlayback(source, np.id, np.playing, item = item), onPlay = onPlay) { openItem(item) }
+            playback = collectionPlayback(source, np.id, np.playing, item = item), onPlay = onPlay, sizeHint = width) { openItem(item) }
     }
     fun localPlayback(id: String) = collectionPlayback(source, np.id, np.playing, localId = id)
     fun playLocalCollection(list: LocalPlaylist) {
@@ -675,7 +675,7 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                     scope.launch{prefs.orderLists(reorderedIds(base,row))}
                                 }
                             })
-                            @Composable fun ShelvedCard(e:Shelved,modifier:Modifier,dragging:Boolean) {
+                            @Composable fun ShelvedCard(e:Shelved,modifier:Modifier,dragging:Boolean,sizeHint:Dp=minCoverWidth) {
                                 when {
                                     e.special=="dj" -> PlaylistCard(
                                         "DJ",
@@ -685,24 +685,25 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                         special="dj",
                                         accent=palette.primary,
                                         lifted=dragging,
+                                        sizeHint=sizeHint,
                                         onPlay={player.playDj(DjMode.Club) {scope.launch{snackbar.showSnackbar(djStartFailed(player.hasOwnMusic.first()))}}}
                                     ) {djOpen=true}
                                     e.special!=null -> PlaylistContextMenu({ likedMenu() }) {
                                         val playback = localPlayback(LIKED_ID)
                                         PlaylistCard("Me gusta",songCount(liked.songs.size),null,modifier,playlist=liked,accent=palette.primary,lifted=dragging,
-                                            playback=playback,onPlay=if(liked.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(liked)}}else null) {local=LIKED_ID}
+                                            playback=playback,sizeHint=sizeHint,onPlay=if(liked.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(liked)}}else null) {local=LIKED_ID}
                                     }
                                     e.folder!=null -> PlaylistContextMenu({ folderMenu(e.folder) }) {
                                         val id = FOLDER_PREFIX + e.folder
                                         val playback = localPlayback(id)
                                         PlaylistCard(e.folder,folderCount(e.lists.size),null,modifier,special="folder",accent=palette.primary,lifted=dragging,folderLists=e.lists,
-                                            playback=playback,onPlay=if(e.lists.any{it.songs.isNotEmpty()} || playback!=CollectionPlayback.Start){{if(!player.toggleCollection(localId=id))playFolder(e.folder,e.lists)}}else null){folder=e.folder}
+                                            playback=playback,sizeHint=sizeHint,onPlay=if(e.lists.any{it.songs.isNotEmpty()} || playback!=CollectionPlayback.Start){{if(!player.toggleCollection(localId=id))playFolder(e.folder,e.lists)}}else null){folder=e.folder}
                                     }
                                     else -> { val list=e.lists.first(); PlaylistContextMenu({ listMenu(list) }) {
                                         val playback = localPlayback(list.id)
                                         PlaylistCard(list.name,songCount(list.songs.size),list.songs.firstOrNull()?.artwork,modifier,
                                             onPlay=if(list.songs.isNotEmpty() || playback!=CollectionPlayback.Start){{playLocalCollection(list)}}else null,
-                                            lifted=dragging,playlist=list,playback=playback){local=list.id}
+                                            lifted=dragging,playlist=list,playback=playback,sizeHint=sizeHint){local=list.id}
                                     } }
                                 }
                             }
@@ -720,8 +721,9 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                     AdaptiveCovers(minCoverWidth, 16.dp) { widths ->
                                         LazyRow(Modifier.bleed(),state=pinnedRow,contentPadding=PaddingValues(horizontal=Bleed),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
                                             itemsIndexed(topOrder,key={_,e -> e.key}) { index,e ->
+                                                val width = widths[index % widths.size]
                                                 ReorderableItem(pinnedReorder,e.key) { dragging ->
-                                                    ShelvedCard(e,Modifier.width(widths[index % widths.size]).longPressDraggableHandle(enabled=e.movable,onDragStopped={saveTop()}),dragging)
+                                                    ShelvedCard(e,Modifier.width(width).longPressDraggableHandle(enabled=e.movable,onDragStopped={saveTop()}),dragging,sizeHint=width)
                                                 }
                                             }
                                         }
@@ -774,7 +776,10 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
                                     item(key="artists",span={GridItemSpan(maxLineSpan)}) {
                                         AdaptiveCovers(minCoverWidth, 16.dp) { widths ->
                                             LazyRow(Modifier.bleed(),contentPadding=PaddingValues(horizontal=Bleed),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                                                itemsIndexed(followed,key={_,a -> a.id}) { index,a -> ArtistCard(a,Modifier.width(widths[index % widths.size])) {openItem(a.toItem())} }
+                                                itemsIndexed(followed,key={_,a -> a.id}) { index,a ->
+                                                    val width = widths[index % widths.size]
+                                                    ArtistCard(a,Modifier.width(width),sizeHint=width) {openItem(a.toItem())}
+                                                }
                                             }
                                         }
                                     }
@@ -1043,13 +1048,13 @@ internal fun Modifier.bleed()=layout { measurable,constraints ->
     layout(row.width-room*2,row.height) { row.place(-room,0) }
 }
 @Composable private fun LibraryCard(title:String,sub:String,url:String?,modifier:Modifier=Modifier,
-    playback:CollectionPlayback=CollectionPlayback.Start,onPlay:(()->Unit)?=null,click:()->Unit) {
+    playback:CollectionPlayback=CollectionPlayback.Start,onPlay:(()->Unit)?=null,sizeHint:Dp?=null,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val grow = animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="cardHover")
     Column(modifier.cascadeIn().hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Box(Modifier.restingCover(.97f)) {
-            RaisedCover({ grow.value },.97f) { LibraryArt(url,Modifier.fillMaxSize()) }
+            RaisedCover({ grow.value },.97f) { LibraryArt(url,Modifier.fillMaxSize(),sizeHint=sizeHint) }
             if (onPlay != null) CollectionCardPlay(title, playback, hovered, onPlay)
         }
         Text(title,Modifier.fillMaxWidth().steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -1057,21 +1062,21 @@ internal fun Modifier.bleed()=layout { measurable,constraints ->
     }
 }
 /** Un artista que sigues: foto redonda y nombre. */
-@Composable private fun ArtistCard(artist:FollowedArtist,modifier:Modifier,click:()->Unit) {
+@Composable private fun ArtistCard(artist:FollowedArtist,modifier:Modifier,sizeHint:Dp?=null,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val grow=animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="artistHover")
     Column(modifier.cascadeIn().hoverable(interaction).pointerHoverIcon(PointerIcon.Hand).clickable(interactionSource=interaction,indication=null,onClick=click),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { val s=.97f+.03f*grow.value;scaleX=s;scaleY=s }.clip(CircleShape)) {
-            LibraryArt(artist.photo,Modifier.fillMaxSize(),rounded=false)
+            LibraryArt(artist.photo,Modifier.fillMaxSize(),rounded=false,sizeHint=sizeHint)
         }
         Text(artist.name,Modifier.steadyLine(OtoType.rowTitle),style=OtoType.rowTitle,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $n listas"
 
-@Composable internal fun PlaylistCard(title:String,sub:String,url:String?,modifier:Modifier=Modifier,special:String?=null,accent:Color=Color.White,onPlay:(()->Unit)?=null,lifted:Boolean=false,playlist:LocalPlaylist?=null,folderLists:List<LocalPlaylist> = emptyList(),playback:CollectionPlayback=CollectionPlayback.Start,click:()->Unit) {
+@Composable internal fun PlaylistCard(title:String,sub:String,url:String?,modifier:Modifier=Modifier,special:String?=null,accent:Color=Color.White,onPlay:(()->Unit)?=null,lifted:Boolean=false,playlist:LocalPlaylist?=null,folderLists:List<LocalPlaylist> = emptyList(),playback:CollectionPlayback=CollectionPlayback.Start,sizeHint:Dp?=null,click:()->Unit) {
     val interaction=remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val grow = animateFloatAsState(if(hovered)1f else 0f,Motion.hover(),label="playlistHover")
@@ -1090,7 +1095,7 @@ internal fun folderCount(n:Int)=if(n==1) "Carpeta · 1 lista" else "Carpeta · $
                             }
                         }
                     }
-                    else -> if(playlist != null) PlaylistMosaic(playlist,accent,Modifier.fillMaxSize()) else LibraryArt(url,Modifier.fillMaxSize())
+                    else -> if(playlist != null) PlaylistMosaic(playlist,accent,Modifier.fillMaxSize(),sizeHint=sizeHint) else LibraryArt(url,Modifier.fillMaxSize(),sizeHint=sizeHint)
                 }
             }
             if(onPlay!=null && !lifted) CollectionCardPlay(title, playback, hovered, onPlay)

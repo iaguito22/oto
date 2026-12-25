@@ -2,7 +2,12 @@ package io.github.iaguito22.oto.desktop.wallpaper
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -34,27 +39,36 @@ internal class Drive {
 /** Colores de una carátula: tono principal, segundo tono, saturación; gris si casi no tiene color. */
 internal data class CoverColors(val h1: Float, val h2: Float, val s: Float, val grey: Boolean)
 
+private const val COVER_SAMPLE_DIM = 36
+
 internal fun coverColors(img: ImageBitmap): CoverColors? = runCatching {
-    val px = img.toPixelMap(); val w = px.width; val h = px.height; val side = min(w, h)
-    val bins = FloatArray(24); var sw = 0f; var ss = 0f
-    val step = maxOf(1, side / 36)
-    var y = (h - side) / 2
-    while (y < (h + side) / 2) {
-        var x = (w - side) / 2
-        while (x < (w + side) / 2) {
-            val c = px[x, y]; val r = c.red; val g = c.green; val b = c.blue
-            val mx = maxOf(r, g, b); val mn = minOf(r, g, b)
-            if (mx - mn >= .06f) {
-                val s = (mx - mn) / mx
-                var hh = when (mx) { r -> ((g - b) / (mx - mn) + 6) % 6; g -> (b - r) / (mx - mn) + 2; else -> (r - g) / (mx - mn) + 4 } / 6f
-                hh = ((hh % 1f) + 1f) % 1f
-                val wt = s * s * mx * mx; bins[(hh * 24).toInt() % 24] += wt; sw += wt; ss += s * wt
-            }
-            x += step
+    val w = img.width; val h = img.height; val side = min(w, h)
+    if (side <= 0) return null
+    val sample = min(side, COVER_SAMPLE_DIM)
+    val pixels = IntArray(sample * sample)
+    // Reduce la carátula dentro de Skia sin copiar el bitmap completo a RAM de CPU.
+    SkiaImage.makeFromBitmap(img.asSkiaBitmap()).use { skiaImg ->
+        val src = SkiaRect.makeXYWH((w - side) / 2f, (h - side) / 2f, side.toFloat(), side.toFloat())
+        val dst = SkiaRect.makeWH(sample.toFloat(), sample.toFloat())
+        Surface.makeRasterN32Premul(sample, sample).use { surface ->
+            surface.canvas.drawImageRect(skiaImg, src, dst, SamplingMode.LINEAR, null, true)
+            surface.makeImageSnapshot().use { it.toComposeImageBitmap().readPixels(pixels, 0, 0, sample, sample) }
         }
-        y += step
     }
-    val scale = (36f * 36f) / ((side / step).toFloat().pow(2))
+    val bins = FloatArray(24); var sw = 0f; var ss = 0f
+    for (px in pixels) {
+        val r = ((px shr 16) and 0xFF) / 255f
+        val g = ((px shr 8) and 0xFF) / 255f
+        val b = (px and 0xFF) / 255f
+        val mx = maxOf(r, g, b); val mn = minOf(r, g, b)
+        if (mx - mn >= .06f) {
+            val s = (mx - mn) / mx
+            var hh = when (mx) { r -> ((g - b) / (mx - mn) + 6) % 6; g -> (b - r) / (mx - mn) + 2; else -> (r - g) / (mx - mn) + 4 } / 6f
+            hh = ((hh % 1f) + 1f) % 1f
+            val wt = s * s * mx * mx; bins[(hh * 24).toInt() % 24] += wt; sw += wt; ss += s * wt
+        }
+    }
+    val scale = (COVER_SAMPLE_DIM.toFloat() * COVER_SAMPLE_DIM) / (sample.toFloat() * sample)
     if (sw * scale < 6f) return CoverColors(0f, 0f, 0f, true)
     val sm = FloatArray(24) { i -> bins[i] + .5f * (bins[(i + 1) % 24] + bins[(i + 23) % 24]) }
     var a = 0; for (i in 1 until 24) if (sm[i] > sm[a]) a = i

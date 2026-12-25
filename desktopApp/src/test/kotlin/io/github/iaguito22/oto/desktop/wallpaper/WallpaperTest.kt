@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.desktop.wallpaper
 
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import io.github.iaguito22.oto.desktop.playback.AudioTap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,6 +163,66 @@ class WallpaperTest {
             if (f > 60 && hit) maxKick = maxOf(maxKick, s.kick)
         }
         assertTrue("bombo $maxKick", maxKick > .6f)
+    }
+
+    @Test fun coverColorsMuestreaEnSkiaConResultadosEquivalentes() {
+        fun makeCover(w: Int, h: Int, grey: Boolean = false): androidx.compose.ui.graphics.ImageBitmap =
+            org.jetbrains.skia.Surface.makeRasterN32Premul(w, h).use { surface ->
+                val c = surface.canvas
+                org.jetbrains.skia.Paint().use { paint ->
+                    if (grey) {
+                        paint.color = 0xFF707070.toInt()
+                        c.drawRect(org.jetbrains.skia.Rect.makeWH(w.toFloat(), h.toFloat()), paint)
+                    } else {
+                        val side = minOf(w, h)
+                        val ox = (w - side) / 2f
+                        val oy = (h - side) / 2f
+                        paint.color = 0xFF00AA00.toInt()
+                        c.drawRect(org.jetbrains.skia.Rect.makeWH(w.toFloat(), h.toFloat()), paint)
+                        paint.color = 0xFF3366CC.toInt()
+                        c.drawRect(org.jetbrains.skia.Rect.makeXYWH(ox, oy, side.toFloat(), side.toFloat()), paint)
+                        paint.color = 0xFFEE5533.toInt()
+                        c.drawCircle(w * 0.5f, h * 0.5f, side * 0.35f, paint)
+                        paint.color = 0xFF22CC88.toInt()
+                        c.drawCircle(ox + side * 0.25f, oy + side * 0.75f, side * 0.2f, paint)
+                    }
+                }
+                surface.makeImageSnapshot().use { it.toComposeImageBitmap() }
+            }
+        val c544 = requireNotNull(coverColors(makeCover(544, 544)))
+        val c1080 = requireNotNull(coverColors(makeCover(1080, 1080)))
+        val cWide = requireNotNull(coverColors(makeCover(1280, 720)))
+        assertFalse(c544.grey); assertFalse(c1080.grey); assertFalse(cWide.grey)
+        assertEquals(c544.h1, c1080.h1, 0.05f)
+        assertEquals(c544.h2, c1080.h2, 0.05f)
+        assertEquals(c544.s, c1080.s, 0.08f)
+        assertEquals(c544.h1, cWide.h1, 0.05f)
+        assertTrue(requireNotNull(coverColors(makeCover(544, 544, grey = true))).grey)
+        assertTrue(requireNotNull(coverColors(makeCover(4, 4, grey = true))).grey)
+    }
+
+    @Test fun loadWallpaperImageReutilizaCacheDeArtworkLoaderYRespaldaArchivoLocal() = kotlinx.coroutines.runBlocking {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==")
+        server.createContext("/wallpaper-cover") { exchange ->
+            requests.incrementAndGet()
+            exchange.sendResponseHeaders(200, png.size.toLong())
+            exchange.responseBody.use { it.write(png) }
+        }
+        server.start()
+        val tmpFile = java.io.File.createTempFile("oto-wp-", ".png").apply { writeBytes(png); deleteOnExit() }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/wallpaper-cover=w544-h544"
+            val fromUi = io.github.iaguito22.oto.desktop.ui.ArtworkLoader.load(url, 544).first
+            val fromWallpaper = loadWallpaperImage(url, 544)
+            assertEquals("no descarga dos veces", 1, requests.get())
+            assertTrue(fromUi != null && fromUi === fromWallpaper)
+            assertTrue(loadWallpaperImage(tmpFile.toURI().toString(), 544) != null)
+        } finally {
+            server.stop(0)
+            tmpFile.delete()
+        }
     }
 
     @Test fun laTomaDeAudioDaLoQueEstaSonandoNoLoQueSeAcabaDeEscribir() {

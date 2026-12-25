@@ -11,6 +11,7 @@ import io.github.iaguito22.oto.LocalPlaylist
 import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsStore
+import io.github.iaguito22.oto.importer.Matcher
 import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.ui.menu.SongFilter
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,8 @@ import timber.log.Timber
 import io.github.iaguito22.oto.Shelved
 import io.github.iaguito22.oto.shelfOf
 
+private fun Heard.searchText() = "$title $artist"
+
 /**
  * Las canciones de una lista que contienen todo lo escrito, en el título o el artista. Cada una conserva su puesto en
  * la lista entera: al pulsarla, suena desde ahí.
@@ -26,7 +29,27 @@ import io.github.iaguito22.oto.shelfOf
 internal fun findInList(songs: List<Heard>, query: String): List<IndexedValue<Heard>> {
     val filter = SongFilter(query)
     val all = songs.withIndex().toList()
-    return if (filter.blank) all else all.filter { filter.matches("${it.value.title} ${it.value.artist}") }
+    return if (filter.blank) all else all.filter { filter.matches(it.value.searchText()) }
+}
+
+/**
+ * Índice de una lista ya normalizada para buscar en cada tecla sin volver a pasar cada canción por [Matcher.norm].
+ * Se crea una vez por lista (p. ej. con `remember(shown)`); la normalización es perezosa para no pagar nada mientras
+ * la lupa esté cerrada o vacía.
+ */
+internal class PreparedListSearch(songs: List<Heard>, private val normalize: (String) -> String = Matcher::norm) {
+    private val entries: List<IndexedValue<Heard>> = songs.withIndex().toList()
+    private val norm: Array<String> by lazy(LazyThreadSafetyMode.NONE) {
+        Array(entries.size) { i -> normalize(entries[i].value.searchText()) }
+    }
+
+    fun find(query: String): List<IndexedValue<Heard>> {
+        val filter = SongFilter(query)
+        if (filter.blank) return entries
+        if (filter.literal) return entries.filter { filter.matches(it.value.searchText()) }
+        val indexed = norm
+        return entries.filterIndexed { i, _ -> filter.matchesNorm(indexed[i]) }
+    }
 }
 
 /** El panel izquierdo: las fijadas, en el orden de «Tu música»; debajo, el resto por uso y al final las carpetas vacías. */

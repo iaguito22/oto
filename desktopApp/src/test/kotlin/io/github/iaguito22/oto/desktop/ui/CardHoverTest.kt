@@ -1,5 +1,7 @@
 package io.github.iaguito22.oto.desktop.ui
 
+import io.github.iaguito22.oto.desktop.capture
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +39,7 @@ class CardHoverTest {
         while (left > 0) { clock += 16_000_000L; last = render(clock); left -= 16 }
         return last
     }
-    private fun Image.save(name: String) = File(out, "$name.png").writeBytes(encodeToData(EncodedImageFormat.PNG)!!.bytes)
+    private fun Image.save(name: String) = capture(File(out, "$name.png"))
     private fun Image.luma(x: Int, y: Int): Int { val c = Bitmap.makeFromImage(this).getColor(x, y); return ((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3 }
 
     /** El interior de una portada translúcida no cambia al pasar el ratón; la sombra solo se ve por fuera. */
@@ -60,7 +62,10 @@ class CardHoverTest {
             for ((i, name) in listOf("dj", "me-gusta", "carpeta", "vacia").withIndex()) {
                 val left = 20 + 185 * i
                 s.sendPointerEvent(PointerEventType.Move, Offset(left + 80f, 100f))
-                val on = s.pass(900); on.save("hover-$name")
+                // El aviso del ratón llega por otro hilo: con la máquina cargada puede tardar más que los 900 ms dibujados.
+                var on = s.pass(900); var tries = 0
+                while (on.luma(left + 80, 184) >= rest.luma(5, 184) - 2 && tries++ < 20) { Thread.sleep(50); on = s.pass(900) }
+                on.save("hover-$name")
                 // Esquinas y bordes de la portada, fuera del dibujo del centro.
                 for ((x, y) in listOf(12 to 30, 28 to 30, 137 to 30, 153 to 30, 12 to 165, 153 to 165)) {
                     val was = rest.luma(left + x, y); val now = on.luma(left + x, y)

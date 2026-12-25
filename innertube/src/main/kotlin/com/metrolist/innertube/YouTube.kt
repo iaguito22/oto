@@ -946,7 +946,8 @@ object YouTube {
             }
         }
 
-    suspend fun playlist(playlistId: String): Result<PlaylistPage> =
+    /** Oto: [onRaw] recibe la respuesta tal cual, para no pedirla otra vez con [browseRaw]. */
+    suspend fun playlist(playlistId: String, onRaw: ((String) -> Unit)? = null): Result<PlaylistPage> =
         runCatching {
             val response =
                 innerTube
@@ -954,7 +955,8 @@ object YouTube {
                         client = WEB_REMIX,
                         browseId = "VL$playlistId",
                         setLogin = true,
-                    ).body<BrowseResponse>()
+                    ).also { onRaw?.invoke(it.bodyAsText()) }
+                    .body<BrowseResponse>()
             val base =
                 response.contents
                     ?.twoColumnBrowseResultsRenderer

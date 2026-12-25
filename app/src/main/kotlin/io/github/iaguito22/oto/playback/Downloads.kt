@@ -31,13 +31,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -71,9 +71,14 @@ class Downloads(private val app: OtoApp) {
         }
     }
 
-    private val _states = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val stateStore = DownloadStates { flush ->
+        app.scope.launch {
+            delay(STATES_BATCH_MS)
+            flush()
+        }
+    }
     /** El estado de cada canción descargada o por descargar (los de [Download], STATE_*), por id. */
-    val states: StateFlow<Map<String, Int>> = _states.asStateFlow()
+    val states: StateFlow<Map<String, Int>> = stateStore.flow
 
     private val _waiting = MutableStateFlow(false)
     /** Hay algo por bajar pero falta lo que pide (red, o wifi con el ahorro de datos). */
@@ -111,7 +116,8 @@ class Downloads(private val app: OtoApp) {
 
     private suspend fun sync(wanted: Map<String, Heard>) {
         ready.await()
-        val have = _states.value
+        stateStore.flush()
+        val have = stateStore.value
         val drop = have.keys - wanted.keys
         // Lo que falló (sin red un rato, por ejemplo) se vuelve a intentar.
         val add = wanted.keys.filter { it !in have || have[it] == Download.STATE_FAILED }
@@ -174,19 +180,19 @@ class Downloads(private val app: OtoApp) {
                         all[download.request.id] = download.state
                     }
                 }
-                _states.update { all + it }
+                stateStore.mergeInitial(all)
                 ready.complete(Unit)
             }
         }
 
         override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) {
-            _states.update { it + (download.request.id to download.state) }
+            stateStore.put(download.request.id, download.state)
             if (download.state == Download.STATE_COMPLETED) urls.remove(download.request.id)
             finalException?.let { Timber.w(it, "descarga %s", download.request.id) }
         }
 
         override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
-            _states.update { it - download.request.id }
+            stateStore.remove(download.request.id)
             urls.remove(download.request.id)
         }
 
@@ -199,6 +205,7 @@ class Downloads(private val app: OtoApp) {
         const val PARALLEL = 3
         const val RETRIES = 10
         const val SYNC_DEBOUNCE_MS = 400L
+        const val STATES_BATCH_MS = 50L
     }
 }
 

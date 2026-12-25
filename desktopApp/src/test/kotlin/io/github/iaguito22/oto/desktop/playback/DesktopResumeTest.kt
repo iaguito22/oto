@@ -103,4 +103,75 @@ class DesktopResumeTest {
         resume.save()
         assertEquals("z", PlaybackResume.read(file)!!.current?.id)
     }
+
+    @Test fun cambiarDeCancionNoReescribeLaColaEntera() = withDir { open, dir, scope ->
+        val resumeFile = File(dir, "playback-resume.json")
+        val posFile = File(dir, "playback-position.json")
+        val before = open()
+        before.resolveStream = { _, _ -> awaitCancellation() }
+        before.playLocal(list, 2, false)
+        val writer = DesktopResume(before, dir, scope)
+        writer.open()
+        writer.save()
+        val initialBytes = resumeFile.readText()
+        val oldMtime = 1_600_000_000_000L
+        assertTrue(resumeFile.setLastModified(oldMtime))
+
+        before.skipTo(7)
+        before.seekTo(45_000L)
+        writer.save()
+
+        val expectedQueue = before.queue.value
+        val expectedId = expectedQueue[7].id
+        assertEquals("no debe reescribir playback-resume.json", oldMtime, resumeFile.lastModified())
+        assertEquals(initialBytes, resumeFile.readText())
+        assertTrue("playback-position.json debe ser ligero", posFile.length() in 1..200)
+        assertEquals(expectedId, PlaybackResume.readPosition(posFile)?.id)
+        assertEquals(7, PlaybackResume.readPosition(posFile)?.index)
+        assertEquals(45_000L, PlaybackResume.readPosition(posFile)?.positionMs)
+
+        val after = open()
+        DesktopResume(after, dir, scope).open()
+        assertEquals(expectedQueue, after.queue.value)
+        assertEquals(expectedId, after.state.value.id)
+        assertEquals(7, after.state.value.index)
+        assertEquals(45_000L, after.position())
+    }
+
+    @Test fun cambiosDeColaOShuffleReescribenLaColaEntera() = withDir { open, dir, scope ->
+        val resumeFile = File(dir, "playback-resume.json")
+        val player = open()
+        player.resolveStream = { _, _ -> awaitCancellation() }
+        player.playLocal(list, 1, false)
+        player.setShuffle(false)
+        val writer = DesktopResume(player, dir, scope)
+        writer.open()
+        writer.save()
+        val oldMtime = 1_600_000_000_000L
+        assertTrue(resumeFile.setLastModified(oldMtime))
+
+        player.setShuffle(true)
+        writer.save()
+        assertNotEquals("shuffle sí reescribe playback-resume.json", oldMtime, resumeFile.lastModified())
+        assertTrue(PlaybackResume.read(resumeFile)!!.shuffle)
+    }
+
+    @Test fun posicionCorruptaODesajustadaVuelveAlArchivoCompleto() = withDir { open, dir, scope ->
+        val resumeFile = File(dir, "playback-resume.json")
+        val posFile = File(dir, "playback-position.json")
+        val base = ResumeState(list.songs, index = 4, positionMs = 12_000L, durationMs = 180_000L)
+        PlaybackResume.write(resumeFile, base)
+
+        posFile.writeText("{truncado")
+        val afterCorrupt = open()
+        DesktopResume(afterCorrupt, dir, scope).open()
+        assertEquals("s4", afterCorrupt.state.value.id)
+        assertEquals(12_000L, afterCorrupt.position())
+
+        posFile.writeText("""{"id":"otra","index":7,"position":99000,"duration":200000}""")
+        val afterMismatch = open()
+        DesktopResume(afterMismatch, dir, scope).open()
+        assertEquals("s4", afterMismatch.state.value.id)
+        assertEquals(12_000L, afterMismatch.position())
+    }
 }

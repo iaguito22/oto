@@ -91,7 +91,8 @@ class BottomActionsUiTest {
     // La baja es lo que queda del panel central con la ventana en su alto mínimo.
     private val sizes = listOf(Size("normal", 840, 890), Size("estrecha", 400, 700), Size("baja", 620, 350), Size("125", 620, 620, 1.25f))
 
-    private fun ImageComposeScene.pass(ms: Long) = repeat((ms / 16).toInt()) { clock += 16_000_000L; render(clock); if (it % 4 == 0) Thread.sleep(1) }
+    /** Pasa [ms] de reloj simulado a fotogramas de 48 ms: aquí solo se mira cómo queda todo ya quieto, y dibujar es casi todo el test. */
+    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { val step = minOf(left, 48L); clock += step * 1_000_000L; render(clock).close(); left -= step; Thread.sleep(1) } }
     private fun ImageComposeScene.waitFor(label: String) {
         val until = System.nanoTime() + 15_000_000_000L
         while (texts().none { label in it }) { check(System.nanoTime() < until) { "No llega «$label». Se ve ${texts()}" }; pass(64); Thread.sleep(5) }
@@ -138,7 +139,7 @@ class BottomActionsUiTest {
                     val b = bottom(label)
                     if (b == null || b > limit + 1) problems += "$at: «$label» acaba en $b y el límite es $limit ($whenever)"
                 }
-                fun shot(n: String) = File(out, "$n.png").writeBytes(s.render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                fun shot(n: String) = s.render(clock).capture(File(out, "$n.png"))
                 shot(at)
                 pinned.forEach { check(it, "nada más abrir") }
                 val wheel = Offset(size.w * size.density / 2, 125 * size.density)

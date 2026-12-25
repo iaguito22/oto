@@ -29,6 +29,10 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -290,8 +294,11 @@ class InnerTube(
      * conexiones nuevas) con un 403 que tarda 5-10 s en llegar, cuando lo normal son 0,2-0,3 s y repetirla sale bien.
      * Mientras no haya una respuesta buena, cada [HEDGE_MS] (o en cuanto falla una) sale otra igual, hasta
      * [HEDGE_TRIES]; vale la primera que salga bien y las demás se cancelan. Si fallan todas, el error de la última.
+     * Con un [ReadLimit] en el contexto, las que no quepan esperan su turno.
      */
-    private suspend fun <T> hedged(block: suspend () -> T): T = coroutineScope {
+    private suspend fun <T> hedged(request: suspend () -> T): T = coroutineScope {
+        val gate = coroutineContext[ReadLimit]?.gate
+        val block: suspend () -> T = if (gate == null) request else ({ gate.withPermit { request() } })
         val pending = mutableListOf(async { runCatching { block() } })
         var tries = 1
         var last: Result<T>? = null
@@ -609,5 +616,12 @@ private const val ORIGIN = "https://music.youtube.com"
 private val CONTEXT_JSON = Json { encodeDefaults = true; explicitNulls = false }
 
 // Oto: lo que se espera a una lectura antes de pedirla otra vez a la vez, y cuántas como mucho (ver InnerTube.hedged).
+/** Oto: como mucho [max] peticiones de lectura a la vez entre todas las corrutinas que lo comparten, repeticiones incluidas. */
+class ReadLimit(max: Int) : AbstractCoroutineContextElement(ReadLimit) {
+    internal val gate = Semaphore(max)
+
+    companion object Key : CoroutineContext.Key<ReadLimit>
+}
+
 private const val HEDGE_MS = 1500L
 private const val HEDGE_TRIES = 3

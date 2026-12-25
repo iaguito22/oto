@@ -69,7 +69,7 @@ class SinglePanelUiTest {
     private fun ImageComposeScene.shot(name: String) {
         if (artDir != null) { pass(200); Thread.sleep(700) }
         pass(900)
-        File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        render(clock).capture(File(out, "$name.png"))
     }
     private fun ImageComposeScene.move(x: Float, y: Float) { sendPointerEvent(PointerEventType.Move, Offset(x, y)); pass(32) }
     private fun ImageComposeScene.press(x: Float, y: Float) =

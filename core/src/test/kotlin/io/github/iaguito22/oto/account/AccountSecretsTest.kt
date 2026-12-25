@@ -41,8 +41,14 @@ class AccountSecretsTest {
     private fun account(box: SecretBox?) = Account(prefs, scope, store, secrets = box)
     private suspend fun stored() = store.data.first()[key]
 
-    /** Espera a la sesión cifrada, no a que cambie: mientras DataStore sustituye el archivo en Windows, puede leerse vacío. */
-    private suspend fun untilSealed() = withTimeout(10_000) { while (stored()?.startsWith("oto1:") != true) delay(10) }
+    /**
+     * Espera a la sesión cifrada y a que esté en su archivo: DataStore la enseña antes de sustituirlo, y mientras tanto puede
+     * no existir. Otra edición, aunque no cambie nada, espera a que acabe la anterior.
+     */
+    private suspend fun untilSealed() = withTimeout(10_000) {
+        while (stored()?.startsWith("oto1:") != true) delay(10)
+        store.edit { }
+    }
 
     @After fun close() {
         YouTube.cookie = null; YouTube.dataSyncId = null; YouTube.useLoginForBrowse = false

@@ -56,6 +56,9 @@ class LoginEndpointTest {
         val r = send("POST")
         assertEquals(200, r.statusCode())
         assertEquals(origin, r.header("Access-Control-Allow-Origin"))
+        // La respuesta sale antes de avisar a la app.
+        val until = System.nanoTime() + 10_000_000_000L
+        while (received.isEmpty() && System.nanoTime() < until) Thread.sleep(5)
         val session = received.single()
         assertEquals("SAPISID=abc; X=1", session.cookie)
         assertEquals("visitor", session.visitorData)

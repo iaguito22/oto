@@ -4,7 +4,7 @@
 
 ## Perfiles y datos privados
 
-- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`; sus carátulas, en `downloads\art` (`SavedArtwork`: 544 px, se borran con la descarga y las que falten se piden cuando haya red).
+- Perfil real: `%APPDATA%\oto` (DataStore en `datastore/`, distribución `modular_windows.json`). Caché: `%LOCALAPPDATA%\oto\Cache`. Descargas: `%APPDATA%\oto\downloads`; sus carátulas, en `downloads\art` (`SavedArtwork`: 544 px, se borran con la descarga y las que falten se piden cuando haya red). Cada canción acabada se apunta en `index.nuevas` y pasa a `index.json` cada 30 s (`DesktopDownloads.saveIndex`): reescribir el índice por canción es cuadrático, y escribirlo en el sitio lo perdía entero si Oto moría a mitad.
 - Probar siempre con un perfil aislado (`APPDATA` y `LOCALAPPDATA` propios) y confirmar cuál está usando Oto.
 - Nunca subir cookies, secretos QR, DataStore, claves de firma, perfiles ni logs privados a Git. Nunca restaurar un respaldo antiguo sobre cambios nuevos del móvil.
 - No ejecutar `connectedAndroidTest` contra el móvil real (ver `android-movil.md`).
@@ -30,9 +30,11 @@
 - **Carpetas:** una carpeta es su nombre, compartido por sus listas; dos iguales serían la misma y no se podrían separar. Crear o renombrar con un nombre ocupado lo rechaza `:core` (`Prefs.createFolder` y `renameFolder` devuelven false) y el diálogo avisa. Mayúsculas y espacios de más no distinguen; las tildes, sí (`folderWithName`, `FolderNamesTest`). Las que lleguen repetidas del otro dispositivo se dejan como están.
 - **Copias:** `LibraryVault` guarda cada día listas, Me gusta, artistas que sigues, carpetas y fijadas en `<datos>/copias` (7 días, 4 semanas y 3 «antes de recuperar»). Se ven, exportan y recuperan en Ajustes: «Tus listas» en el PC y «Almacenamiento» en Android. Recuperar se puede deshacer.
 - **Datos ilegibles:** nunca se guarda encima. `LibraryJson` rescata lo que se lee y lo dañado se aparta en `copias`; un DataStore roto sigue con la última copia. La sesión de YouTube no se copia ahí.
+- **Lectura rápida:** lo que escribe Oto lo leen y escriben `LibraryReader` y `LibraryWriter` (sin árbol). El lector solo acepta lo que org.json lee sin discusión, en el PC y en Android; ante lo demás cede a `LibraryJson`, que rescata. Un campo nuevo hay que añadirlo a sus claves: si no, cada lectura cae en el lento. `LastRead` recuerda lo ya leído o escrito para no decodificar en cada cambio. `LibraryTextTest`.
 - **Archivo ocupado:** en Windows, un antivirus o el indexador impiden sustituir un archivo un instante, y el ajuste se perdía y podía cerrar la ventana. Lo del usuario se guarda siempre con reintentos: `writeAtomically`/`replaceFile` para archivos propios y `PatientStore` (en `OtoDirs`) para los DataStore. `BusyStoreTest`.
 - **Borrar es solo lo que se borra a propósito** (`deleted_lists` y la decisión de cada corazón). Si algo falta sin eso, `LibraryReplica` lo recupera en vez de quitárselo al otro aparato. Todo borrado nuevo de listas debe pasar por `editLists(deleting = id)`.
 - La copia en YouTube se reintenta sola (30 s, 2, 10 y 30 min).
+- Al traer listas de la cuenta, `readAhead` lee cuatro a la vez, con seis peticiones como mucho contando repeticiones (`ReadLimit`), y guarda juntas las que ya estén leídas, en su orden. Al primer fallo sigue de una en una, por si YouTube limita. Una lista solo se guarda entera; si vuelve a fallar, quedan las anteriores y sale su error. Escribir en la cuenta sigue siendo de una en una. `CloudImportTest`.
 
 ## Letras elegidas a mano (22/12)
 
@@ -56,6 +58,7 @@
 ## Importar de Spotify
 
 - «No existe» (la búsqueda contesta que no está) no es «falló la conexión». Lo segundo deja la lista en `ImportState.Done.failed`, no reemplaza una que ya tenías (solo añade) y `Importer.retry()` busca únicamente lo que faltó.
+- Cada escritura rehace la biblioteca entera: `runSpotify` guarda aparte y junta en la siguiente las listas que acaban durante una. Al detener, se guarda lo que ya estaba listo. `ImporterSavingTest`.
 
 ## Letras de otra versión (#16, 22/12)
 

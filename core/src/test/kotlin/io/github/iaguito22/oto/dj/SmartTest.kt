@@ -34,4 +34,45 @@ class SmartTest {
         // Lo que sonó hoy no está entre lo olvidado; lo de hace dos meses, puede.
         assertTrue(out.first { it.name == "Hace tiempo que no" }.songs.none { it.id == "A1" })
     }
+
+    private fun sampleLiked(n: Int): List<Heard> =
+        List(n) { i -> Heard("id$i", "Canción $i", "Artista ${i % 40}", null) }
+
+    @Test
+    fun haceTiempoQueNoNoFallaConListaGrandeYExcluyeRecientes() {
+        val liked = sampleLiked(300)
+        val lists = listOf(LocalPlaylist("p1", "Lista", liked.take(50)))
+        val recentIds = (0 until 15).mapTo(HashSet()) { "id$it" }
+
+        for (dayOff in 0 until 5) {
+            val dayNow = now + dayOff * DAY
+            val recentPlays = List(15) { i ->
+                Play("id$i", "Canción $i", "Artista ${i % 40}", null, dayNow - 2 * DAY, 200_000, 200_000)
+            }
+            val out = Smart.lists(lists, liked, emptyList(), recentPlays, dayNow)
+            val forgotten = out.firstOrNull { it.id == Smart.PREFIX + "forgotten" }
+            assertTrue("Falta «Hace tiempo que no» el día $dayOff", forgotten != null)
+            val songs = forgotten!!.songs
+            assertEquals(50, songs.size)
+            assertEquals("Duplicados el día $dayOff", songs.size, songs.distinctBy { it.toTrack().key }.size)
+            assertTrue("Incluye canción reciente el día $dayOff", songs.none { it.id in recentIds })
+        }
+    }
+
+    @Test
+    fun haceTiempoQueNoEsDeterministaMismoDiaYOmitidaSiHayMenosDeDiez() {
+        val liked = sampleLiked(120)
+        val duplicates = liked.take(20).map { it.copy(id = "dup_${it.id}") }
+        val dayStart = (now / DAY) * DAY
+        val first = Smart.lists(emptyList(), liked + duplicates, emptyList(), emptyList(), dayStart)
+            .first { it.id == Smart.PREFIX + "forgotten" }.songs
+        val second = Smart.lists(emptyList(), liked + duplicates, emptyList(), emptyList(), dayStart + 60_000L)
+            .first { it.id == Smart.PREFIX + "forgotten" }.songs
+        assertEquals(first.map { it.id }, second.map { it.id })
+        assertEquals(first.size, first.distinctBy { it.toTrack().key }.size)
+
+        // Con menos de 10 canciones elegibles no se muestra la lista.
+        val tooFew = Smart.lists(emptyList(), sampleLiked(9), emptyList(), emptyList(), now)
+        assertTrue(tooFew.none { it.id == Smart.PREFIX + "forgotten" })
+    }
 }

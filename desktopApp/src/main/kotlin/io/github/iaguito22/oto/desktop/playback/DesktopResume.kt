@@ -1,7 +1,8 @@
 package io.github.iaguito22.oto.desktop.playback
 
 import io.github.iaguito22.oto.playback.PlaybackResume
-import io.github.iaguito22.oto.writeAtomically
+import io.github.iaguito22.oto.playback.ResumePosition
+import io.github.iaguito22.oto.playback.ResumeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -12,26 +13,25 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.io.File
 
 /**
- * Al abrir, el PC empezaba sin nada. Guarda la cola cuando cambia y, aparte (pesa nada), por dónde va la canción: así
- * un apagado o una actualización pierden como mucho [POSITION_MS].
+ * Al abrir, el PC empezaba sin nada. Guarda la cola cuando cambia y, aparte (pesa nada), la canción actual, su duración
+ * y por dónde va: así cambiar de pista o un apagado no reescriben la cola entera y pierden como mucho [POSITION_MS].
  */
 internal class DesktopResume(private val player: DesktopPlayerConnection, dir: File, private val scope: CoroutineScope) {
     private val file = PlaybackResume.file(dir)
-    private val positionFile = File(dir, "playback-position.json")
+    private val positionFile = PlaybackResume.positionFile(dir)
     @Volatile private var ready = false
+    private var savedQueue: ResumeState? = null
 
     fun start() { scope.launch(Dispatchers.IO) { open(); watch() } }
 
     internal fun open() {
         val saved = PlaybackResume.read(file)
         if (saved != null) {
-            val at = runCatching { JSONObject(positionFile.readText()) }.getOrNull()
-                ?.takeIf { it.optString("id") == saved.current?.id && it.optInt("index") == saved.index }?.optLong("position")
-            player.restore(if (at != null) saved.copy(positionMs = at) else saved)
+            player.restore(PlaybackResume.applyPosition(saved, PlaybackResume.readPosition(positionFile)))
+            savedQueue = saved
         }
         ready = true
     }
@@ -52,14 +52,15 @@ internal class DesktopResume(private val player: DesktopPlayerConnection, dir: F
     @Synchronized fun save() {
         // Si aún no se ha leído lo de antes, guardar ahora lo borraría.
         if (!ready) return
-        PlaybackResume.write(file, player.resumeState() ?: return)
-        savePosition()
+        val state = player.resumeState() ?: return
+        savedQueue = PlaybackResume.saveSplit(file, positionFile, state, savedQueue)
     }
 
     private fun savePosition() {
         val now = player.state.value
-        if (!ready || now.id == null) return
-        runCatching { writeAtomically(positionFile) { it.writeText(JSONObject().put("id", now.id).put("index", now.index).put("position", player.position()).toString()) } }
+        val id = now.id ?: return
+        if (!ready) return
+        PlaybackResume.writePosition(positionFile, ResumePosition(id, now.index, player.position(), now.durationMs))
     }
 
     private companion object { const val POSITION_MS = 10_000L }

@@ -3,11 +3,17 @@ package io.github.iaguito22.oto.lyrics
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,13 +48,25 @@ import kotlin.math.roundToInt
  * 4. YouTube Music, sin sincronizar.
  */
 object LyricsSource {
-    private val LP_HOSTS = listOf("lyricsplus.binimum.org", "lyricsplus.prjktla.workers.dev")
-    // Hasta cuándo se salta cada uno: con 429 aun después de esperar, medio minuto; con otro error, uno.
-    // Antes era para toda la sesión, y un solo fallo dejaba el resto del día sin letra palabra a palabra.
-    private val lpDown = ConcurrentHashMap<String, Long>()
+    private val lyricsPlusServers = LyricsPlusServers(listOf("lyricsplus.binimum.org", "lyricsplus.prjktla.workers.dev")) { get(it, timeout = 9000) }
 
-    /** [final]: false si alguna fuente no contestó (sin red, cupo agotado). Entonces no se guarda y se vuelve a pedir. */
-    data class Fetched(val lyrics: Lyrics?, val final: Boolean)
+    /**
+     * [final]: false si alguna fuente no contestó (sin red, cupo agotado). Entonces no se guarda y se vuelve a pedir.
+     * [better]: la letra es provisional porque lyricsplus tarda; da la suya si acaba llegando, o null si no mejora.
+     */
+    data class Fetched(val lyrics: Lyrics?, val final: Boolean, val better: Deferred<Fetched?>? = null) {
+        /** La definitiva, esperando a lyricsplus lo que haga falta. */
+        suspend fun settled(): Fetched = if (better == null) this else better.await() ?: copy(better = null)
+    }
+
+    /** De dónde se piden: las de verdad, o unas falsas en los tests. */
+    internal class Sources(
+        val lyricsPlus: suspend (String, LyricsQuery, onQuota: () -> Unit) -> Hit? = { t, q, onQuota -> LyricsSource.lyricsPlus(t, q, onQuota) },
+        val netease: suspend (String, LyricsQuery) -> Lyrics? = { t, q -> LyricsSource.netease(t, q) },
+        val lrclib: suspend (String, LyricsQuery) -> LrclibSheets? = { t, q -> LyricsSource.lrclibSheets(t, q) },
+        val youtube: suspend (String) -> Lyrics? = { LyricsSource.youtube(it) },
+        val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    )
 
     /** Las cuatro fuentes, como se guardan al descartar una ([LyricsChoices.Choice.skip]). */
     const val LYRICSPLUS = "lyricsplus"
@@ -65,7 +83,12 @@ object LyricsSource {
     }
 
     /** [skip]: fuentes que has descartado para esta canción. */
-    suspend fun fetch(q: LyricsQuery, skip: Set<String> = emptySet()): Fetched = withContext(Dispatchers.IO) {
+    suspend fun fetch(q: LyricsQuery, skip: Set<String> = emptySet()): Fetched = fetchEarly(q, skip).settled()
+
+    /** Como [fetch], pero si lyricsplus tarda y NetEase ya la tiene palabra a palabra, da esa mientras ([Fetched.better]). */
+    suspend fun fetchEarly(q: LyricsQuery, skip: Set<String> = emptySet()): Fetched = fetchEarly(q, skip, Sources())
+
+    internal suspend fun fetchEarly(q: LyricsQuery, skip: Set<String>, from: Sources): Fetched = withContext(from.dispatcher) {
         val transient = AtomicBoolean(false)
         suspend fun <T> attempt(name: String, block: suspend () -> T?): T? = if (name in skip) null else try {
             block()
@@ -83,35 +106,48 @@ object LyricsSource {
         fun Lyrics?.ofThisSong(name: String): Lyrics? = this?.takeIf {
             LyricsTiming.fits(it, q.durationMs).also { ok -> if (!ok) Timber.d("Letra: la de %s es de otra versión (%s)", name, q.id) }
         }
-        // Las tres a la vez en un coroutineScope cancelable: en cuanto una da tiempos por palabra, se cancela la que
-        // sobra. LRCLIB se espera un poco también entonces: dice cuándo se canta cada línea en una grabación que dura
-        // lo mismo que la tuya, y con eso se corrige la que venga de otra edición.
-        coroutineScope {
-            val lpA = async { attempt(LYRICSPLUS) { lyricsPlus(title, q) } }
-            val neA = async { attempt(NETEASE) { netease(title, q) }.ofThisSong(NETEASE) }
-            val sheetsA = async { attempt(LRCLIB) { lrclibSheets(title, q) } }
+        // Las tres a la vez: en cuanto una da tiempos por palabra, se cancela la que sobra. LRCLIB se espera un poco
+        // también entonces: dice cuándo se canta cada línea en una grabación que dura lo mismo que la tuya, y con eso se
+        // corrige la que venga de otra edición. En un ámbito aparte porque lyricsplus puede seguir después de volver.
+        val work = CoroutineScope(SupervisorJob() + from.dispatcher)
+        var goesOn = false
+        try {
+            val quota = AtomicBoolean(false)
+            val lpA = work.async { attempt(LYRICSPLUS) { from.lyricsPlus(title, q) { quota.set(true) } } }
+            val neA = work.async { attempt(NETEASE) { from.netease(title, q) }.ofThisSong(NETEASE) }
+            val sheetsA = work.async { attempt(LRCLIB) { from.lrclib(title, q) } }
             suspend fun aligned(l: Lyrics.Synced): Fetched {
                 val sheets = if (q.align && q.durationMs > 0) withTimeoutOrNull(ALIGN_WAIT_MS) { sheetsA.await() } else null
-                sheetsA.cancel()
                 val found = sheets?.all.orEmpty().mapNotNull { s -> s.syncedOrNull()?.let { s.optDouble("duration") to parseLrc(it) } }
                 val moved = LyricsTiming.shiftMs(l, found, q.durationMs)
                 if (moved != 0L) Timber.d("Letra: %s de otra edición, se mueve %d ms (%s)", l.source, moved, q.id)
                 return Fetched(l.shifted(moved), q.durationMs > 0)
             }
-            val lp = lpA.await()
-            if (lp != null && lp.fits && lp.lyrics.byWord()) {
-                neA.cancel()
-                return@coroutineScope aligned(lp.lyrics as Lyrics.Synced)
+            fun Hit?.sure() = this?.takeIf { it.fits && it.lyrics.byWord() }?.lyrics as? Lyrics.Synced
+            // NetEase ya la tiene palabra a palabra y lyricsplus no contesta. Con el cupo agotado sí ha contestado: se
+            // le espera, porque seguir con otras canciones lo agotaría más.
+            val late = q.durationMs > 0 && select { lpA.onAwait { false }; neA.onAwait { it.byWord() } } &&
+                withTimeoutOrNull(LP_EXTRA_MS) { lpA.join() } == null && !quota.get()
+            if (late) {
+                val now = aligned(neA.await() as Lyrics.Synced)
+                val better = work.async { lpA.await().sure()?.let { aligned(it) } }
+                better.invokeOnCompletion { work.cancel() }
+                goesOn = true
+                return@withContext now.copy(better = better)
             }
+            val lp = lpA.await()
+            lp.sure()?.let { neA.cancel(); return@withContext aligned(it) }
             val ne = neA.await()
-            if (ne.byWord()) return@coroutineScope aligned(ne as Lyrics.Synced)
+            if (ne.byWord()) return@withContext aligned(ne as Lyrics.Synced)
             // Sin la duración no se puede saber si es la de tu grabación: se enseña, pero no se guarda.
             if (q.durationMs <= 0) transient.set(true)
             val lrc = sheetsA.await()?.let(::lrclibLyrics).ofThisSong(LRCLIB)
             val found = choose(lp, ne, lrc)
-            if (found is Lyrics.Synced) return@coroutineScope Fetched(found, !transient.get())
-            val plain = found ?: attempt(YOUTUBE) { youtube(q.id) }
+            if (found is Lyrics.Synced) return@withContext Fetched(found, !transient.get())
+            val plain = found ?: attempt(YOUTUBE) { from.youtube(q.id) }
             Fetched(plain ?: if (transient.get()) null else Lyrics.Missing, !transient.get())
+        } finally {
+            if (!goesOn) work.cancel()
         }
     }
 
@@ -151,40 +187,16 @@ object LyricsSource {
 
     // ---- lyricsplus -------------------------------------------------------------------------------
 
-    internal suspend fun lyricsPlus(title: String, q: LyricsQuery): Hit? {
+    internal suspend fun lyricsPlus(title: String, q: LyricsQuery, onQuota: () -> Unit = {}): Hit? {
         val params = buildString {
             append("title=").append(enc(title)).append("&artist=").append(enc(firstArtist(q.artist)))
             append("&album=").append(enc(q.album.orEmpty()))
             if (q.durationMs > 0) append("&duration=").append((q.durationMs / 1000.0).roundToInt())
         }
-        var json: JSONObject? = null
-        var failed: Exception? = null
-        for (host in LP_HOSTS) {
-            if ((lpDown[host] ?: 0L) > System.currentTimeMillis()) continue
-            val url = "https://$host/v2/lyrics/get?$params"
-            try {
-                // Deja 2 peticiones cada 10 s: si se pasa (cambiar de canción deprisa), se espera lo que pide y otra vez.
-                val body = try {
-                    get(url, timeout = 9000)
-                } catch (e: IOException) {
-                    if (e.message != "HTTP 429") throw e
-                    delay(LP_WAIT_MS)
-                    get(url, timeout = 9000)
-                }
-                json = JSONObject(body ?: return null) // 404: el espejo tampoco la tiene
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.w(e, "Letra: lyricsplus %s", host)
-                lpDown[host] = System.currentTimeMillis() + if (e.message == "HTTP 429") LP_QUOTA_MS else LP_ERROR_MS
-                failed = e
-            }
-        }
-        // Ninguno contestó (o los dos están en pausa): no es que no la tenga.
-        val d = json ?: throw IOException("lyricsplus no contesta", failed)
         // Aunque diga que dura lo mismo (o no lo diga): si sigue cantando cuando la canción ya ha acabado, es de otra versión.
-        return parseLyricsPlus(d, title, q)?.let { Hit(it, if (LyricsTiming.fits(it, q.durationMs)) versionGapMs(d, q.durationMs) else Long.MAX_VALUE) }
+        fun hit(d: JSONObject) = parseLyricsPlus(d, title, q)?.let { Hit(it, if (LyricsTiming.fits(it, q.durationMs)) versionGapMs(d, q.durationMs) else Long.MAX_VALUE) }
+        val json = lyricsPlusServers.ask("/v2/lyrics/get?$params", onQuota) { d -> runCatching { hit(d) }.getOrNull()?.let { it.fits && it.lyrics.byWord() } == true }
+        return json?.let(::hit)
     }
 
     private fun parseLyricsPlus(d: JSONObject, title: String, q: LyricsQuery): Lyrics? {
@@ -699,9 +711,8 @@ object LyricsSource {
 
     internal fun cleanTitle(t: String) = t.replace(NOISE, "").replace(FEAT, "").trim().ifEmpty { t }
 
-    private const val LP_QUOTA_MS = 30_000L
-    private const val LP_WAIT_MS = 5_000L
-    private const val LP_ERROR_MS = 60_000L
+    /** Lo que se espera a lyricsplus cuando NetEase ya la tiene palabra a palabra, antes de enseñar esa mientras. */
+    internal const val LP_EXTRA_MS = 2_500L
     private const val LP_SAME_MS = 3_000L
     private const val LP_NEAR_MS = 10_000L
     /** Lo que se espera a LRCLIB cuando ya hay letra palabra a palabra: suele contestar en menos de uno. */

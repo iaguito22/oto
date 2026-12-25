@@ -32,12 +32,25 @@ internal fun artworkSize(pixels:Int):Int = when {
 }
 
 private val SIZE_PARAM = Regex("=w\\d+-h\\d+")
+private val SQUARE_SIZE_PARAM = Regex("=s\\d+(?=$|-)")
 
-internal fun artworkUrl(url:String,size:Int):String =
-    url.replace(SIZE_PARAM,"=w$size-h$size")
+private fun rewriteSize(url:String,size:Int?):String {
+    val q=url.indexOf('?')
+    val path=if(q>=0) url.substring(0,q) else url
+    val query=if(q>=0) url.substring(q) else ""
+    // Solo se reescribe en la ruta para no tocar parámetros de consulta como ?v=s123.
+    val out=when {
+        SIZE_PARAM.containsMatchIn(path) -> path.replace(SIZE_PARAM,if(size==null) "" else "=w$size-h$size")
+        SQUARE_SIZE_PARAM.containsMatchIn(path) -> path.replace(SQUARE_SIZE_PARAM,if(size==null) "" else "=s$size")
+        else -> return url
+    }
+    return out+query
+}
+
+internal fun artworkUrl(url:String,size:Int):String = rewriteSize(url,size)
 
 /** La misma carátula a cualquier tamaño da la misma clave. */
-internal fun artworkKey(url:String):String = videoArtwork(url,big=true) ?: url.replace(SIZE_PARAM,"")
+internal fun artworkKey(url:String):String = videoArtwork(url,big=true) ?: rewriteSize(url,null)
 
 /** URLs a probar en orden: en las de vídeo, la nítida y, si no existe, la original. */
 internal fun artworkCandidates(url:String,size:Int):List<String> =
