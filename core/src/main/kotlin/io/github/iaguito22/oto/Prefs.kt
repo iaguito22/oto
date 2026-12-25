@@ -164,6 +164,9 @@ class Prefs(
     // Las listas, Me gusta y el historial se decodifican una vez por cambio y se comparten: antes cada pantalla y
     // servicio que los miraba decodificaba por su cuenta los megas de JSON de tus listas (cuatro veces al abrir la app).
     private val shared = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val listsRead = LastRead<List<LocalPlaylist>>()
+    private val likedRead = LastRead<List<Heard>>()
+    private val likeChangesRead = LastRead<Map<String, LikeChange>>()
 
     val tutorialDone: Flow<Boolean> = store.data.map { it[TUTORIAL_DONE] ?: false }.distinctUntilChanged()
 
@@ -428,7 +431,7 @@ class Prefs(
     suspend fun setLiked(h: Heard, on: Boolean) {
         store.edit { p ->
             val rest = decodeLiked(p[LIKED]).filter { it.id != h.id }
-            p[LIKED] = encode(if (on) listOf(h) + rest else rest)
+            p[LIKED] = encodeLiked(if (on) listOf(h) + rest else rest)
             recordLikes(p, listOf(h.id), on)
         }
     }
@@ -438,7 +441,7 @@ class Prefs(
         store.edit { p ->
             val ids = songs.mapTo(HashSet()) { it.id }
             val rest = decodeLiked(p[LIKED]).filter { it.id !in ids }
-            p[LIKED] = encode(if (on) songs.distinctBy { it.id } + rest else rest)
+            p[LIKED] = encodeLiked(if (on) songs.distinctBy { it.id } + rest else rest)
             recordLikes(p, ids, on)
         }
     }
@@ -455,7 +458,7 @@ class Prefs(
             val have = list.mapTo(HashSet()) { it.id }
             val changes = decodeLikeChanges(p[LIKE_CHANGES])
             val added = songs.filter { (!respectRemovals || changes[it.id]?.on != false) && have.add(it.id) }
-            p[LIKED] = encode(list + added)
+            p[LIKED] = encodeLiked(list + added)
             recordLikes(p, added.map { it.id }, true, recovered = respectRemovals)
         }
     }
@@ -466,7 +469,7 @@ class Prefs(
         store.edit { p ->
             val list = decodeLiked(p[LIKED])
             now = list.none { it.id == h.id }
-            p[LIKED] = encode(if (now) listOf(h) + list else list.filter { it.id != h.id })
+            p[LIKED] = encodeLiked(if (now) listOf(h) + list else list.filter { it.id != h.id })
             recordLikes(p, listOf(h.id), now)
         }
         return now
@@ -484,7 +487,10 @@ class Prefs(
     }
 
     private fun decodeLikeChanges(raw: String?): Map<String, LikeChange> {
-        val json = runCatching { JSONObject(raw ?: return emptyMap()) }.getOrNull()
+        if (raw == null) return emptyMap()
+        likeChangesRead.find(raw)?.let { return it }
+        LibraryReader.changes(raw)?.let { likeChangesRead.read(raw, it, sound = true); return it }
+        val json = runCatching { JSONObject(raw) }.getOrNull()
         val out = HashMap<String, LikeChange>()
         json?.keys()?.forEach { id ->
             runCatching {
@@ -492,15 +498,12 @@ class Prefs(
                 out[id] = LikeChange(change.getLong("t"), change.getString("d"), change.getBoolean("on"))
             }
         }
-        if (json == null || out.size != json.length()) vault?.setAside("decisiones", raw!!.toByteArray())
+        if (json == null || out.size != json.length()) vault?.setAside("decisiones", raw.toByteArray())
         return out
     }
 
-    private fun encodeLikeChanges(changes: Map<String, LikeChange>): String = JSONObject().apply {
-        changes.forEach { (id, change) ->
-            put(id, JSONObject().put("t", change.time).put("d", change.token).put("on", change.on))
-        }
-    }.toString()
+    private fun encodeLikeChanges(changes: Map<String, LikeChange>): String =
+        LibraryWriter.changes(changes).also { likeChangesRead.written(it, changes) }
 
     suspend fun clearLikesSent() {
         store.edit { it.remove(LIKES_SENT) }
@@ -818,8 +821,6 @@ class Prefs(
         }
     }
 
-    @Volatile private var listsRawCache: Pair<String?, List<LocalPlaylist>>? = null
-    @Volatile private var likedRawCache: Pair<String?, List<Heard>>? = null
     @Volatile private var listsDigestCache: Pair<String?, String?>? = null
     @Volatile private var likedDigestCache: Pair<String?, String?>? = null
     @Volatile private var likeChangesDigestCache: Pair<String?, String?>? = null
@@ -875,10 +876,8 @@ class Prefs(
     private fun linkedLibrarySnapshot(p: Preferences, listPrefs: Preferences): io.github.iaguito22.oto.remote.LinkedLibraryState {
         val rawLists = listPrefs[PLAYLISTS]
         val rawLiked = p[LIKED]
-        val decodedLists = listsRawCache?.takeIf { it.first === rawLists }?.second
-            ?: decodeLists(rawLists).also { listsRawCache = rawLists to it }
-        val decodedLiked = likedRawCache?.takeIf { it.first === rawLiked }?.second
-            ?: decodeLiked(rawLiked).also { likedRawCache = rawLiked to it }
+        val decodedLists = rawLists?.let { listsRead.find(it, damagedToo = true) } ?: decodeLists(rawLists)
+        val decodedLiked = rawLiked?.let { likedRead.find(it, damagedToo = true) } ?: decodeLiked(rawLiked)
         return io.github.iaguito22.oto.remote.LinkedLibraryState(decodedLists, decodedLiked, p[FOLDERS].orEmpty(), p[PINNED].orEmpty(), p[SORT_FLIPPED].orEmpty(), decodeLikeChanges(p[LIKE_CHANGES]), deletedLists(listPrefs))
     }
 
@@ -892,7 +891,7 @@ class Prefs(
         applied = false
         store.edit { p ->
             if (decodeLiked(p[LIKED]) == expected.likes && decodeLikeChanges(p[LIKE_CHANGES]) == expected.likeChanges && p[FOLDERS].orEmpty() == expected.folders && p[PINNED].orEmpty() == expected.pinned && p[SORT_FLIPPED].orEmpty() == expected.flipped) {
-                p[LIKED] = encode(likes); p[FOLDERS] = folders; p[PINNED] = pinned; p[SORT_FLIPPED] = flipped; applied = true
+                p[LIKED] = encodeLiked(likes); p[FOLDERS] = folders; p[PINNED] = pinned; p[SORT_FLIPPED] = flipped; applied = true
                 p[LIKE_CHANGES] = encodeLikeChanges(likeChanges)
             }
         }
@@ -915,21 +914,28 @@ class Prefs(
 
     private fun deletedLists(p: Preferences): Set<String> = p[DELETED_LISTS]?.split('\n')?.filterTo(LinkedHashSet()) { it.isNotEmpty() }.orEmpty()
 
-    // Las canciones de cada lista van dentro del mismo JSON, sin pasar a texto y volver a leerlo (eso duplicaba el
-    // trabajo con miles de canciones).
-    private fun encodeLists(list: List<LocalPlaylist>) = LibraryJson.lists(list).toString()
+    // Lo que se escribe ya se sabe qué dice: ni el siguiente cambio ni quien esté mirando tienen que volver a leerlo.
+    private fun encodeLists(list: List<LocalPlaylist>): String =
+        LibraryWriter.lists(list).also { raw -> list.asStored()?.let { listsRead.written(raw, it) } }
+
+    private fun encodeLiked(list: List<Heard>): String =
+        LibraryWriter.songs(list).also { raw -> list.asStored()?.let { likedRead.written(raw, it) } }
 
     /**
      * Lo que se pueda leer. Todo cambio escribe lo leído encima, así que lo ilegible se guarda antes aparte; y si no se
      * lee nada, vale la última copia.
      */
-    private fun decodeLists(s: String?): List<LocalPlaylist> = traced("oto.decodeLists") {
-        val read = LibraryJson.readLists(s)
-        if (read.damaged) vault?.setAside("listas", s!!.toByteArray())
-        if (read.unreadable) vault?.newest()?.lists.orEmpty() else read.value
+    private fun decodeLists(s: String?): List<LocalPlaylist> {
+        if (s == null) return emptyList()
+        return listsRead.find(s) ?: traced("oto.decodeLists") {
+            val read = LibraryJson.readLists(s)
+            if (read.damaged) vault?.setAside("listas", s.toByteArray())
+            val value = if (read.unreadable) vault?.newest()?.lists.orEmpty() else read.value
+            value.also { listsRead.read(s, it, sound = !read.damaged) }
+        }
     }
 
-    private fun encode(list: List<Heard>) = LibraryJson.songs(list).toString()
+    private fun encode(list: List<Heard>) = LibraryWriter.songs(list)
 
     private fun decode(s: String?): List<Heard> {
         val read = LibraryJson.readSongs(s)
@@ -939,9 +945,12 @@ class Prefs(
 
     /** Me gusta: como [decode], pero si no se lee nada vale la última copia. */
     private fun decodeLiked(s: String?): List<Heard> {
+        if (s == null) return emptyList()
+        likedRead.find(s)?.let { return it }
         val read = LibraryJson.readSongs(s)
-        if (read.damaged) vault?.setAside("me-gusta", s!!.toByteArray())
-        return if (read.unreadable) vault?.newest()?.liked.orEmpty() else read.value
+        if (read.damaged) vault?.setAside("me-gusta", s.toByteArray())
+        val value = if (read.unreadable) vault?.newest()?.liked.orEmpty() else read.value
+        return value.also { likedRead.read(s, it, sound = !read.damaged) }
     }
 
     private fun encodeModes(modes: Map<String, PlaylistMode>): String = JSONObject().apply {
@@ -973,10 +982,10 @@ internal fun recoveredPreferences(name: String, copy: LibraryCopy?): Preferences
     val p = emptyPreferences().toMutablePreferences()
     if (copy == null) return p
     when (name) {
-        "oto_lists" -> p[PLAYLISTS] = LibraryJson.lists(copy.lists).toString()
+        "oto_lists" -> p[PLAYLISTS] = LibraryWriter.lists(copy.lists)
         "oto" -> {
-            p[LIKED] = LibraryJson.songs(copy.liked).toString()
-            p[HISTORY] = LibraryJson.songs(copy.history).toString()
+            p[LIKED] = LibraryWriter.songs(copy.liked)
+            p[HISTORY] = LibraryWriter.songs(copy.history)
             p[FOLLOWED] = FollowedJson.write(copy.followed).toString()
             p[FOLDERS] = copy.folders; p[PINNED] = copy.pinned; p[SORT_FLIPPED] = copy.flipped
             p[TUTORIAL_DONE] = true

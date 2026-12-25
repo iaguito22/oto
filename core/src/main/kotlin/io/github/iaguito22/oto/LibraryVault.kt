@@ -7,6 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
@@ -32,28 +34,25 @@ data class LibraryCopy(
     val isEmpty get() = lists.isEmpty() && liked.isEmpty() && followed.isEmpty()
     val songs get() = lists.sumOf { it.songs.size }
 
-    fun encode(): String = JSONObject()
-        .put("oto", KIND).put("v", 1).put("at", at)
-        .put("lists", LibraryJson.lists(lists)).put("liked", LibraryJson.songs(liked)).put("history", LibraryJson.songs(history))
-        .put("folders", JSONArray(folders.sorted())).put("pinned", JSONArray(pinned.sorted())).put("flipped", JSONArray(flipped.sorted()))
-        .put("followed", FollowedJson.write(followed))
-        .toString()
+    fun encode(): String = LibraryWriter.copy(this)
 
     companion object {
-        private const val KIND = "biblioteca"
+        internal const val KIND = "biblioteca"
 
         /** Null si el texto no es una copia de Oto o le falta algo: una copia a medias no se da por buena. */
-        fun decode(text: String): LibraryCopy? = runCatching {
+        fun decode(text: String): LibraryCopy? = LibraryReader.copy(text.reader()) ?: decodeTolerant(text)
+
+        internal fun decodeTolerant(text: String): LibraryCopy? = runCatching {
             val o = JSONObject(text)
             require(o.optString("oto") == KIND)
-            val lists = LibraryJson.readLists(o.getJSONArray("lists").toString())
-            val liked = LibraryJson.readSongs(o.getJSONArray("liked").toString())
+            val lists = LibraryJson.readListsTolerant(o.getJSONArray("lists").toString())
+            val liked = LibraryJson.readSongsTolerant(o.getJSONArray("liked").toString())
             // Las copias de antes de poder seguir artistas no lo traen.
             val followed = FollowedJson.read(o.opt("followed")?.toString())
             require(!lists.damaged && !liked.damaged && !followed.damaged)
             fun set(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).mapTo(LinkedHashSet()) { a.getString(it) } }.orEmpty()
             LibraryCopy(o.getLong("at"), lists.value, liked.value, set("folders"), set("pinned"), set("flipped"),
-                LibraryJson.readSongs(o.optJSONArray("history")?.toString()).value, followed.value)
+                LibraryJson.readSongsTolerant(o.optJSONArray("history")?.toString()).value, followed.value)
         }.getOrNull()
     }
 }
@@ -73,20 +72,21 @@ data class LibraryRestore(val lists: List<LocalPlaylist>, val songs: Map<String,
     }
 }
 
-/** El JSON de las canciones y las listas, el mismo en los ajustes y en las copias. */
+/**
+ * El JSON de las canciones y las listas, el mismo en los ajustes y en las copias. Lo que escribe Oto lo lee [LibraryReader];
+ * lo demás, los «Tolerant»: con org.json y rescatando lo que se pueda.
+ */
 internal object LibraryJson {
     /** [damaged]: había algo que no se pudo leer; [value] es lo que sí. */
     data class Read<T>(val value: T, val damaged: Boolean, val unreadable: Boolean = false)
 
-    fun songs(list: List<Heard>) = JSONArray().apply {
-        list.forEach { put(JSONObject().put("id", it.id).put("t", it.title).put("a", it.artist).put("i", it.artwork).put("ai", it.artistId)) }
-    }
+    fun readSongs(raw: String?): Read<List<Heard>> =
+        raw?.let(LibraryReader::songs)?.let { Read(it, damaged = false) } ?: readSongsTolerant(raw)
 
-    fun lists(list: List<LocalPlaylist>) = JSONArray().apply {
-        list.forEach { put(JSONObject().put("id", it.id).put("n", it.name).put("s", songs(it.songs)).put("f", it.from).put("d", it.folder)) }
-    }
+    fun readLists(raw: String?): Read<List<LocalPlaylist>> =
+        raw?.let(LibraryReader::lists)?.let { Read(it, damaged = false) } ?: readListsTolerant(raw)
 
-    fun readSongs(raw: String?): Read<List<Heard>> {
+    fun readSongsTolerant(raw: String?): Read<List<Heard>> {
         if (raw == null) return Read(emptyList(), false)
         val a = runCatching { JSONArray(raw) }.getOrNull() ?: return Read(emptyList(), damaged = true, unreadable = true)
         return readSongs(a)
@@ -102,7 +102,7 @@ internal object LibraryJson {
         return Read(out, damaged = out.size != a.length())
     }
 
-    fun readLists(raw: String?): Read<List<LocalPlaylist>> {
+    fun readListsTolerant(raw: String?): Read<List<LocalPlaylist>> {
         if (raw == null) return Read(emptyList(), false)
         val a = runCatching { JSONArray(raw) }.getOrNull() ?: return Read(emptyList(), damaged = true, unreadable = true)
         var damaged = false
@@ -140,7 +140,20 @@ class LibraryVault(val dir: File, private val today: () -> LocalDate = LocalDate
         return runCatching { Entry(f, LocalDate.parse(date), l.toInt(), s.toInt(), k.toInt(), before.isNotEmpty()) }.getOrNull()
     }
 
-    fun read(file: File): LibraryCopy? = runCatching {
+    fun read(file: File): LibraryCopy? = readStreaming(file) ?: readTolerant(file)
+
+    /** Sin tener a la vez en memoria el archivo, su texto y su árbol. Null si algo no es como lo escribe Oto. */
+    private fun readStreaming(file: File): LibraryCopy? = runCatching {
+        file.inputStream().buffered(1 shl 16).use { input ->
+            input.mark(2)
+            val zipped = input.read() == 0x1f && input.read() == 0x8b
+            input.reset()
+            // Con este decodificador, un byte que no es UTF-8 es un error, no un «?» que pase por bueno.
+            LibraryReader.copy(InputStreamReader(if (zipped) GZIPInputStream(input, 1 shl 16) else input, Charsets.UTF_8.newDecoder()))
+        }
+    }.getOrNull()
+
+    private fun readTolerant(file: File): LibraryCopy? = runCatching {
         val bytes = file.readBytes()
         // Lo exportado va sin comprimir; lo automático, comprimido.
         val text = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) GZIPInputStream(bytes.inputStream()).use { it.readBytes() } else bytes
@@ -159,7 +172,7 @@ class LibraryVault(val dir: File, private val today: () -> LocalDate = LocalDate
         dir.mkdirs()
         val tag = if (before) "-antes-${copy.at}" else ""
         val out = File(dir, "oto-$date$tag.l${copy.lists.size}.c${copy.songs}.m${copy.liked.size}.json.gz")
-        writeAtomically(out) { f -> GZIPOutputStream(f.outputStream().buffered()).use { it.write(copy.encode().toByteArray()) } }
+        writeAtomically(out) { f -> OutputStreamWriter(GZIPOutputStream(f.outputStream().buffered()), Charsets.UTF_8).use { LibraryWriter.copy(copy, it) } }
         val all = entries()
         if (!before) all.filter { !it.before && it.date == date && it.file != out }.forEach { it.file.delete() }
         val keep = keepDates(all.filter { !it.before }.map { it.date })
