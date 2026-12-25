@@ -29,21 +29,23 @@ class ProfileVibeCacheTest {
         assertEquals(0, VibeAnalyzer.memoSize())
 
         // 20.000 entradas caben completas sin expulsión (sin thrashing).
+        // Reutilizamos 64 textos variando la duración para probar 20.000 claves en VibeAnalyzer
+        // sin llenar innecesariamente Matcher.NORMS en el proceso compartido de tests de CI.
         val firstPass = Array(20_000) { i ->
-            VibeAnalyzer.fromText("Song $i rock gym chill Artist ${i % 200}", 120 + (i % 240))
+            VibeAnalyzer.fromText("Song ${i % 64} rock gym chill Artist ${i % 16}", 120 + i)
         }
         assertEquals(20_000, VibeAnalyzer.memoSize())
 
         // Segunda pasada: resultados idénticos y sin expulsar nada.
         for (i in 0 until 20_000) {
-            val again = VibeAnalyzer.fromText("Song $i rock gym chill Artist ${i % 200}", 120 + (i % 240))
+            val again = VibeAnalyzer.fromText("Song ${i % 64} rock gym chill Artist ${i % 16}", 120 + i)
             assertEquals(firstPass[i], again)
         }
         assertEquals(20_000, VibeAnalyzer.memoSize())
 
         // Al superar MEMO_MAX, la caché se mantiene acotada (dos generaciones).
         for (i in 20_000 until 32_000) {
-            VibeAnalyzer.fromText("Extra $i lofi study Artist ${i % 150}", 200)
+            VibeAnalyzer.fromText("Extra ${i % 64} lofi study Artist ${i % 16}", 120 + i)
         }
         assertTrue(
             "Se esperaba memoSize <= ${VibeAnalyzer.MEMO_MAX}, pero fue ${VibeAnalyzer.memoSize()}",
