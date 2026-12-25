@@ -841,9 +841,19 @@ class Prefs(
         return d
     }
 
-    suspend fun linkedLibraryVersion(): List<Any?> {
+    /** Versión y estado usan el mismo par de preferencias. Con [previous] a null se releen ambos tras recuperar. */
+    internal suspend fun linkedLibraryIfChanged(previous: List<Any?>?): Pair<List<Any?>, io.github.iaguito22.oto.remote.LinkedLibraryState>? {
         val p = store.data.first()
-        val rawLists = lists.data.first()[PLAYLISTS]
+        val listPrefs = lists.data.first()
+        val version = linkedLibraryVersion(p, listPrefs)
+        if (version == previous) return null
+        return version to linkedLibrarySnapshot(p, listPrefs)
+    }
+
+    suspend fun linkedLibraryVersion(): List<Any?> = linkedLibraryVersion(store.data.first(), lists.data.first())
+
+    private fun linkedLibraryVersion(p: Preferences, listPrefs: Preferences): List<Any?> {
+        val rawLists = listPrefs[PLAYLISTS]
         val rawLiked = p[LIKED]
         val rawLikeChanges = p[LIKE_CHANGES]
         return listOf(
@@ -859,8 +869,10 @@ class Prefs(
     suspend fun linkedLibrarySnapshot(): io.github.iaguito22.oto.remote.LinkedLibraryState =
         linkedLibrarySnapshot(store.data.first())
 
-    private suspend fun linkedLibrarySnapshot(p: Preferences): io.github.iaguito22.oto.remote.LinkedLibraryState {
-        val listPrefs = lists.data.first()
+    private suspend fun linkedLibrarySnapshot(p: Preferences): io.github.iaguito22.oto.remote.LinkedLibraryState =
+        linkedLibrarySnapshot(p, lists.data.first())
+
+    private fun linkedLibrarySnapshot(p: Preferences, listPrefs: Preferences): io.github.iaguito22.oto.remote.LinkedLibraryState {
         val rawLists = listPrefs[PLAYLISTS]
         val rawLiked = p[LIKED]
         val decodedLists = listsRawCache?.takeIf { it.first === rawLists }?.second
