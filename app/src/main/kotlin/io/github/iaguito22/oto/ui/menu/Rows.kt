@@ -55,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -231,13 +232,34 @@ fun Art(url: String?, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
     )
 }
 
+/** Pulso común a ~30 fps para los esqueletos de carga, leído en fase de dibujo sin capa intermedia. */
+@Composable
+private fun rememberSkeletonAlpha(): MutableFloatState {
+    val active = LocalPlaying.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val alpha = remember { mutableFloatStateOf(0.75f) }
+    LaunchedEffect(active, lifecycle) {
+        if (!active) { alpha.floatValue = 0.75f; return@LaunchedEffect }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val start = withFrameNanos { it }
+            while (true) {
+                withSlowFrameNanos { now ->
+                    val cycle = ((now - start) / 1e6f) % 1800f
+                    val f = if (cycle < 900f) cycle / 900f else (1800f - cycle) / 900f
+                    alpha.floatValue = 0.5f + 0.5f * Motion.Standard.transform(f)
+                }
+            }
+        }
+    }
+    return alpha
+}
+
 /** Lo que ocupa el sitio de una lista mientras llega: bloques que respiran, sin girar nada. */
 @Composable
 fun Skeleton(rows: Int = 6, modifier: Modifier = Modifier) {
     val c = Oto.colors
-    val t = rememberInfiniteTransition(label = "skeleton")
-    val a = t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
-    Column(modifier.graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(Space.md)) {
+    val a = rememberSkeletonAlpha()
+    Column(modifier.graphicsLayer { alpha = a.floatValue; compositingStrategy = CompositingStrategy.ModulateAlpha }, verticalArrangement = Arrangement.spacedBy(Space.md)) {
         repeat(rows) { i ->
             Row(Modifier.padding(horizontal = Space.sm), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(44.dp).clip(RowShapeSm).background(c.field))
@@ -259,9 +281,8 @@ fun Skeleton(rows: Int = 6, modifier: Modifier = Modifier) {
 @Composable
 fun ShelfSkeleton(shelves: Int, modifier: Modifier = Modifier) {
     val c = Oto.colors
-    val t = rememberInfiniteTransition(label = "shelfSkeleton")
-    val a = t.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = Motion.Standard), RepeatMode.Reverse), label = "breath")
-    Column(modifier.graphicsLayer { alpha = a.value }) {
+    val a = rememberSkeletonAlpha()
+    Column(modifier.graphicsLayer { alpha = a.floatValue; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
         repeat(shelves) {
             // Como SectionTitle: 16 arriba, 8 abajo y una línea de 23.
             Box(Modifier.padding(start = Space.lg, top = Space.lg + 4.dp, bottom = Space.sm + 4.dp).height(15.dp).fillMaxWidth(0.42f).clip(CircleShape).background(c.field))

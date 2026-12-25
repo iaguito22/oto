@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
@@ -68,6 +69,14 @@ class MdxNetStemSeparator(
     }
     private val inferenceDispatcherLazy = lazy { inferenceExecutorLazy.value.asCoroutineDispatcher() }
     private val inferenceDispatcher get() = inferenceDispatcherLazy.value
+    private val stftExecutorLazy = lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "oto-stems-stft").apply {
+                isDaemon = true
+                priority = DjDsp.threadPriority
+            }
+        }
+    }
 
     @Volatile private var runner: OnnxTensorRunner? = null
     @Volatile private var runnerModelPath: String? = null
@@ -225,6 +234,7 @@ class MdxNetStemSeparator(
                                 it.nFft == nFft && it.hop == DEFAULT_HOP && it.dimF == dimF && it.dimT == dimT
                             } ?: ChunkScratch(nFft, DEFAULT_HOP, dimF, dimT, cachedWindow(nFft))
                             val startedNs = System.nanoTime()
+                            val pipeline = usePipelinedStft()
                             val result = try {
                                 separateWithRunner(
                                     stereoPcm = stereoPcm,
@@ -233,7 +243,8 @@ class MdxNetStemSeparator(
                                     isCancelled = { cancelled.get() || closed || activeJob?.isCancelled == true },
                                     scratch = scratch,
                                     onChunkProgress = onChunkProgress,
-                                    pipelineStft = usePipelinedStft(),
+                                    pipelineStft = pipeline,
+                                    pipelineExecutor = if (pipeline) stftExecutorLazy.value else null,
                                 )
                             } finally {
                                 // Soltar ~22 MB de scratch inmediatamente tras separar (recrearlo cuesta <1 ms).
@@ -322,6 +333,7 @@ class MdxNetStemSeparator(
         synchronized(cache) { cache.clear() }
         if (inferenceDispatcherLazy.isInitialized()) runCatching { inferenceDispatcherLazy.value.close() }
         if (inferenceExecutorLazy.isInitialized()) runCatching { inferenceExecutorLazy.value.shutdownNow() }
+        if (stftExecutorLazy.isInitialized()) runCatching { stftExecutorLazy.value.shutdownNow() }
     }
 
     /** Media móvil del coste por trozo; ventanas de menos de un trozo no cuentan (el relleno las encarece). */
@@ -444,6 +456,7 @@ class MdxNetStemSeparator(
             scratch: ChunkScratch? = null,
             onChunkProgress: ((done: Int, total: Int) -> Unit)? = null,
             pipelineStft: Boolean = false,
+            pipelineExecutor: ExecutorService? = null,
         ): SeparatedStems? {
             if (isCancelled()) return null
             val shape = runner.inputShape
@@ -573,7 +586,8 @@ class MdxNetStemSeparator(
                     var onnxOutBuf = FloatArray(specLen)
                     var stagedInBuf = FloatArray(specLen)
                     var stagedOutBuf = FloatArray(specLen)
-                    val helperExec = Executors.newSingleThreadExecutor { r ->
+                    val ownsExec = pipelineExecutor == null
+                    val helperExec = pipelineExecutor ?: Executors.newSingleThreadExecutor { r ->
                         Thread(r, "oto-stems-stft").apply {
                             isDaemon = true
                             priority = DjDsp.threadPriority
@@ -636,7 +650,7 @@ class MdxNetStemSeparator(
                         accumulateChunk(lastIdx, work.outL, work.outR)
                     } finally {
                         activeFuture?.cancel(true)
-                        helperExec.shutdownNow()
+                        if (ownsExec) helperExec.shutdownNow()
                     }
                 }
             }
