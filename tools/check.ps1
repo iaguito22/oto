@@ -19,12 +19,13 @@ if (-not $env:ANDROID_HOME) {
     if (Test-Path $sdk) { $env:ANDROID_HOME = (Resolve-Path $sdk).Path }
 }
 
-# Misma regla que tools/affected-tasks.sh (CI y check.sh): mantenerlas iguales.
-$shared = Want 'core/|innertube/|gradle/|gradlew|build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|tools/|\.github/workflows/ci\.yml'
+# Regla alineada con tools/affected-tasks.sh, afinada para core/composeUi/ y scripts de test en tools/.
+$shared = Want 'core/(?!composeUi/)|innertube/|gradle/|gradlew|build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|tools/(check\.|affected-tasks\.sh|ci-ffmpeg\.sh)|\.github/workflows/ci\.yml'
+$composeUi = Want 'core/composeUi/'
 $tasks = @()
 if ($shared) { $tasks += ":core:test" }
-if ($shared -or (Want 'desktopApp/')) { $tasks += ":desktopApp:test" }
-if ($shared -or (Want 'app/')) {
+if ($shared -or $composeUi -or (Want 'desktopApp/')) { $tasks += ":desktopApp:test" }
+if ($shared -or $composeUi -or (Want 'app/')) {
     if ($env:ANDROID_HOME) { $tasks += ":app:testDebugUnitTest" }
     else { Write-Warning "Sin ANDROID_HOME: se omiten los tests de :app (los pasa la CI)." }
 }
@@ -32,11 +33,20 @@ if ($shared -or (Want 'app/')) {
 if ($tasks.Count -eq 0) { Write-Host "Sin cambios en código Gradle: nada que probar."; exit 0 }
 $extra = @()
 if ($BuildDir) {
-    $init = Join-Path ([IO.Path]::GetTempPath()) "oto-builddir.gradle"
     $dir = [IO.Path]::GetFullPath($BuildDir).Replace('\', '/')
-    Set-Content -Encoding ascii $init "allprojects { layout.buildDirectory.set(new File('$dir/' + name)) }"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($dir))).Replace('-', '')).Substring(0, 12).ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+    $init = Join-Path ([IO.Path]::GetTempPath()) "oto-builddir-$hash.gradle"
+    $content = "allprojects { layout.buildDirectory.set(new File('$dir/' + name)) }"
+    if (-not (Test-Path $init) -or (Get-Content -Raw $init) -ne $content) {
+        Set-Content -Encoding ascii -NoNewline $init $content
+    }
     $extra = @("-I", $init)
 }
 Write-Host "Ejecutando: $($tasks -join ' ')"
-& .\gradlew.bat @extra @tasks --continue --offline --no-configuration-cache
+& .\gradlew.bat @extra @tasks --continue --offline
 exit $LASTEXITCODE
