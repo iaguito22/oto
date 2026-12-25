@@ -30,6 +30,7 @@ jobs:
         with:
           # Historia completa para comparar con la base del PR o del push.
           fetch-depth: 0
+          filter: blob:none
       - name: Módulos afectados
         id: tareas
         # Misma regla que tools/check: tools/affected-tasks.sh.
@@ -67,14 +68,14 @@ jobs:
         if: steps.tareas.outputs.tareas != ''
       # La versión y su suma están en el script: al cambiarlo, la caché se renueva sola.
       - name: FFmpeg guardado
-        if: steps.tareas.outputs.tareas != ''
+        if: contains(steps.tareas.outputs.tareas, ':desktopApp:test')
         id: ffmpeg
         uses: actions/cache@v4
         with:
           path: ~/ffmpeg-ci
           key: ffmpeg-${{ runner.os }}-${{ hashFiles('tools/ci-ffmpeg.sh') }}
       - name: Preparar FFmpeg
-        if: steps.tareas.outputs.tareas != ''
+        if: contains(steps.tareas.outputs.tareas, ':desktopApp:test')
         timeout-minutes: 15
         run: |
           bash tools/ci-ffmpeg.sh "$HOME/ffmpeg-ci"

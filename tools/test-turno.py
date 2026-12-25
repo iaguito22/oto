@@ -247,6 +247,42 @@ def varios_a_la_vez_nunca_dos_dentro(b):
     assert b.registro() == ["+", "-"] * 5, b.registro()
 
 
+def estado_no_reescribe_cola_sin_cambios(b):
+    a = b.tarea("compilar", "a", None)
+    cola = b.base / "turno/cola.json"
+    antes = time.time() - 60
+    os.utime(cola, (antes, antes))
+    mtime_antes = cola.stat().st_mtime_ns
+    assert "a (compilar" in b.estado()
+    assert "a (compilar" in b.estado()
+    assert cola.stat().st_mtime_ns == mtime_antes, "cola.json se reescribió sin cambios"
+    b.acaban(a)
+
+
+def poda_trabajos_viejos_y_conserva_recientes(b):
+    raiz = b.base / "turno/trabajos"
+    raiz.mkdir(parents=True, exist_ok=True)
+    hace_10d = time.time() - 10 * 24 * 3600
+    for i in range(55):
+        t = raiz / f"viejo-{i:02d}"
+        t.mkdir()
+        (t / "ficha.json").write_text(json.dumps({"id": t.name, "quien": "x", "lanzado": hace_10d + i, "fin": hace_10d + i, "codigo": 0}), "utf-8")
+    pendiente = raiz / "pendiente-viejo"
+    pendiente.mkdir()
+    (pendiente / "ficha.json").write_text(json.dumps({"id": pendiente.name, "quien": "x", "lanzado": hace_10d, "fin": None, "codigo": None}), "utf-8")
+    sesion, trabajo = b.suelto("compilar", "poda", b.apunta("poda", 0.1))
+    matar_sesion(sesion)
+    assert b.resultado(trabajo, "--esperar")[1] == 0
+    restantes = {p.name for p in raiz.iterdir() if p.is_dir()}
+    for i in range(5):
+        assert f"viejo-{i:02d}" not in restantes, f"viejo-{i:02d} debía haberse podado"
+    for i in range(5, 55):
+        assert f"viejo-{i:02d}" in restantes, f"viejo-{i:02d} debía conservarse (últimos 50)"
+    assert "pendiente-viejo" in restantes, "un trabajo sin fin no debe podarse"
+    assert trabajo in restantes
+    b.acaban()
+
+
 pruebas = [f for n, f in list(globals().items()) if callable(f) and n not in ("Banco", "ThreadPoolExecutor", "Path", "matar_sesion")]
 with ThreadPoolExecutor(len(pruebas)) as hilos:
     fallos = 0

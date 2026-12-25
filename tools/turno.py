@@ -35,7 +35,16 @@ ESPERA_MIN, TOPE_MIN = 12 * 60, 60
 PENDIENTE, PERDIDO, PASADO_DE_TOPE = 75, 76, 124  # códigos de salida propios
 # Segundos que se suman a la hora de llegada para ordenar la cola.
 PRIORIDADES = {"alta": 0, "normal": 30 * 60, "baja": 90 * 60}
+TRABAJOS_MAX_EDAD_S = 7 * 24 * 3600
+TRABAJOS_CONSERVAR = 50
 WINDOWS = os.name == "nt"
+if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
+    _NTDLL = ctypes.WinDLL("ntdll")
 
 
 def carpeta():
@@ -57,20 +66,16 @@ def nacido(pid):
             return None if campos[0] == "Z" else campos[19]
         except OSError:
             return None
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.WinDLL("kernel32")
-    k.OpenProcess.restype = wintypes.HANDLE
-    h = wintypes.HANDLE(k.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    h = wintypes.HANDLE(_KERNEL32.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
     try:
         t = [wintypes.FILETIME() for _ in range(4)]
-        if not k.GetProcessTimes(h, *map(ctypes.byref, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
+        if not _KERNEL32.GetProcessTimes(h, *map(ctypes.byref, t)) or t[1].dwHighDateTime:  # t[1]: hora de salida
             return None
         return str(t[0].dwHighDateTime << 32 | t[0].dwLowDateTime)
     finally:
-        k.CloseHandle(h)
+        _KERNEL32.CloseHandle(h)
 
 
 class Turno:
@@ -96,9 +101,12 @@ class Turno:
                 fcntl.flock(f, fcntl.LOCK_EX)
             datos = self.dir / "cola.json"
             try:
-                antes = json.loads(datos.read_text("utf-8"))
+                raw_antes = datos.read_text("utf-8")
+                antes = json.loads(raw_antes)
             except (OSError, ValueError):
+                raw_antes = None
                 antes = []
+            antes_json = json.dumps(antes, ensure_ascii=False, indent=1)
             lista = [e for e in antes if self.vivo(e)]
             for e in antes:
                 if e not in lista:
@@ -110,9 +118,11 @@ class Turno:
             finally:
                 if not any(e["desde"] for e in lista) and self.es_mio():
                     self.borrar_candado()
-                tmp = datos.with_suffix(".tmp")
-                tmp.write_text(json.dumps(lista, ensure_ascii=False, indent=1), "utf-8")
-                os.replace(tmp, datos)
+                despues_json = json.dumps(lista, ensure_ascii=False, indent=1)
+                if despues_json != antes_json or (raw_antes is None and lista):
+                    tmp = datos.with_suffix(".tmp")
+                    tmp.write_text(despues_json, "utf-8")
+                    os.replace(tmp, datos)
                 if WINDOWS:
                     f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
@@ -261,16 +271,13 @@ class Arbol:
         if not WINDOWS:
             self.hijo = subprocess.Popen(comando, start_new_session=True, **opciones)
             return
-        import ctypes
-        from ctypes import wintypes
-        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.k.CreateJobObjectW.restype = wintypes.HANDLE
+        self.k = _KERNEL32
         self.grupo = wintypes.HANDLE(self.k.CreateJobObjectW(None, None))
         # Nace parada y entra en el grupo antes de poder lanzar a nadie.
         self.hijo = subprocess.Popen(comando, creationflags=0x4, **opciones)
         h = wintypes.HANDLE(int(self.hijo._handle))
         self.agrupado = bool(self.k.AssignProcessToJobObject(self.grupo, h))
-        ctypes.WinDLL("ntdll").NtResumeProcess(h)
+        _NTDLL.NtResumeProcess(h)
 
     def parar(self):
         if not WINDOWS:
@@ -349,9 +356,33 @@ exit $r.ReturnValue"""
         sys.exit(f"No se pudo lanzar suelto (código {r.returncode}) {r.stderr.strip()}")
 
 
+def podar_trabajos(turno, max_edad_s=TRABAJOS_MAX_EDAD_S, conservar=TRABAJOS_CONSERVAR):
+    """Borra trabajos acabados de hace más de 7 días, conservando siempre los últimos 50."""
+    raiz = turno.dir / "trabajos"
+    if not raiz.exists():
+        return
+    ahora = time.time()
+    acabados = []
+    for ficha_path in raiz.glob("*/ficha.json"):
+        try:
+            ficha = json.loads(ficha_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        fin = ficha.get("fin")
+        if fin:
+            acabados.append((fin, ficha_path.parent))
+    if len(acabados) <= conservar:
+        return
+    acabados.sort(key=lambda par: par[0])
+    for fin, carpeta_trabajo in acabados[:-conservar]:
+        if ahora - fin > max_edad_s:
+            shutil.rmtree(carpeta_trabajo, ignore_errors=True)
+
+
 def soltar_trabajo(turno, args, comando):
     if not shutil.which(comando[0]):
         sys.exit(f"No encuentro «{comando[0]}»")
+    podar_trabajos(turno)
     nombre = f"{re.sub(r'[^A-Za-z0-9_-]', '_', args.quien)}-{time.strftime('%d-%H%M%S')}-{os.getpid()}"
     t = turno.dir / "trabajos" / nombre
     t.mkdir(parents=True)
