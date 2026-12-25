@@ -26,7 +26,7 @@ import kotlin.math.abs
  * canción que sale de verdad por la salida ([SweepProbe]), antes y después del empalme y al pausar.
  */
 class BridgePositionTest {
-    private class Sample(val output: FakeOutput, val frame: Int, val shownMs: Long, val incoming: Boolean, val bridge: Boolean)
+    private class Sample(val output: FakeOutput, val frame: Int, val shownMs: Long, val incoming: Boolean, val bridge: Boolean, val fresh: Boolean)
 
     private fun FakeOutput.pcm(): FloatArray {
         val b = recorded!!.toByteArray()
@@ -65,10 +65,22 @@ class BridgePositionTest {
                     if (failed.isCompleted) failed.await()
                     val incoming = switched
                     val out = outputs.lastOrNull() ?: run { delay(5); continue }
-                    val shown = engine.currentPositionMs()
+                    // Se mide justo cuando el motor apunta su posición. En un equipo cargado su hilo puede pararse un rato
+                    // mientras esta salida sigue: ahí no se sabe qué sonaba al apuntarla, y la muestra no vale.
+                    val before = engine.currentPositionMs()
+                    val giveUp = System.nanoTime() + 100_000_000L
+                    var from: Long
+                    var shown: Long
+                    do {
+                        from = out.heardFrames
+                        Thread.sleep(1)
+                        shown = engine.currentPositionMs()
+                    } while (shown == before && System.nanoTime() < giveUp)
+                    val heard = out.heardFrames
+                    val fresh = shown != before && heard - from <= FRESH_FRAMES
                     val es = engine.state.value
                     if (es.playing && !es.buffering && out.isRunning && incoming == switched)
-                        samples += Sample(out, out.heardFrames.toInt(), shown, incoming, engine.isBridgeHeard)
+                        samples += Sample(out, heard.toInt(), shown, incoming, engine.isBridgeHeard, fresh)
                     if (pauseAtBMs != null && !paused && incoming && shown >= pauseAtBMs) {
                         paused = true
                         engine.pause()
@@ -94,7 +106,8 @@ class BridgePositionTest {
     private fun check(name: String, samples: List<Sample>, stretched: Boolean) {
         val pcm = samples.map { it.output }.distinct().associateWith { it.pcm() }
         for ((part, group) in samples.groupBy { if (!it.incoming) "A" else if (it.bridge) "B en la mezcla" else "B después" }) {
-            val errors = group.mapNotNull { s ->
+            // Las que no valen cuentan como no medidas: si el motor deja de apuntar su posición, faltan más de la mitad.
+            val errors = group.filter { it.fresh }.mapNotNull { s ->
                 val real = SweepProbe.songMsAt(pcm.getValue(s.output), s.frame, if (s.incoming) SweepProbe.B_HZ else SweepProbe.A_HZ, 50_000.0)
                 real?.let { s.shownMs - it }
             }.let { if (stretched) SweepProbe.steady(it, side = 6) else it }.map(::abs)
@@ -111,6 +124,11 @@ class BridgePositionTest {
         tempoMatchRatio = 1.06, outgoingTempoRatio = 0.97, bpmA = 124.0, bpmB = 113.5, echoDelayMs = 483.8,
         incomingGainMatch = 1f, beatAligned = true, kickShiftRangeMs = -10L..10L,
     )
+
+    private companion object {
+        /** 25 ms de canción: la mitad del margen. */
+        const val FRESH_FRAMES = 1_200L
+    }
 
     @Test fun stretched() = check("estirada", play(spec), stretched = true)
     @Test fun atOwnTempo() = check("a 1×", play(spec.copy(tempoMatchRatio = 1.0, outgoingTempoRatio = 1.0)), stretched = false)
