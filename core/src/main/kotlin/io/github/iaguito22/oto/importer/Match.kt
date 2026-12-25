@@ -18,7 +18,7 @@ data class SourceTrack(val title: String, val artists: List<String>, val duratio
  * La misma canción aunque llegue con otro id: «Canción (Official Video)» de «Artista» y «Canción» de «Artista, Otro».
  * La radio y la búsqueda la usan para no repetir.
  */
-fun songKey(title: String, artist: String): String = Matcher.memo(KEYS, title + '\u0000' + artist) {
+fun songKey(title: String, artist: String): String = KEYS.getOrPut(title + '\u0000' + artist) {
     val a = Matcher.norm(artist.substringBefore(',').substringBefore(" & "))
     var t = title.replace(VIDEO_TAGS, "")
     // Los vídeos suelen llamarse «Artista - Canción».
@@ -27,7 +27,64 @@ fun songKey(title: String, artist: String): String = Matcher.memo(KEYS, title + 
     Matcher.norm(t) + "|" + a
 }
 
-private val KEYS = ConcurrentHashMap<String, String>()
+private val KEYS = BoundedMemo(CACHE_MAX)
+
+private const val CACHE_MAX = 100_000
+
+/**
+ * Caché acotada de dos generaciones (sin vaciado total): al llenarse [current] pasa a [previous]
+ * y solo se descarta la generación más vieja. Las claves que se vuelven a usar se promueven a
+ * [current], así que al superar el tope nunca se pierde todo el trabajo de golpe.
+ * Capacidad inicial por defecto en [ConcurrentHashMap] para no reservar memoria en bibliotecas pequeñas.
+ */
+internal class BoundedMemo(val maxEntries: Int) {
+    private val half = (maxEntries / 2).coerceAtLeast(1)
+    private val lock = Any()
+    @Volatile private var current = ConcurrentHashMap<String, String>()
+    @Volatile private var previous = ConcurrentHashMap<String, String>()
+
+    internal val size: Int
+        get() = current.size + previous.size
+
+    internal inline fun getOrPut(key: String, compute: () -> String): String {
+        val cur = current
+        cur[key]?.let { return it }
+        val prev = previous
+        prev[key]?.let {
+            // Si [current] aún tiene sitio, promovemos la clave; si está lleno, no rotamos aquí
+            // para no expulsar el resto de [previous] durante un recorrido secuencial.
+            if (cur.size < half) cur[key] = it
+            return it
+        }
+        val v = compute()
+        put(key, v)
+        return v
+    }
+
+    internal fun put(key: String, value: String) {
+        val cur = current
+        if (cur.size >= half) {
+            synchronized(lock) {
+                if (current.size >= half) {
+                    previous = current
+                    current = ConcurrentHashMap()
+                }
+                current[key] = value
+                return
+            }
+        }
+        cur[key] = value
+    }
+
+    internal fun containsKey(key: String): Boolean = current.containsKey(key) || previous.containsKey(key)
+
+    internal fun clear() {
+        synchronized(lock) {
+            current = ConcurrentHashMap()
+            previous = ConcurrentHashMap()
+        }
+    }
+}
 
 private val VIDEO_TAGS = Regex("""\s*[(\[][^)\]]*\b(official|oficial|video|vídeo|audio|lyrics?|letra|visuali[sz]er|mv)\b[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
 
@@ -107,7 +164,7 @@ object Matcher {
         .replace(FEAT_PAREN, " ")
         .replace(FEAT_TAIL, " ")
 
-    fun norm(s: String): String = memo(NORMS, s) {
+    fun norm(s: String): String = NORMS.getOrPut(s) {
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
             .replace(MARKS, "")
             .replace("&", " and ")
@@ -115,21 +172,7 @@ object Matcher {
             .trim()
     }
 
-    /**
-     * Lo ya calculado, de memoria. Tus listas repiten mucho los mismos artistas y canciones, y el DJ, las listas
-     * hechas con lo tuyo y la búsqueda las recorren enteras cada vez: sin esto, normalizar era casi todo su tiempo.
-     * Con tope: al llenarse se vacía.
-     */
-    internal inline fun memo(cache: ConcurrentHashMap<String, String>, key: String, compute: () -> String): String {
-        cache[key]?.let { return it }
-        val v = compute()
-        if (cache.size >= CACHE_MAX) cache.clear()
-        cache[key] = v
-        return v
-    }
-
-    private val NORMS = ConcurrentHashMap<String, String>()
-    private const val CACHE_MAX = 10_000
+    private val NORMS = BoundedMemo(CACHE_MAX)
 
     private fun words(s: String): Set<String> = norm(s).split(' ').filter { it.isNotEmpty() && !(it.length == 4 && it.all(Char::isDigit)) }.toSet()
 
