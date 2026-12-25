@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.*
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.desktop.playback.*
@@ -28,6 +27,24 @@ import io.github.iaguito22.oto.ui.menu.*
 import io.github.iaguito22.oto.ui.rememberSearchView
 import io.github.iaguito22.oto.ui.searchTouch
 import kotlinx.coroutines.launch
+
+internal suspend fun playSearchResult(
+    item: YTItem,
+    menu: MenuController,
+    playAll: (List<SongItem>, Int?, YTItem?) -> Unit,
+    append: (String, List<SongItem>) -> Unit,
+    more: suspend (ArtistItem, List<SongItem>, List<AlbumItem>) -> List<SongItem> = ArtistTracks::more,
+) {
+    val page = menu.loadForPlayback(item)
+    val songs = page.songs.orEmpty()
+    if (songs.isEmpty()) return
+    playAll(songs, null, item)
+    if (item is ArtistItem) {
+        val artist = page.rawArtist ?: return
+        val albums = page.shelves.flatMap { it.items }.filterIsInstance<AlbumItem>()
+        append(item.id, more(artist, songs, albums))
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,14 +65,7 @@ internal fun SearchSpace(state:MenuState,lists:List<LocalPlaylist>,currentId:Str
         if(loading!=null)return
         loading=item.id
         scope.launch {
-            val songs=menu.songsOf(item)
-            if(!songs.isNullOrEmpty()) {
-                player.playAll(songs,null,item)
-                if(item is ArtistItem) {
-                    val artist=YouTube.artist(item.id).getOrNull()
-                    if(artist!=null)player.appendArtistTracks(item.id,ArtistTracks.more(artist.artist,songs,artist.sections.flatMap{it.items}.filterIsInstance<AlbumItem>()))
-                }
-            }
+            playSearchResult(item, menu, player::playAll, player::appendArtistTracks)
             loading=null
         }
     }
