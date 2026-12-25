@@ -56,6 +56,7 @@
 ## Importar de Spotify
 
 - «No existe» (la búsqueda contesta que no está) no es «falló la conexión». Lo segundo deja la lista en `ImportState.Done.failed`, no reemplaza una que ya tenías (solo añade) y `Importer.retry()` busca únicamente lo que faltó.
+- Cada escritura rehace la biblioteca entera: `runSpotify` guarda aparte y junta en la siguiente las listas que acaban durante una. Al detener, se guarda lo que ya estaba listo. `ImporterSavingTest`.
 
 ## Letras de otra versión (#16, 22/12)
 

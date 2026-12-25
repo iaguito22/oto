@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 /** De dónde viene la importación en curso o terminada. */
@@ -100,6 +102,7 @@ fun importFailure(s: ImportState.Done): String {
  *   agrupa escrituras rápidas a DataStore para no reserializar el JSON decenas de veces por segundo.
  * - Spotify: consulta primero la biblioteca local de Oto (0 ms, sin red), deduplica canciones repetidas entre listas
  *   con single-flight ([Deferred] compartido) y mantiene [PARALLEL_SEARCH] búsquedas activas sin frenar entre listas.
+ *   Las listas que acaban mientras se guarda otra van juntas en la escritura siguiente.
  */
 class Importer(
     private val prefs: Prefs,
@@ -301,7 +304,9 @@ class Importer(
      * 2. Deduplica por clave con single-flight ([inflight]) para no buscar dos veces la misma canción aunque esté
      *    repetida en varias listas.
      * 3. Lanza las búsquedas en orden de lista a través de un semáforo común ([PARALLEL_SEARCH]) para que nunca queden
-     *    trabajadores ociosos esperando a la última canción lenta de una lista, guardando cada lista en cuanto acaba.
+     *    trabajadores ociosos esperando a la última canción lenta de una lista.
+     * 4. Guarda aparte, sin esperas: cada escritura rehace la biblioteca entera, así que se lleva todas las listas que
+     *    hayan acabado mientras tanto. Sin guardar queda, como mucho, lo que acabe durante una escritura.
      */
     private suspend fun runSpotify(lists: List<SourceList>, startedAt: Long, source: ImportSource, merge: Boolean) {
         val total = lists.sumOf { it.tracks.size }
@@ -312,6 +317,8 @@ class Importer(
         var songs = 0
         var saved = 0
         var savedListsCount = 0
+        val ready = ConcurrentLinkedQueue<ReadyList>()
+        val unsaved = ArrayList<SourceList>()
         val gate = Semaphore(PARALLEL_SEARCH)
         val local = buildLocalIndex()
         val had = runCatching { prefs.storedPlaylists() }.getOrNull().orEmpty().mapNotNullTo(HashSet()) { it.from }
@@ -328,8 +335,37 @@ class Importer(
             source = source,
         )
 
+        suspend fun save(batch: List<ReadyList>) {
+            try {
+                if (batch[0].playlist == null) prefs.addLikedAll(batch.flatMap { it.songs })
+                else prefs.importPlaylists(batch.mapNotNull { it.playlist }, merge = batch[0].merge)
+                savedListsCount += batch.size
+                songs += batch.sumOf { it.songs.size }
+            } catch (e: java.io.IOException) {
+                // De una en una, para que un fallo suelto no deje fuera a las demás.
+                if (batch.size > 1) return batch.forEach { save(listOf(it)) }
+                Timber.w(e, "No se pudo guardar la lista importada")
+                unsaved += batch[0].source
+            }
+        }
+
+        // Aunque se cancele, lo que ya está listo se guarda.
+        suspend fun saveReady() = withContext(NonCancellable) {
+            while (true) {
+                val batch = arrayListOf(ready.poll() ?: break)
+                // Solo las seguidas del mismo tipo: así se aplican en el mismo orden que de una en una.
+                while (ready.peek()?.sameKind(batch[0]) == true) batch += ready.poll()
+                save(batch)
+                _state.update { s -> if (s is ImportState.Running) s.copy(savedLists = savedListsCount) else s }
+            }
+        }
+
+        fun allFailed() = lists.filter { it in failed || it in unsaved }
+
         try {
             coroutineScope {
+                val wake = Channel<Unit>(Channel.CONFLATED)
+                launch { for (w in wake) saveReady() }
                 val doneCount = AtomicInteger(0)
                 val missingCount = AtomicInteger(0)
                 val unreachableCount = AtomicInteger(0)
@@ -410,41 +446,31 @@ class Importer(
                     val replace = !merge && pending == 0
                     if (pending > 0 && !merge && !l.liked && l.id in had) kept += l.name
                     val ok = resolved.mapNotNull { it.getOrNull() }.distinctBy { it.id }
-                    if (ok.isNotEmpty()) withContext(NonCancellable) {
-                        try {
-                            if (l.liked) {
-                                prefs.addLikedAll(ok)
-                            } else {
-                                prefs.importPlaylists(listOf(ImportedPlaylist(l.id, l.name, ok, saved++, l.folder, completing = l.id in createdHere && l.id in had)), merge = !replace)
-                            }
-                            savedListsCount++
-                            songs += ok.size
-                        } catch (e: java.io.IOException) {
-                            Timber.w(e, "No se pudo guardar la lista importada")
-                            if (l !in failed) failed += l
-                        }
-                    }
-                    _state.update { s ->
-                        if (s is ImportState.Running) s.copy(savedLists = savedListsCount) else s
+                    if (ok.isNotEmpty()) {
+                        val playlist = if (l.liked) null else ImportedPlaylist(l.id, l.name, ok, saved++, l.folder, completing = l.id in createdHere && l.id in had)
+                        ready += ReadyList(l, ok, playlist, merge = !replace)
+                        wake.trySend(Unit)
                     }
                 }
+                wake.close()
             }
             _state.value = ImportState.Done(
                 lists = savedListsCount,
                 songs = songs,
                 missing = missing,
-                failed = failed,
+                failed = allFailed(),
                 unreachable = unreachable,
                 kept = kept,
                 source = source,
                 elapsedMs = System.currentTimeMillis() - startedAt,
             )
         } catch (e: CancellationException) {
+            saveReady()
             _state.value = ImportState.Done(
                 lists = savedListsCount,
                 songs = songs,
                 missing = missing,
-                failed = failed,
+                failed = allFailed(),
                 unreachable = unreachable,
                 kept = kept,
                 stopped = true,
@@ -453,6 +479,11 @@ class Importer(
             )
             throw e
         }
+    }
+
+    /** Una lista ya resuelta, a la espera de guardarse. [playlist] null: son Me gusta. */
+    private class ReadyList(val source: SourceList, val songs: List<Heard>, val playlist: ImportedPlaylist?, val merge: Boolean) {
+        fun sameKind(o: ReadyList) = (playlist == null) == (o.playlist == null) && merge == o.merge
     }
 
     private sealed interface TrackSlot {
