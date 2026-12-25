@@ -279,11 +279,21 @@ private val SKELETON_WIDTHS = floatArrayOf(.72f, .94f, .58f, .84f, .65f)
 private val SKELETON_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
 
 @Composable private fun LyricsSkeleton() {
-    val pulse = rememberInfiniteTransition(label = "lyricsLoading")
-    val alpha = pulse.animateFloat(.07f, .19f, infiniteRepeatable(tween(1050, easing = EaseInOut), RepeatMode.Reverse), label = "lyricsLoadingAlpha")
+    val drawing = LocalWindowDrawing.current
+    val alpha = remember { mutableFloatStateOf(.13f) }
+    LaunchedEffect(drawing) {
+        if (!drawing) { alpha.floatValue = .13f; return@LaunchedEffect }
+        val t0 = System.nanoTime()
+        while (true) {
+            val sec = (System.nanoTime() - t0) / 1_000_000_000.0
+            val wave = (0.5 - 0.5 * cos(sec * PI / 1.05)).toFloat()
+            alpha.floatValue = .07f + .12f * wave
+            awaitUiTick()
+        }
+    }
     Column(Modifier.fillMaxSize().padding(start = 20.dp, top = 48.dp, end = 20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         for (width in SKELETON_WIDTHS) {
-            Box(Modifier.fillMaxWidth(width).height(23.dp).graphicsLayer { this.alpha = alpha.value }.clip(SKELETON_SHAPE).background(Color.White))
+            Box(Modifier.fillMaxWidth(width).height(23.dp).graphicsLayer { this.alpha = alpha.floatValue }.clip(SKELETON_SHAPE).background(Color.White))
         }
     }
 }

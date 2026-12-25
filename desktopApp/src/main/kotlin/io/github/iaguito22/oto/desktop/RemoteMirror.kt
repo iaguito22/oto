@@ -50,10 +50,13 @@ internal class RemoteMirror(remote: StateFlow<JSONObject?>, local: StateFlow<Now
                 if (stateMutable.value == null) stateMutable.first { it != null }
                 val c = clock
                 positionMutable.value = c.now()
-                delay(if (c.running) 100 else 1000)
+                delay(if (RamSaver.isHidden) 1500L else if (c.running) 250L else 1000L)
             }
         }
     }
+
+    /** Posición extrapolada exacta bajo demanda sin esperar al siguiente sondeo. */
+    fun currentPositionMs(): Long = clock.now()
 
     /** Tras un salto en la barra, sin esperar a la siguiente actualización del móvil. */
     fun jump(ms: Long) { clock = clock.copy(base = ms, at = System.nanoTime() / 1_000_000); positionMutable.value = clock.now() }
@@ -76,6 +79,7 @@ internal class RemoteMirror(remote: StateFlow<JSONObject?>, local: StateFlow<Now
         stateMutable.value = parse(state)
         val now = stateMutable.value!!.now
         clock = Clock(state.optLong("position").coerceAtLeast(0), System.nanoTime() / 1_000_000, now.playing && !now.buffering, now.durationMs)
+        positionMutable.value = clock.now()
     }
 
     companion object {

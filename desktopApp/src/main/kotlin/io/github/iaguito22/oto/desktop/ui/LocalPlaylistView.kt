@@ -87,7 +87,7 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     LazyColumn(Modifier.fillMaxSize(),state=scroll,contentPadding=PaddingValues(bottom=28.dp+LocalFloatingDockInset.current),verticalArrangement=Arrangement.spacedBy(4.dp)) {
         item(key="header") {
             val glow = if (coverGlow) Modifier.playlistCoverGlow(palette.primary) else Modifier
-            CollectionHeader(list.name,{PlaylistMosaic(list,palette.primary,Modifier.size(140.dp).then(glow))}) {
+            CollectionHeader(list.name,{PlaylistMosaic(list,palette.primary,Modifier.size(140.dp).then(glow),sizeHint=140.dp)}) {
                 PlaylistSubtitle(list.songs, downloaded, downloads)
                 if(list.songs.isNotEmpty()) CollectionActions(player,list.id,palette.primary,onPlay={play(null)})
             }

@@ -347,7 +347,7 @@ private fun DjSearchingGenres(accent: Color) {
             while (true) {
                 val sec = (System.nanoTime() - t0) / 1_000_000_000.0
                 dotAlpha.floatValue = (0.65 + 0.35 * kotlin.math.sin(sec * kotlin.math.PI / 0.8)).toFloat()
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(80L) }
+                awaitUiTick()
             }
         }
         Box(Modifier.size(8.dp).graphicsLayer { alpha = dotAlpha.floatValue }.clip(CircleShape).background(accent))
@@ -380,11 +380,11 @@ internal fun DjVinylDesktop(size: Dp, accent: Color, spinning: Boolean, modifier
         if (!activeSpin) return@LaunchedEffect
         var last = System.nanoTime()
         while (true) {
+            awaitUiTick()
             val now = System.nanoTime()
             val dtSec = ((now - last) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.2f)
             last = now
             angle.floatValue = (angle.floatValue + dtSec * 26f) % 360f
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(33L) }
         }
     }
 
