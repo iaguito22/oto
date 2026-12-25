@@ -60,7 +60,10 @@ class CardHoverTest {
             for ((i, name) in listOf("dj", "me-gusta", "carpeta", "vacia").withIndex()) {
                 val left = 20 + 185 * i
                 s.sendPointerEvent(PointerEventType.Move, Offset(left + 80f, 100f))
-                val on = s.pass(900); on.save("hover-$name")
+                // El aviso del ratón llega por otro hilo: con la máquina cargada puede tardar más que los 900 ms dibujados.
+                var on = s.pass(900); var tries = 0
+                while (on.luma(left + 80, 184) >= rest.luma(5, 184) - 2 && tries++ < 20) { Thread.sleep(50); on = s.pass(900) }
+                on.save("hover-$name")
                 // Esquinas y bordes de la portada, fuera del dibujo del centro.
                 for ((x, y) in listOf(12 to 30, 28 to 30, 137 to 30, 153 to 30, 12 to 165, 153 to 165)) {
                     val was = rest.luma(left + x, y); val now = on.luma(left + x, y)

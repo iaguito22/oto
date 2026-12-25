@@ -64,11 +64,15 @@ class BridgePositionTest {
                 while (engine.currentPositionMs() < bridge.endBTrackMs + 3_000 || !completed) {
                     if (failed.isCompleted) failed.await()
                     val incoming = switched
+                    val readAt = System.nanoTime()
                     val out = outputs.lastOrNull() ?: run { delay(5); continue }
                     val shown = engine.currentPositionMs()
                     val es = engine.state.value
-                    if (es.playing && !es.buffering && out.isRunning && incoming == switched)
-                        samples += Sample(out, out.heardFrames.toInt(), shown, incoming, engine.isBridgeHeard)
+                    val heard = out.heardFrames.toInt()
+                    // Si el sistema para este hilo entre las dos lecturas, la diferencia es suya y no del motor.
+                    val together = System.nanoTime() - readAt < 10_000_000L
+                    if (together && es.playing && !es.buffering && out.isRunning && incoming == switched)
+                        samples += Sample(out, heard, shown, incoming, engine.isBridgeHeard)
                     if (pauseAtBMs != null && !paused && incoming && shown >= pauseAtBMs) {
                         paused = true
                         engine.pause()
