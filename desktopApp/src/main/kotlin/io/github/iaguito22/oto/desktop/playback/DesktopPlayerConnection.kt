@@ -120,6 +120,11 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
 
+internal suspend fun Prefs.desktopStreamTier(): Tier {
+    val (quality, dataSaver) = qualityAndDataSaver()
+    return if (dataSaver && quality != QualityMode.Max) Tier.Low else Tier.High
+}
+
 /**
  * Implementación de [OtoPlayer] para Linux y Windows.
  * Comparte al 100% la lógica de negocio de `:core`:
@@ -1271,7 +1276,7 @@ class DesktopPlayerConnection(
                 }
             } else null
             val initialPos = nextSeg?.startMs ?: 0L
-            val tier = if (prefs.dataSaver.first() && prefs.quality.first() != QualityMode.Max) Tier.Low else Tier.High
+            val tier = prefs.desktopStreamTier()
             val source = audioSource(next.id, tier).getOrThrow()
             val quality: Quality?
             val gain: Float
@@ -4086,9 +4091,7 @@ class DesktopPlayerConnection(
         } else null
 
         resolveJob = scope.launch {
-            val dataSaver = prefs.dataSaver.first()
-            val qualityMode = prefs.quality.first()
-            val tier = if (dataSaver && qualityMode != QualityMode.Max) Tier.Low else Tier.High
+            val tier = prefs.desktopStreamTier()
 
             _state.value = playingNow(song, playing = playWhenReady, buffering = true, durationMs = durGuess)
             prefs.addHeard(song.toHeard())
