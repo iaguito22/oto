@@ -34,52 +34,58 @@ class LibrarySafetyTest {
 
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
 
-
-            afterRead = null
-            listOf(initial, unchanged, changed, recovered, stable))
-            lists.reads = 0
-            main.reads = 0
+    private class CountedStore(private val source: DataStore<Preferences>) : DataStore<Preferences> by source {
+        var reads = 0
+        var afterRead: (suspend () -> Unit)? = null
+        // Contar las consultas directas, sin sumar emisiones de los flujos compartidos de Prefs.
+        override val data: Flow<Preferences> get() {
             reads++
+            val action = afterRead ?: return source.data
+            afterRead = null
+            return source.data.onEach { action() }
+        }
+    }
+
+    @Test fun lecturasPorCapturaYTrasRecuperar() = runBlocking {
+        val main = CountedStore(store("main"))
+        val lists = CountedStore(store("lists"))
+        val prefs = Prefs(main, lists)
+        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
+        suspend fun capture(): Pair<Int, Int> {
+            main.reads = 0
+            lists.reads = 0
             replica.export()
             return main.reads to lists.reads
-            return source.data.onEach { action() }
-            val action = afterRead ?: return source.data
-        // Contar las consultas directas, sin sumar emisiones de los flujos compartidos de Prefs.
-        assertEquals("7", state.likes.single().id)
-        assertEquals("Antes", replica.export().getJSONObject(key).getString("v"))
-        assertEquals("Después", replica.export().getJSONObject(key).getString("v"))
-        assertEquals("Otra", state.lists.single().name)
-        assertEquals(listOf(1 to 1, 1 to 1, 1 to 1, 2 to 2, 1 to 1),
-        lists.afterRead = { prefs.renamePlaylist(id, "Después") }
+        }
+        val id = prefs.createPlaylist("Una")
+        prefs.setLiked(song("7"), true)
+        val initial = capture()
+        val unchanged = capture()
+        prefs.renamePlaylist(id, "Otra")
+        val changed = capture()
         lists.edit { it.remove(playlistsKey) }
         main.edit { it.remove(likedKey) }
-        override val data: Flow<Preferences> get() {
-        prefs.renamePlaylist(id, "Otra")
-        prefs.setLiked(song("7"), true)
-        suspend fun capture(): Pair<Int, Int> {
-        val changed = capture()
-        val id = prefs.createPlaylist("Antes")
-        val id = prefs.createPlaylist("Una")
-        val initial = capture()
-        val key = """["name","$id"]"""
-        val lists = CountedStore(store("lists"))
-        val main = CountedStore(store("main"))
-        val prefs = Prefs(main, lists)
-        val prefs = Prefs(store("main"), lists)
         val recovered = capture()
-        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
         val stable = capture()
         val state = prefs.linkedLibrarySnapshot()
-        val unchanged = capture()
-        var afterRead: (suspend () -> Unit)? = null
-        var reads = 0
-        }
-    @Test fun lecturasPorCapturaYTrasRecuperar() = runBlocking {
-    @Test fun unaEdicionDuranteLaLecturaSeExportaConSuVersion() = runBlocking {
-    @Test fun unaListaIlegibleNoBorraLasDemas() = runBlocking {
-    @Test fun unaListaIlegibleNoBorraLasDemas(): Unit = runBlocking {
-    private class CountedStore(private val source: DataStore<Preferences>) : DataStore<Preferences> by source {
+        assertEquals("Otra", state.lists.single().name)
+        assertEquals("7", state.likes.single().id)
+        assertEquals(listOf(1 to 1, 1 to 1, 1 to 1, 2 to 2, 1 to 1),
+            listOf(initial, unchanged, changed, recovered, stable))
     }
+
+    @Test fun unaEdicionDuranteLaLecturaSeExportaConSuVersion() = runBlocking {
+        val lists = CountedStore(store("lists"))
+        val prefs = Prefs(store("main"), lists)
+        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
+        val id = prefs.createPlaylist("Antes")
+        val key = """["name","$id"]"""
+        lists.afterRead = { prefs.renamePlaylist(id, "Después") }
+        assertEquals("Antes", replica.export().getJSONObject(key).getString("v"))
+        assertEquals("Después", replica.export().getJSONObject(key).getString("v"))
+    }
+
+    @Test fun unaListaIlegibleNoBorraLasDemas(): Unit = runBlocking {
         val lists = store("lists")
         val prefs = Prefs(store("main"), lists)
         lists.edit { it[playlistsKey] = """[{"id":"a","n":"Buena","s":[{"id":"1","t":"T","a":"A"}]},{"n":"sin id"},{"id":"c","n":"Otra","s":[{"t":"sin id"},{"id":"2","t":"T","a":"A"}]}]""" }
