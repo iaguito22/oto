@@ -9,11 +9,6 @@ kotlin {
     jvmToolchain(21)
 }
 
-// Varios procesos solo si se piden (la CI): en el PC de casa no sobra memoria.
-tasks.withType<Test>().configureEach {
-    maxParallelForks = providers.gradleProperty("otoForks").map(String::toInt).getOrElse(1)
-}
-
 dependencies {
     api(project(":innertube"))
     api(libs.coroutines.core)

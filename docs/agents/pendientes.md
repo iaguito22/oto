@@ -73,6 +73,7 @@ Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en
 - PC: si otro programa tiene abierto `oto.preferences_pb` al leerlo, DataStore lanza `Inoperable file`, sale «Error» y Oto no cierra con WM_CLOSE. Falta reintentar la lectura (visto una vez, 21/12).
 - CI de Linux: `DesktopDownloadsTest.removingActiveDownloadCancelsWorkBeforeDeletingWindowsFiles` falla a veces («la descarga no empezó»). Causa probable: `Dispatchers.Default` ocupado. El assert ya añade diagnóstico: leerlo en el informe de tests si vuelve.
 - `PlaylistModesTest.newListsTakeTheSettingsAndUsedOnesRememberTheirs` falla a veces en Windows: DataStore no puede renombrar `main.preferences_pb.tmp` («Unable to rename»). Arrastra a `SleepTimerTest`, que recoge esa excepción. Falta saber quién tiene abierto el archivo.
+- `LinuxMprisBusTest.signalsOnChangesAndSeeks` falló una vez en Windows con el PC cargado. Si vuelve sin carga, mirarlo.
 - «Diles» → «Ram Pam Pam» (Android) y «el bucle no funciona» (PC, desde una lista): sin causa confirmada. Si vuelven, `oto.mix` y preguntar cómo.
 - «Dispositivos» en «Una ventana»: en las capturas, el oscurecido deja un marco sin cubrir y manchas negras en el fondo (también en la 2.4.1). Mirar en pantalla si se ve o es cosa de la captura.
 - «Una ventana»: con Ajustes abierto, al pasar con Tab por el buscador se cierra Ajustes y sale la biblioteca; sus controles no se alcanzan con Tab desde arriba.

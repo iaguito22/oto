@@ -36,18 +36,6 @@ kotlin {
     jvmToolchain(21)
 }
 
-// La CI reparte estas pruebas en dos máquinas (-PotoGrupo) y las de interfaz, además, en varios procesos (-PotoForks).
-// Las de `playback` van de una en una: miden tiempos reales y con la CPU llena fallan sin motivo. Sin opciones, todas.
-tasks.withType<Test>().configureEach {
-    maxParallelForks = providers.gradleProperty("otoForks").map(String::toInt).getOrElse(1)
-    when (val grupo = providers.gradleProperty("otoGrupo").orNull) {
-        null -> Unit
-        "sonido" -> include("**/desktop/playback/**")
-        "interfaz" -> exclude("**/desktop/playback/**")
-        else -> error("otoGrupo desconocido: $grupo")
-    }
-}
-
 dependencies {
     implementation(project(":core"))
     implementation("sh.calvin.reorderable:reorderable:3.1.0")
