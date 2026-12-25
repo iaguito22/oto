@@ -178,10 +178,18 @@ class Prefs(
         store.edit { it[REMAINING] = on }
     }
 
+    private fun Preferences.readQuality(): QualityMode {
+        val name = this[QUALITY]
+        return QualityMode.entries.firstOrNull { it.name == name } ?: QualityMode.Auto
+    }
+
+    private fun Preferences.readDataSaver() = this[DATA_SAVER] ?: false
+
+    suspend fun qualityAndDataSaver(): Pair<QualityMode, Boolean> =
+        store.data.first().run { readQuality() to readDataSaver() }
+
     /** Con qué calidad suena: ver [QualityMode]. */
-    val quality: Flow<QualityMode> = store.data
-        .map { p -> QualityMode.entries.firstOrNull { it.name == p[QUALITY] } ?: QualityMode.Auto }
-        .distinctUntilChanged()
+    val quality: Flow<QualityMode> = store.data.map { it.readQuality() }.distinctUntilChanged()
 
     suspend fun setQuality(mode: QualityMode) {
         store.edit { it[QUALITY] = mode.name }
@@ -197,7 +205,7 @@ class Prefs(
     }
 
     /** Con datos móviles, la calidad baja aunque la conexión dé para más. */
-    val dataSaver: Flow<Boolean> = store.data.map { it[DATA_SAVER] ?: false }.distinctUntilChanged()
+    val dataSaver: Flow<Boolean> = store.data.map { it.readDataSaver() }.distinctUntilChanged()
     val ramSaver: Flow<Boolean> = store.data.map { it[RAM_SAVER] ?: false }.distinctUntilChanged()
     suspend fun setRamSaver(on: Boolean) { store.edit { it[RAM_SAVER] = on } }
 
