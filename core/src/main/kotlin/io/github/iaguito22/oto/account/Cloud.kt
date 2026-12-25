@@ -181,10 +181,13 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 val remove = s.ids.filter { it !in now }
                 val name = l.name.takeIf { it != s.name }
                 val description = (LIST_NOTE + meta).takeIf { meta != s.meta }
-                if (add.isEmpty() && remove.isEmpty() && name == null && description == null) return@forEachIndexed
+                val hasRemovalsOrMetadata = remove.isNotEmpty() || name != null || description != null
+                if (add.isEmpty() && !hasRemovalsOrMetadata) return@forEachIndexed
                 _state.value = CloudState.Working("Guardando «${l.name}»")
-                YouTube.editPlaylist(s.yt, remove = remove.take(CHUNK), name = name, description = description).getOrThrow()
-                remove.drop(CHUNK).chunked(CHUNK).forEach { YouTube.editPlaylist(s.yt, remove = it).getOrThrow() }
+                if (hasRemovalsOrMetadata) {
+                    YouTube.editPlaylist(s.yt, remove = remove.take(CHUNK), name = name, description = description).getOrThrow()
+                    remove.drop(CHUNK).chunked(CHUNK).forEach { YouTube.editPlaylist(s.yt, remove = it).getOrThrow() }
+                }
                 add.chunked(CHUNK).forEach { YouTube.editPlaylist(s.yt, add = it).getOrThrow() }
                 saved = saved.copy(lists = saved.lists + (l.id to Synced(s.yt, l.name, ids, meta)))
                 save(saved)
