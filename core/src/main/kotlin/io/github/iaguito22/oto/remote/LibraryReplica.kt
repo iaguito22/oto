@@ -11,7 +11,10 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.TreeSet
 import java.util.UUID
 
 data class LinkedLibraryState(val lists: List<LocalPlaylist>, val likes: List<Heard>, val folders: Set<String>, val pinned: Set<String>, val flipped: Set<String>, val likeChanges: Map<String, LikeChange> = emptyMap(), val deletedLists: Set<String> = emptySet())
@@ -26,7 +29,12 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private var device = ""
     private val entries: JSONObject
         get() = records.optJSONObject("entries") ?: JSONObject().also { records.put("entries", it) }
-    private var previous: JSONObject? = null
+    /** Las claves de [entries] en el orden del resumen: ordenarlas todas en cada cambio cuesta más que calcularlo. */
+    private val sortedKeys = TreeSet<String>()
+    /** Lo último que se comparó: el siguiente cambio solo mira lo que sea distinto de esto. */
+    private var previous: LinkedLibraryState? = null
+    /** Decisiones de Me gusta que ya están en [entries] (o que perdieron contra una más nueva). */
+    private var seenLikeChanges: Map<String, LikeChange> = emptyMap()
     private var observedVersion: List<Any?>? = null
     private var cachedDigest: String? = null
     private var needsPersist = false
@@ -52,12 +60,19 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         if (ent != null) {
             val it = ent.keys()
             while (it.hasNext()) {
-                val t = ent.getJSONObject(it.next()).optLong("t")
+                val k = it.next()
+                sortedKeys.add(k)
+                val t = ent.getJSONObject(k).optLong("t")
                 if (t > maxT) maxT = t
             }
         }
         clock = maxT
         loaded = true
+    }
+
+    private fun setEntry(k: String, record: JSONObject) {
+        entries.put(k, record); sortedKeys.add(k)
+        cachedDigest = null; needsPersist = true
     }
 
     /** Extrae elementos de claves `["a","b"]` o `["a","b","c"]` sin instanciar `JSONTokener` si no hay escapes. */
@@ -90,16 +105,17 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     private lateinit var observed: LinkedLibraryState
 
-    private suspend fun readIfChanged(previousVersion: List<Any?>?): JSONObject? {
-        val (version, state) = prefs.linkedLibraryIfChanged(previousVersion) ?: return null
+    /** Lee los ajustes si no son los de [previousVersion]. */
+    private suspend fun observe(previousVersion: List<Any?>?): Boolean {
+        val (version, state) = prefs.linkedLibraryIfChanged(previousVersion) ?: return false
         observedVersion = version
-        return read(state)
+        observed = state
+        return true
     }
 
-    private fun read(state: LinkedLibraryState): JSONObject {
-        observed = state
+    private fun fields(state: LinkedLibraryState): JSONObject {
         val out = JSONObject()
-        observed.lists.forEach { l ->
+        state.lists.forEach { l ->
             out.put(key("list", l.id), true)
             out.put(key("name", l.id), l.name)
             l.folder?.let { out.put(key("folder", l.id), it) }
@@ -111,11 +127,33 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             }
             out.put(key("order", l.id), ord)
         }
-        observed.likes.forEach { out.put(key("liked", it.id), it.toJson()) }
-        observed.folders.forEach { out.put(key("folders", it), true) }
-        observed.pinned.forEach { out.put(key("pinned", it), true) }
-        observed.flipped.forEach { out.put(key("flipped", it), true) }
+        state.likes.forEach { out.put(key("liked", it.id), it.toJson()) }
+        state.folders.forEach { out.put(key("folders", it), true) }
+        state.pinned.forEach { out.put(key("pinned", it), true) }
+        state.flipped.forEach { out.put(key("flipped", it), true) }
         return out
+    }
+
+    /**
+     * Los campos de antes y de ahora. Tras la primera vez, solo los de las listas y los Me gusta que han cambiado:
+     * montar la biblioteca entera por cada corazón cuesta cientos de milisegundos en una cuenta grande.
+     */
+    private fun fieldsToCompare(decided: Map<String, LikeChange>): Pair<JSONObject, JSONObject> {
+        val old = previous ?: return materialize() to fields(observed)
+        val now = observed
+        val (oldLists, newLists) = differing(old.lists, now.lists) { it.id }
+        val (oldLikes, newLikes) = differing(old.likes, now.likes) { it.id }
+        // Quitar y volver a poner un corazón deja la misma canción con otra decisión, que se guarda con ella.
+        val likes = if (decided.isEmpty()) newLikes else newLikes + now.likes.filter { it.id in decided }
+        return fields(old.copy(lists = oldLists, likes = oldLikes)) to fields(now.copy(lists = newLists, likes = likes))
+    }
+
+    private fun <T> differing(old: List<T>, now: List<T>, id: (T) -> String): Pair<List<T>, List<T>> {
+        if (old === now) return emptyList<T>() to emptyList()
+        val a = old.associateBy(id); val b = now.associateBy(id)
+        // Con ids repetidos los campos de uno pisan los del otro: se compara todo.
+        if (a.size != old.size || b.size != now.size) return old to now
+        return old.filter { b[id(it)] != it } to now.filter { a[id(it)] != it }
     }
 
     /** Comparación estructural sin serializar a String canónico. */
@@ -146,51 +184,87 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         }
     }
 
-    /** Alimenta SHA-256 directamente en trozos pequeños con el mismo formato canónico sin crear un String gigante. */
-    private fun updateCanonicalDigest(md: MessageDigest, buf: StringBuilder, value: Any?) {
-        fun flushIfLarge() {
-            if (buf.length >= 8192) {
-                md.update(buf.toString().toByteArray(Charsets.UTF_8))
-                buf.setLength(0)
+    /**
+     * Escribe el JSON canónico (claves ordenadas) en trozos, sin crear un String gigante. El texto entra en el resumen
+     * que se compara con el otro dispositivo: no puede cambiar ni un byte respecto a versiones anteriores.
+     */
+    private class CanonicalWriter(private val out: OutputStream) {
+        private val buf = StringBuilder(CHUNK + 1024)
+
+        fun raw(text: String) { buf.append(text) }
+
+        fun flush() {
+            out.write(buf.toString().toByteArray(Charsets.UTF_8))
+            buf.setLength(0)
+        }
+
+        fun entry(first: Boolean, key: String, value: Any?) {
+            if (!first) buf.append(", ")
+            quote(key); buf.append(':'); value(value)
+            if (buf.length >= CHUNK) flush()
+        }
+
+        fun value(value: Any?) {
+            when (value) {
+                null, JSONObject.NULL -> buf.append("null")
+                is JSONObject -> {
+                    val keys = ArrayList<String>(value.length())
+                    val it = value.keys()
+                    while (it.hasNext()) keys.add(it.next())
+                    keys.sort()
+                    buf.append('{')
+                    for (i in keys.indices) entry(i == 0, keys[i], value.get(keys[i]))
+                    buf.append('}')
+                }
+                is JSONArray -> {
+                    buf.append('[')
+                    for (i in 0 until value.length()) {
+                        if (i > 0) buf.append(", ")
+                        value(value.get(i))
+                    }
+                    buf.append(']')
+                }
+                is String -> quote(value)
+                else -> buf.append(value.toString())
             }
         }
-        when (value) {
-            null, JSONObject.NULL -> buf.append("null")
-            is JSONObject -> {
-                val keys = ArrayList<String>(value.length())
-                val it = value.keys()
-                while (it.hasNext()) keys.add(it.next())
-                keys.sort()
-                buf.append('{')
-                for (i in keys.indices) {
-                    if (i > 0) buf.append(", ")
-                    val k = keys[i]
-                    buf.append(JSONObject.quote(k)).append(':')
-                    updateCanonicalDigest(md, buf, value.get(k))
-                    flushIfLarge()
+
+        /** Lo mismo que [JSONObject.quote], que es lento y distinto en Android: solo se le pide si hay algo raro que escapar. */
+        private fun quote(s: String) {
+            val start = buf.length
+            buf.append('"')
+            var from = 0
+            for (i in s.indices) {
+                val c = s[i]
+                if (c == '/' && (i == 0 || s[i - 1] != '<')) {
+                    if (SLASH.length > 1) { buf.append(s, from, i).append(SLASH); from = i + 1 }
+                } else if (c == '"' || c == '\\') { // Todas las claves llevan comillas.
+                    buf.append(s, from, i).append('\\'); from = i
+                } else if (c < ' ' || c == '/' || c in '\u007f'..'\u009f' || c in '\u2000'..'\u20ff') {
+                    buf.setLength(start); buf.append(JSONObject.quote(s))
+                    return
                 }
-                buf.append('}')
             }
-            is JSONArray -> {
-                buf.append('[')
-                val n = value.length()
-                for (i in 0 until n) {
-                    if (i > 0) buf.append(", ")
-                    updateCanonicalDigest(md, buf, value.get(i))
-                    flushIfLarge()
-                }
-                buf.append(']')
-            }
-            is String -> buf.append(JSONObject.quote(value))
-            else -> buf.append(value.toString())
+            buf.append(s, from, s.length).append('"')
+        }
+
+        private companion object {
+            const val CHUNK = 8192
+            /** Android escapa todas las barras; el org.json del escritorio, solo la de `</`. */
+            val SLASH: String = JSONObject.quote("/").removeSurrounding("\"")
         }
     }
 
-    private fun computeDigest(ent: JSONObject): String {
+    /** Los registros, y su resumen de paso: es la misma pasada para guardarlos y para compararlos. */
+    private fun writeEntries(out: OutputStream): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val buf = StringBuilder(8192)
-        updateCanonicalDigest(md, buf, ent)
-        if (buf.isNotEmpty()) md.update(buf.toString().toByteArray(Charsets.UTF_8))
+        val writer = CanonicalWriter(DigestOutputStream(out, md))
+        val ent = entries
+        var first = true
+        writer.raw("{")
+        for (k in sortedKeys) { writer.entry(first, k, ent.get(k)); first = false }
+        writer.raw("}")
+        writer.flush()
         val hash = md.digest()
         val hex = CharArray(hash.size * 2)
         val digits = "0123456789abcdef"
@@ -202,23 +276,30 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         return String(hex)
     }
 
+    private object Discard : OutputStream() {
+        override fun write(b: Int) = Unit
+        override fun write(b: ByteArray, off: Int, len: Int) = Unit
+    }
+
     private suspend fun capture() {
         ensureLoaded()
-        var now = readIfChanged(observedVersion) ?: return
-        val before = previous ?: materialize()
+        if (!observe(observedVersion)) return
+        var decided = observed.likeChanges.filter { (id, change) -> seenLikeChanges[id] != change }
+        var (before, now) = fieldsToCompare(decided)
         if (recoverUnexplained(before, now)) {
-            now = checkNotNull(readIfChanged(null))
+            check(observe(null))
+            decided = observed.likeChanges.filter { (id, change) -> seenLikeChanges[id] != change }
+            fieldsToCompare(decided).let { before = it.first; now = it.second }
         }
         val ent = entries
         val first = ent.length() == 0
         // Las decisiones se fechan al tocar el corazón, no al reconectar. Incluye
         // desmarcados de canciones ausentes y cambios hechos antes de la primera conexión.
-        observed.likeChanges.forEach { (id, change) ->
+        decided.forEach { (id, change) ->
             val k = key("liked", id)
             val old = ent.optJSONObject(k)
             if (old == null || change.time > old.getLong("t") || (change.time == old.getLong("t") && change.token > old.getString("d"))) {
-                ent.put(k, JSONObject().put("t", change.time).put("d", change.token).put("v", now.opt(k) ?: JSONObject.NULL))
-                cachedDigest = null; needsPersist = true
+                setEntry(k, JSONObject().put("t", change.time).put("d", change.token).put("v", now.opt(k) ?: JSONObject.NULL))
             }
             clock = maxOf(clock, change.time)
         }
@@ -228,9 +309,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 if (id in observed.likeChanges) return
             }
             if (!same(now.opt(k), before.opt(k))) {
-                cachedDigest = null; needsPersist = true
                 clock = maxOf(clock + 1, System.currentTimeMillis())
-                ent.put(k, JSONObject().put("t", if (first) 0 else clock).put("d", device).put("v", now.opt(k) ?: JSONObject.NULL))
+                setEntry(k, JSONObject().put("t", if (first) 0 else clock).put("d", device).put("v", now.opt(k) ?: JSONObject.NULL))
             }
         }
         val nowKeys = now.keys()
@@ -240,7 +320,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             val k = beforeKeys.next()
             if (!now.has(k)) processKey(k)
         }
-        previous = now
+        previous = observed
+        seenLikeChanges = observed.likeChanges
     }
 
     /**
@@ -316,9 +397,19 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     private fun persist() {
         if (!needsPersist) return
-        val text = records.toString()
-        writeAtomically(file) { it.writeText(text) }
-        needsPersist = false
+        var digest = ""
+        writeAtomically(file) { tmp ->
+            tmp.outputStream().use { out ->
+                val head = CanonicalWriter(out)
+                head.raw("{")
+                for (k in records.keys()) if (k != "entries") { head.entry(true, k, records.get(k)); head.raw(",") }
+                head.raw("\"entries\":")
+                head.flush()
+                digest = writeEntries(out)
+                out.write('}'.code)
+            }
+        }
+        cachedDigest = digest; needsPersist = false
     }
 
     suspend fun export(): JSONObject = withContext(Dispatchers.IO) {
@@ -338,7 +429,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     suspend fun digest(): String = withContext(Dispatchers.IO) {
         lock.withLock {
             capture(); persist()
-            cachedDigest ?: computeDigest(entries).also { cachedDigest = it }
+            cachedDigest ?: writeEntries(Discard).also { cachedDigest = it }
         }
     }
 
@@ -376,7 +467,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                     }
                     val incT = incoming.getLong("t")
                     if (old == null || incT > old.getLong("t") || (incT == old.getLong("t") && incoming.getString("d") > old.getString("d"))) {
-                        ent.put(k, incoming); cachedDigest = null; needsPersist = true
+                        setEntry(k, incoming)
                     }
                     clock = maxOf(clock, incT)
                 }
@@ -423,8 +514,11 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 }
                 activeLikes.sortWith(compareByDescending<Pair<String, JSONObject>> { it.second.getLong("t") }.thenBy { it.first })
                 val likes = activeLikes.map { it.second.getJSONObject("v").toHeard() }
+                // Nada nuevo para los ajustes: comprobarlo es mucho más barato que volver a guardarlos enteros.
+                if (lists == expected.lists && likes == expected.likes && folders == expected.folders && pinned == expected.pinned &&
+                    flipped == expected.flipped && likeChanges == expected.likeChanges) { persist(); return@withLock }
                 if (prefs.applyLinkedLibrary(expected, lists, likes, folders, pinned, flipped, likeChanges)) {
-                    previous = read(prefs.linkedLibrarySnapshot()); persist(); return@withLock
+                    observed = prefs.linkedLibrarySnapshot(); previous = observed; persist(); return@withLock
                 }
             }
             error("La biblioteca está cambiando; se reintentará la sincronización")

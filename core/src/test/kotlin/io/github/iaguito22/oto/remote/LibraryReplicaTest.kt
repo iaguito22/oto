@@ -8,6 +8,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
 import java.io.File
+import java.security.MessageDigest
+import kotlin.random.Random
+import org.json.JSONArray
+import org.json.JSONObject
 
 class LibraryReplicaTest {
     @Test fun concurrentSongsMergeAndDeletionSurvivesReconnect()=runBlocking {
@@ -44,4 +48,111 @@ class LibraryReplicaTest {
         } finally {scope.cancel()}
     }
 
+    /** Lo que calculan las versiones publicadas: si cambia un byte, el otro dispositivo pide la biblioteca una y otra vez. */
+    private fun publishedDigest(entries: JSONObject): String {
+        fun canonical(v: Any?): String = when (v) {
+            null, JSONObject.NULL -> "null"
+            is JSONObject -> v.keySet().sorted().joinToString(", ", "{", "}") { JSONObject.quote(it) + ":" + canonical(v.get(it)) }
+            is JSONArray -> (0 until v.length()).joinToString(", ", "[", "]") { canonical(v.get(it)) }
+            is String -> JSONObject.quote(v)
+            else -> v.toString()
+        }
+        return MessageDigest.getInstance("SHA-256").digest(canonical(entries).toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private val pieces = listOf("", "a", "\"", "\\", "/", "</b>", "<<//", "ñ á", "\u007f\u0085\u00a0", "\u2013 “x” €", "日本語", "😀🎵", "\n\t\r\b\u000c\u0001", "null", " ", "x\u0000y", "a, b: {c}[d]")
+    private fun Random.text() = (0..nextInt(4)).joinToString("") { pieces[nextInt(pieces.size)] }
+    private fun Random.song(): Heard { val n = nextInt(40); val r = Random(n); return Heard("id$n", r.text(), r.text(), r.text().ifEmpty { null }, r.text().ifEmpty { null }) }
+
+    private class Device(val dir: File, scope: CoroutineScope, val name: String) {
+        val prefs = Prefs(PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"$name.preferences_pb")}),PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"$name-lists.preferences_pb")}))
+        val file = File(dir, "$name.json")
+        var replica = LibraryReplica(prefs, file)
+    }
+
+    private suspend fun Random.edit(p: Prefs) {
+        val lists = p.linkedLibrarySnapshot().lists
+        val id = lists.randomOrNull(this)?.id
+        when (nextInt(11)) {
+            0, 1 -> p.toggleLike(song())
+            2 -> { val s = song(); p.toggleLike(s); p.toggleLike(s) }
+            3 -> p.setLikedAll(List(3) { song() }, nextBoolean())
+            4 -> p.createPlaylist(text(), List(nextInt(5)) { song() })
+            5 -> if (id != null) p.addToPlaylist(id, song())
+            6 -> lists.randomOrNull(this)?.let { l -> l.songs.firstOrNull()?.let { p.removeFromPlaylist(l.id, it.id) } }
+            7 -> if (id != null) p.renamePlaylist(id, text())
+            8 -> if (id != null) p.moveToFolder(id, text())
+            9 -> if (id != null) p.togglePin(id)
+            10 -> if (lists.size > 2 && id != null) p.deletePlaylist(id)
+        }
+    }
+
+    @Test fun digestAndFileMatchPublishedVersionsAfterRandomEdits()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-random").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            var conflicts=0
+            repeat(6) { seed ->
+                val r=Random(seed)
+                val a=Device(dir,scope,"a$seed");val b=Device(dir,scope,"b$seed")
+                repeat(25) { step ->
+                    for (d in listOf(a,b)) {
+                        repeat(1+r.nextInt(2)) { r.edit(d.prefs) }
+                        val digest=d.replica.digest()
+                        assertEquals("$seed/$step",publishedDigest(d.replica.export()),digest)
+                        // Lo que leería una versión anterior del archivo: cada registro, igual.
+                        val saved=JSONObject(d.file.readText())
+                        assertEquals(publishedDigest(d.replica.export()),publishedDigest(saved.getJSONObject("entries")))
+                        // Comparar solo lo cambiado deja lo mismo que comparar la biblioteca entera al arrancar (tras recibir, arrancar puede volver a fechar un orden).
+                        if (step<4) assertEquals("$seed/$step",digest,LibraryReplica(d.prefs,d.file.copyTo(File(dir,"otra.json"),true)).digest())
+                    }
+                    if (step%4==3) {
+                        val ea=JSONObject(a.replica.export().toString());val eb=JSONObject(b.replica.export().toString())
+                        a.replica.merge(eb);b.replica.merge(ea)
+                        assertEquals("$seed/$step",a.replica.digest(),b.replica.digest())
+                        val sa=a.prefs.linkedLibrarySnapshot();val sb=b.prefs.linkedLibrarySnapshot()
+                        assertEquals(sa.likes,sb.likes)
+                        assertEquals(sa.lists.associateBy{it.id},sb.lists.associateBy{it.id})
+                        if (a.replica.notice.value!=null) {
+                            conflicts++
+                            assertEquals(a.replica.notice.value,LibraryReplica(a.prefs,a.file).also{it.digest()}.notice.value)
+                            assertTrue(JSONObject(a.file.readText()).getJSONObject("conflicts").length()>0)
+                        }
+                        if (r.nextBoolean()) a.replica=LibraryReplica(a.prefs,a.file)
+                    }
+                }
+            }
+            assertTrue("hubo conflictos de nombre, carpeta u orden",conflicts>0)
+        } finally {scope.cancel()}
+    }
+
+    /** Si el archivo no llega a escribirse, el borrado sigue decidido en los ajustes: ni se pierde ni vuelve la canción. */
+    @Test fun deletionsSurviveACutWhileWritingTheReplica()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-cut").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val a=Device(dir,scope,"a");val b=Device(dir,scope,"b")
+            val one=Heard("1","Una","Artista",null);val two=Heard("2","Dos","Artista",null)
+            a.prefs.setLikedAll(listOf(one,two),true)
+            val kept=a.prefs.createPlaylist("Se queda",listOf(one,two));val gone=a.prefs.createPlaylist("Se borra",listOf(one))
+            b.replica.merge(a.replica.export());a.replica.merge(b.replica.export())
+            val before=a.file.readText()
+            a.prefs.setLiked(one,false);a.prefs.removeFromPlaylist(kept,"1");a.prefs.deletePlaylist(gone)
+            // Una carpeta con el nombre del temporal: la escritura falla antes de sustituir el archivo.
+            val block=File(a.file.path+".tmp").apply{mkdirs();resolve("x").writeText("")}
+            assertTrue(runCatching{a.replica.digest()}.isFailure)
+            assertEquals(before,a.file.readText())
+            block.deleteRecursively()
+            // Otro arranque, con lo último que se llegó a guardar.
+            a.replica=LibraryReplica(a.prefs,a.file)
+            a.replica.merge(b.replica.export());b.replica.merge(a.replica.export())
+            for (d in listOf(a,b)) {
+                val now=d.prefs.linkedLibrarySnapshot()
+                assertEquals(listOf("2"),now.likes.map{it.id})
+                assertEquals(listOf("Se queda"),now.lists.map{it.name})
+                assertEquals(listOf("2"),now.lists.single().songs.map{it.id})
+            }
+            assertEquals(a.replica.digest(),b.replica.digest())
+        } finally {scope.cancel()}
+    }
 }
