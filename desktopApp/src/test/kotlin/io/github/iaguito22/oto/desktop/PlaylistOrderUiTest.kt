@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.metrolist.innertube.YouTube
 import io.github.iaguito22.oto.Heard
 import io.github.iaguito22.oto.LocalPlaylist
+import io.github.iaguito22.oto.LoopMode
+import io.github.iaguito22.oto.PlaylistMode
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.Prefs
 import io.github.iaguito22.oto.account.Account
@@ -32,6 +34,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -58,11 +61,13 @@ class PlaylistOrderUiTest {
         )
         val songs = (1..5).map { Heard("s$it", "Canción $it", "Artista $it", null) }
         val id = runBlocking { prefs.createPlaylist("Para el coche", songs) }
+        // Guardado antes de abrir el reproductor: lo que se cambia mientras carga sus modos puede quedar pisado.
+        runBlocking { prefs.setPlaylistMode(id, PlaylistMode(false, LoopMode.Off)) }
         val list = LocalPlaylist(id, "Para el coche", songs)
         val account = Account(prefs, scope)
         val downloads = DesktopDownloads(prefs, scope)
         val player = DesktopPlayerConnection(prefs, Plays(File(dir, "plays")), YouTubeCatalog(File(dir, "dj")), LyricsStore(File(dir, "lyrics")), downloads, scope)
-        player.setShuffle(false, id)
+        runBlocking { withTimeout(10_000) { player.modes.first { it[id]?.shuffle == false } } }
         val menu = MenuController(scope); val importer = Importer(prefs, scope); val cloud = Cloud(prefs, account, scope); val login = BrowserLogin(account, scope)
         val menus = LibraryMenus()
         var clock = 0L

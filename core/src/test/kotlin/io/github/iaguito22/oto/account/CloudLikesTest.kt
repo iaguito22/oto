@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,16 +26,16 @@ class CloudLikesTest {
         try {
             prefs.setLiked(local,true)
             importCloudPlaylist(prefs,LocalPlaylist(YOUTUBE_LIKES_LIST_ID,"Me gusta de YouTube Music",listOf(youtube)))
-            assertEquals(listOf("local"),prefs.liked.first().map { it.id })
-            assertEquals(listOf("youtube"),prefs.playlists.first().single().songs.map { it.id })
+            assertEquals(listOf("local"),prefs.libraryCopy().liked.map { it.id })
+            assertEquals(listOf("youtube"),prefs.storedPlaylists().single().songs.map { it.id })
             // El origen LM prevalece incluso sobre metadatos antiguos que lo llamen "liked".
             importCloudPlaylist(prefs,LocalPlaylist(LIKED_ID,"Me gusta",listOf(youtube),"youtube:LM"))
-            assertEquals(listOf("local"),prefs.liked.first().map { it.id })
+            assertEquals(listOf("local"),prefs.libraryCopy().liked.map { it.id })
             val metadata=ListMeta(LIKED_ID,null,null)
             assertEquals(LIKED_ID,ListMeta.find(metadata.encode())?.id)
             importCloudPlaylist(prefs,LocalPlaylist(LIKED_ID,"Me gusta de Oto",listOf(backup)))
-            assertEquals(setOf("local","backup"),prefs.liked.first().map { it.id }.toSet())
-            assertEquals(listOf("youtube"),prefs.playlists.first().single().songs.map { it.id })
+            assertEquals(setOf("local","backup"),prefs.libraryCopy().liked.map { it.id }.toSet())
+            assertEquals(listOf("youtube"),prefs.storedPlaylists().single().songs.map { it.id })
         } finally { scope.cancel() }
     }
 

@@ -45,14 +45,14 @@ class YouTubeImportTest {
             val done = run(liked, list)
             assertTrue(done.missing.isEmpty())
             assertEquals(4, done.songs)
-            assertEquals(setOf("spotify", "a", "b"), prefs.liked.first().map { it.id }.toSet())
-            val saved = prefs.playlists.first().single()
+            assertEquals(setOf("spotify", "a", "b"), prefs.libraryCopy().liked.map { it.id }.toSet())
+            val saved = prefs.storedPlaylists().single()
             assertEquals("youtube:PL1", saved.from)
             assertEquals(listOf("c", "d"), saved.songs.map { it.id })
 
             // Volver a importarla la rehace en su sitio en vez de duplicarla.
             run(list.copy(tracks = listOf(track(song("e")))))
-            val again = prefs.playlists.first().single()
+            val again = prefs.storedPlaylists().single()
             assertEquals(saved.id, again.id)
             assertEquals(listOf("e"), again.songs.map { it.id })
         } finally {

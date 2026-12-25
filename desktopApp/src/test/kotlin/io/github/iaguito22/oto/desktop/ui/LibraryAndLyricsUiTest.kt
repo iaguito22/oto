@@ -36,7 +36,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -85,7 +84,7 @@ class LibraryAndLyricsUiTest {
             s.shot("copias-1"); s.click(320f, Y_COPIES)
             s.shot("copias-2"); s.click(200f, Y_ENTRY)
             s.shot("copias-3"); s.click(95f, Y_RESTORE)
-            s.until("la lista tenía que volver") { runBlocking { prefs.playlists.first() }.any { it.name == "Para el coche" && it.songs.size == 2 } }
+            s.until("la lista tenía que volver") { runBlocking { prefs.storedPlaylists() }.any { it.name == "Para el coche" && it.songs.size == 2 } }
             s.shot("copias-4")
         } finally { s.close() }
     }

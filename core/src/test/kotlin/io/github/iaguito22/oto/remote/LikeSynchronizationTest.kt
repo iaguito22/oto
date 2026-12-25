@@ -4,7 +4,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.*
 import io.github.iaguito22.oto.account.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -29,7 +28,7 @@ class LikeSynchronizationTest {
         suspend fun sync() {
             val ea = ra.export(); val eb = rb.export()
             ra.merge(eb); rb.merge(ea)
-            assertEquals(a.liked.first(), b.liked.first())
+            assertEquals(a.libraryCopy().liked, b.libraryCopy().liked)
             assertEquals(ra.digest(), rb.digest())
         }
         suspend fun close() { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
@@ -42,13 +41,13 @@ class LikeSynchronizationTest {
             d.b.setLikedAll(listOf(song,other),true)
             importCloudPlaylist(d.a,LocalPlaylist(YOUTUBE_LIKES_LIST_ID,"YouTube",listOf(Heard("yt","Solo YouTube","Artista",null))))
             d.sync()
-            assertEquals(setOf("song","other"),d.a.liked.first().map { it.id }.toSet())
-            assertEquals(2,d.b.liked.first().size)
-            assertEquals(listOf("yt"),d.b.playlists.first().single().songs.map { it.id })
+            assertEquals(setOf("song","other"),d.a.libraryCopy().liked.map { it.id }.toSet())
+            assertEquals(2,d.b.libraryCopy().liked.size)
+            assertEquals(listOf("yt"),d.b.storedPlaylists().single().songs.map { it.id })
             d.a.toggleLike(song)
             d.sync()
-            assertEquals(listOf("other"),d.b.liked.first().map { it.id })
-            assertEquals(listOf("yt"),d.a.playlists.first().single().songs.map { it.id })
+            assertEquals(listOf("other"),d.b.libraryCopy().liked.map { it.id })
+            assertEquals(listOf("yt"),d.a.storedPlaylists().single().songs.map { it.id })
         } finally { d.close() }
     }
 
@@ -65,10 +64,10 @@ class LikeSynchronizationTest {
             d.rb.merge(stale)
             importCloudPlaylist(d.b,LocalPlaylist(LIKED_ID,"Me gusta de Oto",listOf(song)))
             d.sync()
-            assertTrue(d.a.liked.first().isEmpty())
+            assertTrue(d.a.libraryCopy().liked.isEmpty())
             // A new explicit heart can restore it on both devices.
             d.b.setLiked(song,true); d.sync()
-            assertEquals(listOf(song),d.a.liked.first())
+            assertEquals(listOf(song),d.a.libraryCopy().liked)
         } finally { d.close() }
     }
 
@@ -79,7 +78,7 @@ class LikeSynchronizationTest {
             delay(10)
             d.b.setLiked(song,false)
             d.sync()
-            assertTrue(d.a.liked.first().isEmpty())
+            assertTrue(d.a.libraryCopy().liked.isEmpty())
         } finally { d.close() }
     }
 
@@ -94,7 +93,7 @@ class LikeSynchronizationTest {
             val later = d.rb.export()
             val earlier = d.ra.export()
             d.ra.merge(later); d.rb.merge(earlier)
-            assertEquals(listOf(song),d.a.liked.first())
+            assertEquals(listOf(song),d.a.libraryCopy().liked)
             d.sync()
         } finally { d.close() }
     }
@@ -106,7 +105,7 @@ class LikeSynchronizationTest {
             d.a.setLiked(song,false)
             importCloudPlaylist(d.b,LocalPlaylist(LIKED_ID,"Me gusta de Oto",listOf(song)))
             d.sync()
-            assertTrue(d.b.liked.first().isEmpty())
+            assertTrue(d.b.libraryCopy().liked.isEmpty())
         } finally { d.close() }
     }
 
@@ -116,7 +115,7 @@ class LikeSynchronizationTest {
             val expected = d.a.linkedLibrarySnapshot()
             d.a.setLiked(song,false)
             assertFalse(d.a.applyLinkedLibrary(expected,emptyList(),listOf(song),emptySet(),emptySet(),emptySet()))
-            assertTrue(d.a.liked.first().isEmpty())
+            assertTrue(d.a.libraryCopy().liked.isEmpty())
         } finally { d.close() }
     }
 }

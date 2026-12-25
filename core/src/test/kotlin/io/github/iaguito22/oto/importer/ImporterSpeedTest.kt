@@ -207,7 +207,7 @@ class ImporterSpeedTest {
             assertTrue("Debe descargar listas en paralelo (máx concurrente=${maxActive.get()})", maxActive.get() >= 2)
             assertEquals(3, done.lists) // LM + PL1 + PL2 (OTO_COPY omitida)
             assertEquals(6, done.songs)
-            assertEquals(setOf("s-LM-1", "s-LM-2"), prefs.liked.first().map { it.id }.toSet())
+            assertEquals(setOf("s-LM-1", "s-LM-2"), prefs.libraryCopy().liked.map { it.id }.toSet())
             assertEquals(setOf("youtube:PL1", "youtube:PL2"), prefs.storedPlaylists().mapNotNull { it.from }.toSet())
         } finally {
             scope.cancel()

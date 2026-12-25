@@ -3,7 +3,6 @@ package io.github.iaguito22.oto.remote
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.github.iaguito22.oto.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -22,10 +21,10 @@ class LibraryReplicaTest {
             a.addToPlaylist(list,Heard("two","Dos","Artista",null))
             b.addToPlaylist(list,Heard("three","Tres","Artista",null))
             val ea=ra.export();val eb=rb.export();ra.merge(eb);rb.merge(ea)
-            assertEquals(setOf("one","two","three"),a.playlists.first().single().songs.map{it.id}.toSet())
-            assertEquals(a.playlists.first(),b.playlists.first())
+            assertEquals(setOf("one","two","three"),a.storedPlaylists().single().songs.map{it.id}.toSet())
+            assertEquals(a.storedPlaylists(),b.storedPlaylists())
             a.removeFromPlaylist(list,"one");rb.merge(ra.export());ra.merge(rb.export())
-            assertFalse(b.playlists.first().single().songs.any{it.id=="one"})
+            assertFalse(b.storedPlaylists().single().songs.any{it.id=="one"})
             assertEquals(ra.digest(),rb.digest())
             val restarted=LibraryReplica(a,File(dir,"a.json"));assertEquals(ra.digest(),restarted.digest())
         } finally {scope.cancel()}

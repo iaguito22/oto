@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -122,7 +123,7 @@ class LibrarySafetyTest {
         assertEquals(before, a.linkedLibrarySnapshot().lists)
         assertTrue("Viajes" in a.folders.first())
         assertEquals(setOf("d:Viajes"), a.pinned.first())
-        assertEquals(mode, a.playlistModes.first()["folder:Viajes"])
+        withTimeout(10_000) { a.playlistModes.first { it["folder:Viajes"] == mode } }
         assertEquals(folderB, b.linkedLibrarySnapshot().lists.associate { it.id to it.folder })
     }
 
@@ -162,8 +163,8 @@ class LibrarySafetyTest {
         a.regroup(gone)
         assertEquals(setOf("viajes"), a.folders.first())
         assertEquals("viajes", a.linkedLibrarySnapshot().lists.single { it.id == una }.folder)
-        assertEquals(newMode, a.playlistModes.first()["folder:viajes"])
-        assertEquals(null, a.playlistModes.first()["folder:Viajes"])
+        withTimeout(10_000) { a.playlistModes.first { it["folder:viajes"] == newMode } }
+        withTimeout(10_000) { a.playlistModes.first { it["folder:Viajes"] == null } }
     }
 }
 

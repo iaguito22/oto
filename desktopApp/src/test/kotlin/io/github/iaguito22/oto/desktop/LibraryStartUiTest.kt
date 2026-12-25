@@ -193,7 +193,7 @@ class LibraryStartUiTest {
         runBlocking { setup.createPlaylist("De antes", listOf(Heard("s1", "Canción", "Artista", null))) }
         val l = Library()
         fun create(kind: String, name: String, action: String) { l.scene.click("Nueva"); l.scene.click(kind); l.scene.type(name); l.scene.click(action) }
-        fun listId(name: String) = runBlocking { prefs.playlists.first().first { it.name == name }.id }
+        fun listId(name: String) = runBlocking { prefs.storedPlaylists().first { it.name == name }.id }
         try {
             l.scene.waitFor("la biblioteca") { "De antes" in l.scene.texts() }
             create("Carpeta", "  Viajes ", "Crear carpeta")
