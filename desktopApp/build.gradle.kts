@@ -2,10 +2,12 @@ import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.io.File
 
 val windowsHost = System.getProperty("os.name").startsWith("Windows", true)
-val audioToolsDir = providers.environmentVariable("OTO_FFMPEG_DIR").orElse(providers.provider {
-    System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)
-        .firstOrNull { File(it.trim('"'), "ffplay.exe").isFile }.orEmpty()
-})
+val audioToolsDir = providers.environmentVariable("OTO_FFMPEG_DIR").orElse(
+    providers.environmentVariable("PATH").map { path ->
+        path.split(File.pathSeparatorChar)
+            .firstOrNull { File(it.trim('"'), "ffplay.exe").isFile }.orEmpty()
+    }.orElse("")
+)
 val prepareWindowsAudio = tasks.register<Sync>("prepareWindowsAudio") {
     val enabledOnHost = windowsHost
     val toolsDirectory = audioToolsDir
@@ -84,11 +86,6 @@ compose.desktop {
             )
             packageName = "Oto"
             packageVersion = "2.5.0"
-            val installedVersion = checkNotNull(packageVersion)
-            tasks.processResources {
-                inputs.property("otoVersion", installedVersion)
-                filesMatching("oto-version.properties") { expand("version" to installedVersion) }
-            }
             description = "Oto — Tu música, a tu manera"
             vendor = "iaguito22"
             // jdk.security.auth (UID para la autenticación EXTERNAL) y jdk.net: los pide dbus-java (MPRIS en Linux).
@@ -111,4 +108,10 @@ compose.desktop {
             }
         }
     }
+}
+
+tasks.processResources {
+    val installedVersion = checkNotNull(compose.desktop.application.nativeDistributions.packageVersion)
+    inputs.property("otoVersion", installedVersion)
+    filesMatching("oto-version.properties") { expand("version" to installedVersion) }
 }
