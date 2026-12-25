@@ -155,4 +155,86 @@ class LibraryReplicaTest {
             assertEquals(a.replica.digest(),b.replica.digest())
         } finally {scope.cancel()}
     }
+
+    private fun wire(o: JSONObject) = JSONObject(o.toString())
+    /** Una versión anterior no mira lo que ya se tiene: contesta con todo. */
+    private fun old(command: JSONObject) = JSONObject().put("action", command.getString("action"))
+    private suspend fun state(d: Device) = d.prefs.linkedLibrarySnapshot().let { s ->
+        listOf(s.lists.associateBy { it.id }, s.likes, s.likeChanges, s.folders, s.pinned, s.flipped)
+    }
+
+    @Test fun mergingOnlyWhatDiffersIsTheSameAsMergingEverything()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-partial").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            var sent=0;var total=0;var conflicts=0
+            repeat(8) { seed ->
+                val r=Random(seed)
+                val a=Device(dir,scope,"a$seed");val b=Device(dir,scope,"b$seed")
+                repeat(8) { r.edit(a.prefs) };repeat(4) { r.edit(b.prefs) }
+                repeat(5) { round ->
+                    // Cambios en los dos a la vez: Me gusta, borrados, listas borradas en uno y editadas en el otro…
+                    repeat(r.nextInt(5)) { r.edit(a.prefs) };repeat(1+r.nextInt(4)) { r.edit(b.prefs) }
+                    a.replica=LibraryReplica(a.prefs,a.file);a.replica.digest()
+                    // Un gemelo de «a» recibe todo, como de una versión anterior.
+                    val twin=Device(dir,scope,"t$seed-$round")
+                    val s=a.prefs.linkedLibrarySnapshot()
+                    assertTrue(twin.prefs.applyLinkedLibrary(twin.prefs.linkedLibrarySnapshot(),s.lists,s.likes,s.folders,s.pinned,s.flipped,s.likeChanges))
+                    a.file.copyTo(twin.file);assertEquals(a.replica.digest(),twin.replica.digest())
+                    val part=wire(b.replica.answer(wire(a.replica.request())));val full=wire(b.replica.answer(old(a.replica.request())))
+                    assertEquals(publishedDigest(b.replica.export()),publishedDigest(full))
+                    sent+=part.length();total+=full.length()
+                    a.replica.merge(part);twin.replica.merge(full)
+                    assertEquals("$seed/$round",twin.replica.digest(),a.replica.digest())
+                    assertEquals("$seed/$round",state(twin),state(a))
+                    assertEquals(twin.replica.notice.value==null,a.replica.notice.value==null)
+                    val saved=listOf(a,twin).map{JSONObject(it.file.readText()).optJSONObject("conflicts")}
+                    assertEquals(publishedDigest(saved[1]?:JSONObject()),publishedDigest(saved[0]?:JSONObject()))
+                    if (saved[0]!=null) conflicts++
+                    b.replica.merge(wire(a.replica.answer(wire(b.replica.request()))))
+                    assertEquals(a.replica.digest(),b.replica.digest())
+                    assertEquals("nada que mandar",0,a.replica.answer(b.replica.request()).length())
+                }
+            }
+            assertTrue(conflicts>0);assertTrue("$sent de $total",sent<total*3/4)
+        } finally {scope.cancel()}
+    }
+
+    @Test fun oneHeartSendsAHandfulOfEntriesEvenWithOlderVersionsAround()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-one").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val a=Device(dir,scope,"a");val b=Device(dir,scope,"b")
+            a.prefs.addLikedAll(List(3000){Heard("id$it","Canción $it","Artista",null)})
+            b.replica.merge(a.replica.answer(wire(b.replica.request())))
+            a.prefs.setLiked(Heard("id7","Canción 7","Artista",null),false)
+            val part=a.replica.answer(wire(b.replica.request()))
+            assertTrue("${part.length()} registros",part.length() in 1..60)
+            b.replica.merge(wire(part))
+            assertEquals(a.replica.digest(),b.replica.digest());assertFalse(b.prefs.linkedLibrarySnapshot().likes.any{it.id=="id7"})
+            // Una pregunta que no se entiende se contesta con todo.
+            for (have in listOf("no es base64 ñ","AAAA","")) assertEquals(3000,a.replica.answer(JSONObject().put("have",have)).length())
+        } finally {scope.cancel()}
+    }
+
+    /** Android y el PC nunca dan el mismo resumen: sin recordar el último unido, el PC lo pedía todo con cada estado. */
+    @Test fun aDigestAlreadyMergedIsNotAskedAgainUntilItChanges()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-pull").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val pc=Device(dir,scope,"pc");val phone=Device(dir,scope,"phone");var asked=0
+            suspend fun state(cut: Boolean = false)=pc.replica.pull("android"+phone.replica.digest()) { asked++;if (cut) error("Conexión interrumpida");phone.replica.answer(wire(it)) }
+            phone.prefs.setLiked(Heard("1","Una","Artista",null),true)
+            repeat(5){state()};assertEquals(1,asked)
+            // Un cambio propio lo recoge el otro.
+            pc.prefs.setLiked(Heard("2","Dos","Artista",null),true)
+            repeat(5){state()};assertEquals(1,asked)
+            phone.prefs.setLiked(Heard("1","Una","Artista",null),false)
+            // Un corte a mitad no lo da por unido: se vuelve a pedir.
+            assertTrue(runCatching{state(cut=true)}.isFailure)
+            assertTrue(pc.prefs.linkedLibrarySnapshot().likes.any{it.id=="1"})
+            repeat(5){state()};assertEquals(3,asked)
+            assertEquals(listOf("2"),pc.prefs.linkedLibrarySnapshot().likes.map{it.id})
+        } finally {scope.cancel()}
+    }
 }

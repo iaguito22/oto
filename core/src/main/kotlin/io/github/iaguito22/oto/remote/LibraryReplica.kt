@@ -12,8 +12,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.TreeSet
 import java.util.UUID
 
@@ -39,6 +41,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private var cachedDigest: String? = null
     private var needsPersist = false
     private var clock = 0L
+    private var lastPulled: String? = null
 
     private fun ensureLoaded() {
         if (loaded) return
@@ -412,14 +415,68 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         cachedDigest = digest; needsPersist = false
     }
 
-    suspend fun export(): JSONObject = withContext(Dispatchers.IO) {
+    /**
+     * Una suma por cubo de los registros de aquí. Entran la clave, la fecha y el autor, que es lo que decide [merge]: un
+     * registro que coincide en los tres no cambia nada al recibirlo. El valor no entra porque Android y el PC lo escriben
+     * distinto (`\/`), y por eso su resumen nunca coincide aunque tengan lo mismo.
+     */
+    private fun bucketSums(count: Int): LongArray {
+        val sums = LongArray(count)
+        val ent = entries
+        for (k in sortedKeys) {
+            val e = ent.getJSONObject(k)
+            val h = hash(k, 0)
+            sums[h.toInt() and (count - 1)] += hash(e.optString("d"), h xor e.optLong("t"))
+        }
+        return sums
+    }
+
+    /** Igual en los dos dispositivos: no cambiarlo sin cambiar también el nombre del campo [HAVE]. */
+    private fun hash(s: String, seed: Long): Long {
+        var h = seed * -0x61c8864680b583ebL + -0x340d631b7bdddcdbL
+        for (c in s) h = (h xor c.code.toLong()) * 0x100000001b3L
+        h = (h xor (h ushr 33)) * -0xae502812aa7333L
+        return h xor (h ushr 33)
+    }
+
+    /** La orden para pedir la biblioteca. Un Oto anterior no mira [HAVE] y contesta con todo. */
+    suspend fun request(): JSONObject = withContext(Dispatchers.IO) {
+        lock.withLock {
+            capture()
+            // Más cubos alargan la pregunta y menos, la respuesta: con esto, unos pocos KB en total.
+            var count = 16
+            while (count < 4096 && count * count < sortedKeys.size * 8) count *= 2
+            val bytes = ByteBuffer.allocate(count * 8).apply { bucketSums(count).forEach { putLong(it) } }
+            JSONObject().put("action", "library").put(HAVE, Base64.getEncoder().encodeToString(bytes.array()))
+        }
+    }
+
+    /** Lo que se contesta a [request]: solo los cubos distintos, o todo si no dice qué tiene. */
+    suspend fun answer(command: JSONObject): JSONObject = export(runCatching {
+        val bytes = ByteBuffer.wrap(Base64.getDecoder().decode(command.getString(HAVE)))
+        LongArray(bytes.remaining() / 8) { bytes.getLong() }.takeIf { it.size in 1..4096 && it.size.countOneBits() == 1 }
+    }.getOrNull())
+
+    /**
+     * Trae lo que haya cambiado en el otro si su resumen no es el de aquí ni el último que ya se unió. Sin lo segundo,
+     * un cambio propio (que recogerá el otro) haría pedírselo todo con cada estado que manda.
+     */
+    suspend fun pull(remoteDigest: String, ask: suspend (JSONObject) -> JSONObject) {
+        if (remoteDigest == lastPulled) return
+        if (remoteDigest != digest()) merge(ask(request()))
+        lastPulled = remoteDigest.ifEmpty { null }
+    }
+
+    suspend fun export(have: LongArray? = null): JSONObject = withContext(Dispatchers.IO) {
         lock.withLock {
             capture(); persist()
             val ent = entries
+            val own = have?.let { bucketSums(it.size) }
             val copy = JSONObject()
             val it = ent.keys()
             while (it.hasNext()) {
                 val k = it.next()
+                if (own != null) { val b = hash(k, 0).toInt() and (own.size - 1); if (own[b] == have[b]) continue }
                 copy.put(k, ent.get(k))
             }
             copy
@@ -524,4 +581,6 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             error("La biblioteca está cambiando; se reintentará la sincronización")
         }
     }
+
+    private companion object { const val HAVE = "have" }
 }

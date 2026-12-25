@@ -111,7 +111,7 @@ class MobileConnection(private val app: OtoApp) {
     private val bridge = LinkedPlayback(adapter)
     val link: LocalLink = LocalLink(app.scope, { adapter.snapshot().put("libraryHash",replica.digest()).put("lyricsHash",app.lyrics.choices.digest()) }) { command ->
         when(command.optString("action")) {
-            "library" -> replica.export()
+            "library" -> replica.answer(command)
             "lyrics" -> app.lyrics.choices.export()
             // El ordenador se acaba de traer la música: el teléfono pasa a mostrarlo y controlarlo.
             "follow" -> withContext(Dispatchers.Main) { adopt = true; followRemote(link.remote.value); JSONObject().put("ok", true) }
@@ -127,17 +127,11 @@ class MobileConnection(private val app: OtoApp) {
             kotlinx.coroutines.flow.combine(link.remote, player.localState) { state, _ -> state }.collect { followRemote(it); keepOnePlaying(it) }
         }
         app.scope.launch(Dispatchers.IO) {
-            var lastCheckedHash: String? = null
             link.remote.collect { state ->
                 val remoteHash = state?.optString("libraryHash")?.takeIf { it.isNotEmpty() } ?: return@collect
-                if (remoteHash == lastCheckedHash) return@collect
-                if (remoteHash != replica.digest()) {
-                    runCatching { replica.merge(link.command(JSONObject().put("action","library"))) }
-                        .onSuccess { lastCheckedHash = remoteHash; syncIssueMutable.value = null }
-                        .onFailure { syncIssueMutable.value = "No se pudo sincronizar: ${it.message}"; timber.log.Timber.w(it,"No se pudo sincronizar la biblioteca local") }
-                } else {
-                    lastCheckedHash = remoteHash
-                }
+                runCatching { replica.pull(remoteHash, link::command) }
+                    .onSuccess { syncIssueMutable.value = null }
+                    .onFailure { syncIssueMutable.value = "No se pudo sincronizar: ${it.message}"; timber.log.Timber.w(it,"No se pudo sincronizar la biblioteca local") }
             }
         }
         // Desfases y letras descartadas. Un Oto anterior no manda el resumen y no se le pide nada.
