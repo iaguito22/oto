@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /** Troceo, picos y corrección de la rejilla de la IA con logits sintéticos (picos donde se quiera). */
@@ -200,6 +203,29 @@ class NeuralBeatTrackerTest {
         assertEquals(0 to total, progress.first())
         assertEquals(total to total, progress.last())
         assertEquals(total + 1, progress.size)
+    }
+
+    @Test fun `el progreso en paralelo se entrega en orden y sin solaparse`() {
+        val spec = BeatLogMel()
+        repeat(22_050 * 35) { spec.push(0.1f) }
+        spec.finish()
+        val workers = CyclicBarrier(2)
+        val second = CountDownLatch(1)
+        val progress = java.util.Collections.synchronizedList(ArrayList<Pair<Int, Int>>())
+        val model = object : ParallelBeatModel {
+            override val maxConcurrency = 2
+            override fun run(spect: FloatArray): BeatLogits {
+                workers.await(5, TimeUnit.SECONDS)
+                return BeatLogits(FloatArray(NeuralBeatTracker.CHUNK), FloatArray(NeuralBeatTracker.CHUNK))
+            }
+        }
+        NeuralBeatTracker.logits(spec, model) { done, total ->
+            // Si los avisos se solapan, el segundo se registra antes de que termine el primero.
+            if (done == 1) second.await(250, TimeUnit.MILLISECONDS)
+            progress += done to total
+            if (done == 2) second.countDown()
+        }
+        assertEquals(listOf(0 to 2, 1 to 2, 2 to 2), progress)
     }
 
     @Test fun `un analisis de fondo va de uno en uno y se acelera si pasa a ser urgente`() {
