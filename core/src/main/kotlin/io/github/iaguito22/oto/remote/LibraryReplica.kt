@@ -470,7 +470,14 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         // Los registros ya están aquí y el resumen puede coincidir: se aplican sin volver a pedirlos.
         if (unapplied) merge(JSONObject())
         if (remoteDigest == lastPulled) return
-        if (remoteDigest != digest()) merge(ask(request()))
+        if (remoteDigest != digest()) {
+            merge(ask(request()))
+            // Si tras el delta el resumen sigue sin cuadrar (p. ej. colisión de cubos), se pide la
+            // biblioteca entera UNA vez; al terminar se guarda lastPulled y no se entra en bucle.
+            if (remoteDigest.isNotEmpty() && digest() != remoteDigest) {
+                merge(ask(JSONObject().put("action", "library")))
+            }
+        }
         lastPulled = remoteDigest.ifEmpty { null }
     }
 

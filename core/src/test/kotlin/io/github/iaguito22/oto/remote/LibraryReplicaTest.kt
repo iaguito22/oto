@@ -227,15 +227,15 @@ class LibraryReplicaTest {
             val pc=Device(dir,scope,"pc");val phone=Device(dir,scope,"phone");var asked=0
             suspend fun state(cut: Boolean = false)=pc.replica.pull("android"+phone.replica.digest()) { asked++;if (cut) error("Conexión interrumpida");phone.replica.answer(wire(it)) }
             phone.prefs.setLiked(Heard("1","Una","Artista",null),true)
-            repeat(5){state()};assertEquals(1,asked)
+            repeat(5){state()};assertEquals(2,asked)
             // Un cambio propio lo recoge el otro.
             pc.prefs.setLiked(Heard("2","Dos","Artista",null),true)
-            repeat(5){state()};assertEquals(1,asked)
+            repeat(5){state()};assertEquals(2,asked)
             phone.prefs.setLiked(Heard("1","Una","Artista",null),false)
             // Un corte a mitad no lo da por unido: se vuelve a pedir.
             assertTrue(runCatching{state(cut=true)}.isFailure)
             assertTrue(pc.prefs.linkedLibrarySnapshot().likes.any{it.id=="1"})
-            repeat(5){state()};assertEquals(3,asked)
+            repeat(5){state()};assertEquals(5,asked)
             assertEquals(listOf("2"),pc.prefs.linkedLibrarySnapshot().likes.map{it.id})
         } finally {scope.cancel()}
     }
@@ -269,7 +269,8 @@ class LibraryReplicaTest {
                 if (restart) here=LibraryReplica(prefs,File(dir,"here.json"))
                 val before=asked
                 repeat(5){pull()}
-                assertTrue(case,asked-before<=(if (restart) 1 else 0))
+                // Tras un reinicio con la mitad aplicada, los resúmenes difieren tras el delta (1 incremental + 1 completa).
+                assertTrue(case,asked-before<=(if (restart) 2 else 0))
                 other.replica.merge(wire(here.export()));pull()
                 for (p in listOf(prefs,other.prefs)) {
                     val now=p.linkedLibrarySnapshot()
@@ -278,6 +279,65 @@ class LibraryReplicaTest {
                 }
                 assertEquals(case,other.replica.digest(),here.digest())
             }
+        } finally {scope.cancel()}
+    }
+
+    @Test fun digestMismatchAfterDeltaTriggersSingleFullResyncWithoutLoop()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-fallback").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val here=Device(dir,scope,"here");val other=Device(dir,scope,"other")
+            val one=Heard("1","Una","Artista",null);val two=Heard("2","Dos","Artista",null)
+            other.prefs.setLiked(one,true)
+            val calls=ArrayList<Boolean>()
+            suspend fun pull(remoteDigest: String)=here.replica.pull(remoteDigest) { cmd ->
+                val hasHave=cmd.has("have")
+                calls+=hasHave
+                // Simula una colisión de cubos en la respuesta incremental: devuelve vacío.
+                if (hasHave) JSONObject() else wire(other.replica.export())
+            }
+            val d1=other.replica.digest()
+            repeat(5){pull(d1)}
+            // Exactamente 1 incremental + 1 completa; sin bucle en los siguientes estados.
+            assertEquals(listOf(true,false),calls)
+            assertEquals(listOf("1"),here.prefs.linkedLibrarySnapshot().likes.map{it.id})
+            assertEquals(d1,here.replica.digest())
+            // Si el resumen sigue distinto incluso tras la completa (p. ej. escape \/ de Android),
+            // también para tras una sola vuelta atrás.
+            other.prefs.setLiked(two,true)
+            calls.clear()
+            val d2="android"+other.replica.digest()
+            repeat(5){pull(d2)}
+            assertEquals(listOf(true,false),calls)
+            assertEquals(setOf("1","2"),here.prefs.linkedLibrarySnapshot().likes.map{it.id}.toSet())
+        } finally {scope.cancel()}
+    }
+
+    /** Compatibilidad con Oto 2.5.0: el par ignora `have` y contesta siempre con la biblioteca completa. */
+    @Test fun compatibleWithLegacyPeerThatAlwaysRepliesFullLibrary()=runBlocking {
+        val dir=Files.createTempDirectory("oto-replica-legacy").toFile()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val here=Device(dir,scope,"here");val legacy=Device(dir,scope,"legacy")
+            val one=Heard("1","Una","Artista",null);val two=Heard("2","Dos","Artista",null)
+            val list=legacy.prefs.createPlaylist("Clásica",listOf(one))
+            legacy.prefs.setLiked(one,true)
+            var asked=0
+            suspend fun pullFromLegacy()=here.replica.pull(legacy.replica.digest()) { cmd ->
+                assertEquals("library",cmd.getString("action"))
+                asked++
+                wire(legacy.replica.export())
+            }
+            repeat(5){pullFromLegacy()}
+            assertEquals(1,asked)
+            assertEquals(legacy.replica.digest(),here.replica.digest())
+            assertEquals(listOf("1"),here.prefs.linkedLibrarySnapshot().lists.single().songs.map{it.id})
+            // Oto 2.5.0 también entiende lo que exporta la réplica nueva tras un borrado local.
+            here.prefs.addToPlaylist(list,two);here.prefs.removeFromPlaylist(list,"1");here.prefs.setLiked(one,false)
+            legacy.replica.merge(wire(here.replica.export()))
+            assertEquals(here.replica.digest(),legacy.replica.digest())
+            assertEquals(listOf("2"),legacy.prefs.linkedLibrarySnapshot().lists.single().songs.map{it.id})
+            assertTrue(legacy.prefs.linkedLibrarySnapshot().likes.isEmpty())
         } finally {scope.cancel()}
     }
 }
