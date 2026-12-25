@@ -57,7 +57,7 @@ Publicada el 23/12. Iago probó una compilación de esa tarde en GL-DESKTOP y en
 - PC sin gráfica para los stems: la separación usa ahora ¼ de los hilos (antes ½), así que el plan puede quedarse sin stems más veces (`oto.mix`: «Descartado por plazo»). Falta medirlo en un PC así.
 - Mezclas nuevas del 22/12: estirado, relevo suave, drop entero, bucle que se abre, voz separada en listas (`dj/mezclas.md`, `dj/voces.md`). Aprobadas por Iago con los pares del motor, no dentro de la app.
 - Corte de la letra con el bucle de la intro de B (#18): `phraseRelay` no actúa ahí, porque el corte de A lo fija `introLoopPlan` con la vuelta de los golpes de B. En 64 relevos medidos con la voz separada, 4 con bucle siguen partiendo una frase (`m47`, `m117`, `m130` y `m145` de `scratchpad/hueco-18/brusco/muestra-buena.txt`).
-- Red que se traga los paquetes (wifi sin internet, túnel), en el PC y en el móvil: una canción sin descargar debe dar «Sin conexión» y seguir sola al volver la red. `resolve` se rinde a los ~25 s (`SilenceWatch`); solo probado con un servidor simulado.
+- Red que se traga los paquetes (wifi sin internet, túnel), en el PC y en el móvil: una canción sin descargar debe dar «Sin conexión» y seguir sola al volver la red. `resolve` se rinde a los ~30 s (`SilenceWatch`); solo probado con un servidor simulado.
 - Primera mezcla de cada arranque en el móvil: B ya no debe entrar ~420 ms tarde (`oto.mix`: «B tras saltar err=…», «recuperar WAV→B»).
 - Móvil con mala conexión: corte entre el final de «Mezclando» y B (`oto.mix`: «salta a B en … (tramo en caché: …)», «AÚN CARGANDO»).
 - Selector del DJ: que siga un mood, que la siguiente no cambie nunca y que un cambio de mood no corte la mezcla en marcha. Mirar «candidatas tras …» y «cambiada por …».

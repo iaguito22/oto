@@ -51,7 +51,6 @@ object InnerTubeXPlayer {
     private const val TAG = "InnerTubeX"
     private const val CLIENT_FAILURE_TTL_MS = 5 * 60 * 1000L
     private const val DEFAULT_STREAM_TTL_SECONDS = 5 * 60
-    private const val PLAYER_REQUEST_TIMEOUT_MS = 30_000L
     private const val VISITOR_DATA_TIMEOUT_MS = 30_000L
     private const val CONFIG_REFRESH_MS = 60 * 60 * 1000L
     private const val CONFIG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L
@@ -81,7 +80,8 @@ object InnerTubeXPlayer {
         set(value) { field = value; currentBundle = null }
 
     /** Las pruebas la acortan. */
-    @Volatile internal var patience = NetworkPatience()
+    internal var patience = NetworkPatience()
+        set(value) { field = value; currentBundle = null }
 
     @Synchronized
     fun initialize(customCallback: PoTokenCallback? = null) {
@@ -229,7 +229,7 @@ object InnerTubeXPlayer {
             val cipher = YouTubeCipherService(transport.httpClient, store, logger)
             val extractor = PatientExtractor.create(
                 YtConfigParserImpl(transport.httpClient, transport.innerTube, store, logger).resilient(),
-                cipher, transport.innerTube, tokenProvider, logger, PLAYER_REQUEST_TIMEOUT_MS, VISITOR_DATA_TIMEOUT_MS,
+                cipher, transport.innerTube, tokenProvider, logger, patience.requestMs, VISITOR_DATA_TIMEOUT_MS,
             )
             Bundle(transport.generation, cipher, extractor).also { currentBundle = it }
         }
@@ -320,14 +320,11 @@ object InnerTubeXPlayer {
             }
         }
 
-        override suspend fun fetchEmbeddedConfig(videoId: String, useLoginCookies: Boolean): PlayerConfig =
-            SilenceWatch.watching { this@resilient.fetchEmbeddedConfig(videoId, useLoginCookies) }
-
         private suspend fun live(videoId: String, useLoginCookies: Boolean): PlayerConfig =
             try {
-                SilenceWatch.watching { this@resilient.fetchConfig(videoId, useLoginCookies) }
+                this@resilient.fetchConfig(videoId, useLoginCookies)
             } catch (_: IllegalStateException) {
-                fetchEmbeddedConfig(videoId, useLoginCookies = false)
+                this@resilient.fetchEmbeddedConfig(videoId, useLoginCookies = false)
             }.also { saveConfig(useLoginCookies, it) }
     }
 

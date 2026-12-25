@@ -306,7 +306,7 @@ class DesktopDownloads(
         }
     }
 
-    /** Sin red, `resolve` tarda unos 25 s en rendirse: se avisa antes, para que la descarga no se quede muda en «0 %». */
+    /** Sin red, `resolve` tarda unos 30 s en rendirse: se avisa antes, para que la descarga no se quede muda en «0 %». */
     private suspend fun askStream(id: String): InnerTubeXPlayer.Stream = coroutineScope {
         val ask = async { resolve(id, Tier.High) }
         repeat(SILENT_ROUNDS) {

@@ -115,6 +115,21 @@ class PlaybackRecoveryTest {
         assertFalse("en pausa, como estaba", player.state.value.playing)
     }
 
+    @Test fun siNadieContestaSeAvisaALaPrimeraYSigueSola() = withPlayer { player, url, body, _ ->
+        val calls = AtomicInteger()
+        val back = CompletableDeferred<Unit>()
+        player.resolveStream = { _, _ ->
+            if (calls.incrementAndGet() == 1) Result.failure(java.net.SocketTimeoutException("YouTube no contesta"))
+            else { back.await(); Result.success(stream(url, body.size)) }
+        }
+        player.recoveryWaitMs = { _, _ -> 1_000L }
+        player.prepareTransfer(songs, 0, 0, false)
+        player.state.first { it.error == PlaybackNotice.Offline }
+        assertEquals(1, calls.get())
+        back.complete(Unit)
+        assertEquals("a", player.loaded().id)
+    }
+
     @Test fun unaDireccionRechazadaSePideOtraVez() = withPlayer { player, url, body, rejections ->
         rejections.set(2)
         val calls = AtomicInteger()

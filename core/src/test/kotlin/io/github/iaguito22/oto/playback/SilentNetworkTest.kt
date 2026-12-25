@@ -37,6 +37,10 @@ class SilentNetworkTest {
     private val sockets = CopyOnWriteArrayList<Socket>()
     private val firstAsked = CompletableDeferred<Unit>()
 
+    /** Si contesta a la prueba de que hay alguien, y cuánto tarda. */
+    @Volatile private var probeAfterMs: Long? = null
+    @Volatile private var firstByteMs = 0L
+
     /** Qué hace con la petición número n (desde 1): null, callarse; si no, cuánto espera entre trozo y trozo. */
     @Volatile private var pauseMs: (Int) -> Long? = { null }
 
@@ -70,7 +74,7 @@ class SilentNetworkTest {
         )
         InnerTubeXPlayer.transport = tube::extractionTransport
         InnerTubeXPlayer.visitor = null
-        InnerTubeXPlayer.patience = NetworkPatience(connectMs = 500, silenceMs = 500, totalMs = 20_000)
+        InnerTubeXPlayer.patience = SHORT
     }
 
     private fun serve(socket: Socket) {
@@ -80,10 +84,16 @@ class SilentNetworkTest {
             while (!head.endsWith("\r\n\r\n")) { val b = input.read(); if (b < 0) return; head.append(b.toChar()) }
             val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
             val asked = input.readNBytes(length).toString(Charsets.UTF_8)
+            if ("generate_204" in head) {
+                Thread.sleep(probeAfterMs ?: continue)
+                socket.getOutputStream().write("HTTP/1.1 204 No Content\r\n\r\n".toByteArray())
+                continue
+            }
             val n = requests.incrementAndGet()
             firstAsked.complete(Unit)
             val pause = pauseMs(n) ?: continue
             val body = PLAYABLE.replace("VIDEO", Regex("\"videoId\":\"([^\"]+)\"").find(asked)!!.groupValues[1]).toByteArray()
+            Thread.sleep(firstByteMs)
             val out = socket.getOutputStream()
             out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\n\r\n".toByteArray())
             for (part in body.toList().chunked(body.size / 8 + 1)) { Thread.sleep(pause); out.write(part.toByteArray()); out.flush() }
@@ -99,34 +109,45 @@ class SilentNetworkTest {
 
     private suspend fun nothingLeftOpen() = withTimeout(5_000) { while (http.dispatcher.runningCallsCount() > 0) delay(10) }
 
-    @Test fun aServerThatNeverAnswersIsAConnectionError() = runBlocking {
+    @Test fun whenNobodyAnswersIsAConnectionError() = runBlocking {
         val error = withTimeout(15_000) { InnerTubeXPlayer.resolve("cancion0001", Tier.High) }.exceptionOrNull()!!
         assertEquals(LoadProblem.Offline, LoadProblem.of(error))
-        assertEquals("tras dos mudas no se prueban más clientes", 2, requests.get())
+        assertEquals("no se prueban más clientes", 1, requests.get())
         nothingLeftOpen()
     }
 
-    @Test fun oneSilentRequestGoesOnToTheNextClient() = runBlocking {
-        pauseMs = { n -> if (n == 1) null else 0L }
+    /** Quince segundos hasta el primer byte, siempre (aquí, a escala): lento, pero sonaba. */
+    @Test fun aNetworkThatAlwaysTakesFifteenSecondsStillPlays() = runBlocking {
+        InnerTubeXPlayer.patience = NetworkPatience(requestMs = 3_000, probeAfterMs = 1_200, probeMs = 1_700)
+        pauseMs = { 0L }; firstByteMs = 1_500; probeAfterMs = 1_500
+        assertTrue(withTimeout(15_000) { InnerTubeXPlayer.resolve("cancion0006", Tier.High) }.isSuccess)
+        assertEquals(1, requests.get())
+    }
+
+    /** Dos peticiones perdidas, pero hay alguien: se sigue probando, como siempre. */
+    @Test fun lostRequestsGoOnWhileSomeoneAnswers() = runBlocking {
+        probeAfterMs = 50
+        pauseMs = { n -> if (n <= 2) null else 0L }
         assertTrue(withTimeout(15_000) { InnerTubeXPlayer.resolve("cancion0002", Tier.High) }.isSuccess)
-        assertEquals(2, requests.get())
+        assertEquals(3, requests.get())
     }
 
     @Test fun aSlowAnswerThatKeepsComingIsNotCut() = runBlocking {
-        pauseMs = { 150L } // ocho trozos: más del doble de lo que se aguanta en silencio
+        probeAfterMs = 50
+        pauseMs = { 100L } // ocho trozos: bastante más de lo que se tarda en mirar si hay alguien
         assertTrue(withTimeout(15_000) { InnerTubeXPlayer.resolve("cancion0003", Tier.High) }.isSuccess)
         assertEquals(1, requests.get())
     }
 
     @Test fun theTotalLimitIsAConnectionError() = runBlocking {
-        InnerTubeXPlayer.patience = NetworkPatience(connectMs = 60_000, silenceMs = 60_000, totalMs = 300)
+        InnerTubeXPlayer.patience = NetworkPatience(totalMs = 300)
         val error = withTimeout(15_000) { InnerTubeXPlayer.resolve("cancion0004", Tier.High) }.exceptionOrNull()!!
         assertEquals(LoadProblem.Offline, LoadProblem.of(error))
         nothingLeftOpen()
     }
 
     @Test fun stoppingItIsImmediateAndWhoeverElseWantedItStillGetsIt() = runBlocking {
-        InnerTubeXPlayer.patience = NetworkPatience(connectMs = 60_000, silenceMs = 60_000, totalMs = 60_000)
+        InnerTubeXPlayer.patience = NetworkPatience()
         pauseMs = { n -> if (n == 1) null else 0L }
         val first = async(Dispatchers.IO) { InnerTubeXPlayer.resolve("cancion0005", Tier.High) }
         withTimeout(5_000) { firstAsked.await() }
@@ -137,6 +158,8 @@ class SilentNetworkTest {
     }
 
     private companion object {
+        val SHORT = NetworkPatience(requestMs = 1_500, probeAfterMs = 400, probeMs = 1_000, totalMs = 20_000)
+
         const val PLAYABLE = """{"playabilityStatus":{"status":"OK"},"streamingData":{"expiresInSeconds":"21540","adaptiveFormats":[
             {"itag":251,"url":"https://prueba.googlevideo.com/videoplayback?itag=251&clen=1000","mimeType":"audio/webm; codecs=\"opus\"","bitrate":140000,"averageBitrate":130000,"contentLength":"1000","quality":"tiny","audioQuality":"AUDIO_QUALITY_MEDIUM","approxDurationMs":"200000","audioSampleRate":"48000","audioChannels":2}]},
             "videoDetails":{"videoId":"VIDEO","title":"Prueba","author":"Nadie","channelId":"c","lengthSeconds":"200","viewCount":"1"}}"""

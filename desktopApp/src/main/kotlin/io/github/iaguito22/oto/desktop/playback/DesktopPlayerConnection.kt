@@ -310,7 +310,9 @@ class DesktopPlayerConnection(
         }
         resumeAtMs = at
         resolvingTrack = true
-        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (failure == PlaybackRecovery.Failure.Network && attempt > 1) PlaybackNotice.Offline else null) }
+        // Un corte de un momento no se anuncia; si ya se ha esperado a que alguien conteste, sí.
+        val tell = failure == PlaybackRecovery.Failure.Network && (attempt > 1 || err is java.net.SocketTimeoutException)
+        _state.update { it.copy(playing = playWhenReady, buffering = true, error = if (tell) PlaybackNotice.Offline else null) }
         resolveJob?.cancel()
         resolveJob = scope.launch {
             PlaybackRecovery.await(wait)
