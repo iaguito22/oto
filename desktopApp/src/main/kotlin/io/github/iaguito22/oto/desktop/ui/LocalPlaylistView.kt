@@ -63,7 +63,8 @@ internal fun LocalPlaylistView(list:LocalPlaylist,currentId:String?,player:Deskt
     fun play(index:Int?) {player.playShown(list,flipped,index)}
     // La búsqueda de esta lista: null con la lupa cerrada. Solo filtra lo que se ve; lo que suena sigue siendo la lista entera.
     var find by remember(list.id){mutableStateOf<String?>(null)}
-    val rows=remember(shown,find){findInList(shown.songs,find.orEmpty())}
+    val search=remember(shown){PreparedListSearch(shown.songs)}
+    val rows=remember(search,find){search.find(find.orEmpty())}
     val playingAt=remember(shown,currentId){shown.songs.indexOfFirst{it.id==currentId}}
     val listActions=if(playingAt<0) actions else {
         val goToPlaying=ContextMenuItem("Ir a la que suena") {

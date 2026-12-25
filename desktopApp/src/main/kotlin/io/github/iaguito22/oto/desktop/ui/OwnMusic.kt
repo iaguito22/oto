@@ -12,6 +12,7 @@ import io.github.iaguito22.oto.lyrics.Lyrics
 import io.github.iaguito22.oto.lyrics.LyricsQuery
 import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.NowPlaying
+import io.github.iaguito22.oto.importer.Matcher
 import io.github.iaguito22.oto.ui.menu.SongFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -27,6 +28,42 @@ internal fun findInList(songs: List<Heard>, query: String): List<IndexedValue<He
     val filter = SongFilter(query)
     val all = songs.withIndex().toList()
     return if (filter.blank) all else all.filter { filter.matches("${it.value.title} ${it.value.artist}") }
+}
+
+/**
+ * Índice de una lista ya normalizada para buscar en cada tecla sin volver a pasar cada canción por [Matcher.norm].
+ * Se crea una vez por lista (p. ej. con `remember(shown)`); la normalización es perezosa para no pagar nada mientras
+ * la lupa esté cerrada o vacía.
+ */
+internal class PreparedListSearch(songs: List<Heard>, private val normalize: (String) -> String = Matcher::norm) {
+    private val entries: List<IndexedValue<Heard>> = songs.withIndex().toList()
+    private val norm: Array<String> by lazy(LazyThreadSafetyMode.NONE) {
+        Array(entries.size) { i ->
+            val song = entries[i].value
+            normalize("${song.title} ${song.artist}")
+        }
+    }
+
+    fun find(query: String): List<IndexedValue<Heard>> {
+        val raw = query.trim()
+        if (raw.isEmpty()) return entries
+        val words = Matcher.norm(raw).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) {
+            // Solo signos («+»): se compara tal cual, igual que SongFilter.matches.
+            val out = ArrayList<IndexedValue<Heard>>()
+            for (e in entries) {
+                if ("${e.value.title} ${e.value.artist}".contains(raw, ignoreCase = true)) out += e
+            }
+            return out
+        }
+        val indexed = norm
+        val out = ArrayList<IndexedValue<Heard>>()
+        for (i in entries.indices) {
+            val n = indexed[i]
+            if (words.all { it in n }) out += entries[i]
+        }
+        return out
+    }
 }
 
 /** El panel izquierdo: las fijadas, en el orden de «Tu música»; debajo, el resto por uso y al final las carpetas vacías. */
