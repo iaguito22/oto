@@ -761,15 +761,16 @@ class Prefs(
     // ---- Copias en este dispositivo (ver LibraryVault) ----
 
     suspend fun libraryCopy(): LibraryCopy {
-        val now = linkedLibrarySnapshot()
+        val p = store.data.first()
+        val now = linkedLibrarySnapshot(p)
         return LibraryCopy(System.currentTimeMillis(), now.lists, now.likes, now.folders, now.pinned, now.flipped, history.first(),
-            decodeFollowed(store.data.first()[FOLLOWED]))
+            decodeFollowed(p[FOLLOWED]))
     }
 
     /** Lo que volvería con [copy]: listas que ya no están, canciones que faltan en las que sí y Me gusta que no quitaste tú. */
     suspend fun missingFrom(copy: LibraryCopy): LibraryRestore {
         val p = store.data.first()
-        return missing(copy, linkedLibrarySnapshot())
+        return missing(copy, linkedLibrarySnapshot(p))
             .copy(followed = newFollowed(copy.followed, decodeFollowed(p[FOLLOWED]), p[UNFOLLOWED].orEmpty()))
     }
 
