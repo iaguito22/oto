@@ -1,6 +1,8 @@
 package io.github.iaguito22.oto
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.iaguito22.oto.remote.LibraryReplica
@@ -9,8 +11,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,7 +34,52 @@ class LibrarySafetyTest {
 
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
 
+
+            afterRead = null
+            listOf(initial, unchanged, changed, recovered, stable))
+            lists.reads = 0
+            main.reads = 0
+            reads++
+            replica.export()
+            return main.reads to lists.reads
+            return source.data.onEach { action() }
+            val action = afterRead ?: return source.data
+        // Contar las consultas directas, sin sumar emisiones de los flujos compartidos de Prefs.
+        assertEquals("7", state.likes.single().id)
+        assertEquals("Antes", replica.export().getJSONObject(key).getString("v"))
+        assertEquals("Después", replica.export().getJSONObject(key).getString("v"))
+        assertEquals("Otra", state.lists.single().name)
+        assertEquals(listOf(1 to 1, 1 to 1, 1 to 1, 2 to 2, 1 to 1),
+        lists.afterRead = { prefs.renamePlaylist(id, "Después") }
+        lists.edit { it.remove(playlistsKey) }
+        main.edit { it.remove(likedKey) }
+        override val data: Flow<Preferences> get() {
+        prefs.renamePlaylist(id, "Otra")
+        prefs.setLiked(song("7"), true)
+        suspend fun capture(): Pair<Int, Int> {
+        val changed = capture()
+        val id = prefs.createPlaylist("Antes")
+        val id = prefs.createPlaylist("Una")
+        val initial = capture()
+        val key = """["name","$id"]"""
+        val lists = CountedStore(store("lists"))
+        val main = CountedStore(store("main"))
+        val prefs = Prefs(main, lists)
+        val prefs = Prefs(store("main"), lists)
+        val recovered = capture()
+        val replica = LibraryReplica(prefs, File(dir, "replica.json"))
+        val stable = capture()
+        val state = prefs.linkedLibrarySnapshot()
+        val unchanged = capture()
+        var afterRead: (suspend () -> Unit)? = null
+        var reads = 0
+        }
+    @Test fun lecturasPorCapturaYTrasRecuperar() = runBlocking {
+    @Test fun unaEdicionDuranteLaLecturaSeExportaConSuVersion() = runBlocking {
+    @Test fun unaListaIlegibleNoBorraLasDemas() = runBlocking {
     @Test fun unaListaIlegibleNoBorraLasDemas(): Unit = runBlocking {
+    private class CountedStore(private val source: DataStore<Preferences>) : DataStore<Preferences> by source {
+    }
         val lists = store("lists")
         val prefs = Prefs(store("main"), lists)
         lists.edit { it[playlistsKey] = """[{"id":"a","n":"Buena","s":[{"id":"1","t":"T","a":"A"}]},{"n":"sin id"},{"id":"c","n":"Otra","s":[{"t":"sin id"},{"id":"2","t":"T","a":"A"}]}]""" }
@@ -78,6 +128,8 @@ class LibrarySafetyTest {
         val lists = store("lists")
         val a = Prefs(store("main"), lists)
         val ra = LibraryReplica(a, File(dir, "a.json"))
+        // Abrir el flujo compartido antes de escribir: si se abre a mitad, se queda con el valor viejo (ver eventually).
+        withTimeout(10_000) { a.playlists.first() }
         val id = a.createPlaylist("Una", listOf(song("1")))
         ra.export()
         val copy = a.playlists.eventually("la lista no se guardó") { it.isNotEmpty() }.single()

@@ -6,8 +6,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Espera a que lo guardado cumpla [ok], volviendo a leer cada vez. Un `first { … }` sobre un DataStore puede no terminar
- * nunca: si empieza a leer a mitad de una escritura, recibe el valor viejo y no el aviso del nuevo (pendientes.md).
+ * Espera a que lo guardado cumpla [ok], con límite. Si un flujo de DataStore se abre a mitad de una escritura, se queda
+ * con el valor viejo (pendientes.md); en los compartidos (`liked`, `playlists`, `playlistModes`) releer no basta: si el
+ * código escribe por su cuenta, abrirlos antes con `first()`.
  */
 suspend fun <T> Flow<T>.eventually(what: String, ok: (T) -> Boolean): T {
     var last: T? = null

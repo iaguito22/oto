@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -32,6 +33,8 @@ class PlaylistModesTest {
                 PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "main.preferences_pb") }),
                 PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "lists.preferences_pb") }),
             )
+            // Abrir el flujo compartido antes de escribir: si se abre a mitad, se queda con el valor viejo (ver eventually).
+            withTimeout(10_000) { prefs.playlistModes.first() }
             val modes = PlaylistModes(prefs, scope, shuffle = true)
             assertEquals(PlaylistMode(true, LoopMode.Off), modes.start("a"))
             modes.save("a", modes.of("a").copy(shuffle = false, loop = LoopMode.One))
