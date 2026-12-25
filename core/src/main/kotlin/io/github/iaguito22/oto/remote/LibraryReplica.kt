@@ -42,6 +42,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private var needsPersist = false
     private var clock = 0L
     private var lastPulled: String? = null
+    /** Lo último recibido está en [entries] pero no llegó a los ajustes (no se pudieron guardar): hay que repetir la unión. */
+    private var unapplied = false
 
     private fun ensureLoaded() {
         if (loaded) return
@@ -311,6 +313,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 val id = keyPart(k, 1)
                 if (id in observed.likeChanges) return
             }
+            // La mitad de una unión que sí llegó a los ajustes no es un cambio de aquí: conserva su fecha y su autor.
+            if (unapplied && ent.optJSONObject(k)?.let { same(it.opt("v"), now.opt(k)) } == true) return
             if (!same(now.opt(k), before.opt(k))) {
                 clock = maxOf(clock + 1, System.currentTimeMillis())
                 setEntry(k, JSONObject().put("t", if (first) 0 else clock).put("d", device).put("v", now.opt(k) ?: JSONObject.NULL))
@@ -399,7 +403,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
     }
 
     private fun persist() {
-        if (!needsPersist) return
+        // Sin aplicar no se guarda: al reiniciar, lo recibido que falta en los ajustes parecería borrado aquí.
+        if (!needsPersist || unapplied) return
         var digest = ""
         writeAtomically(file) { tmp ->
             tmp.outputStream().use { out ->
@@ -462,6 +467,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
      * un cambio propio (que recogerá el otro) haría pedírselo todo con cada estado que manda.
      */
     suspend fun pull(remoteDigest: String, ask: suspend (JSONObject) -> JSONObject) {
+        // Los registros ya están aquí y el resumen puede coincidir: se aplican sin volver a pedirlos.
+        if (unapplied) merge(JSONObject())
         if (remoteDigest == lastPulled) return
         if (remoteDigest != digest()) merge(ask(request()))
         lastPulled = remoteDigest.ifEmpty { null }
@@ -496,6 +503,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 capture()
                 val expected = observed
                 val ent = entries
+                unapplied = true
                 val rKeys = remote.keys()
                 while (rKeys.hasNext()) {
                     val k = rKeys.next()
@@ -573,9 +581,9 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 val likes = activeLikes.map { it.second.getJSONObject("v").toHeard() }
                 // Nada nuevo para los ajustes: comprobarlo es mucho más barato que volver a guardarlos enteros.
                 if (lists == expected.lists && likes == expected.likes && folders == expected.folders && pinned == expected.pinned &&
-                    flipped == expected.flipped && likeChanges == expected.likeChanges) { persist(); return@withLock }
+                    flipped == expected.flipped && likeChanges == expected.likeChanges) { unapplied = false; persist(); return@withLock }
                 if (prefs.applyLinkedLibrary(expected, lists, likes, folders, pinned, flipped, likeChanges)) {
-                    observed = prefs.linkedLibrarySnapshot(); previous = observed; persist(); return@withLock
+                    observed = prefs.linkedLibrarySnapshot(); previous = observed; unapplied = false; persist(); return@withLock
                 }
             }
             error("La biblioteca está cambiando; se reintentará la sincronización")

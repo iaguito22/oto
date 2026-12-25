@@ -1,6 +1,8 @@
 package io.github.iaguito22.oto.remote
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import io.github.iaguito22.oto.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -235,6 +237,47 @@ class LibraryReplicaTest {
             assertTrue(pc.prefs.linkedLibrarySnapshot().likes.any{it.id=="1"})
             repeat(5){state()};assertEquals(3,asked)
             assertEquals(listOf("2"),pc.prefs.linkedLibrarySnapshot().likes.map{it.id})
+        } finally {scope.cancel()}
+    }
+
+    private class FailingStore(private val store: DataStore<Preferences>) : DataStore<Preferences> by store {
+        var failures = 0
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+            if (failures > 0) { failures--;throw java.io.IOException("Archivo ocupado") }
+            return store.updateData(transform)
+        }
+    }
+
+    /** Lo recibido que no llegó a los ajustes se aplica después, aunque los resúmenes ya coincidan. */
+    @Test fun aMergeThatCouldNotBeSavedIsAppliedOnTheNextState()=runBlocking {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            for (failing in listOf("lists","main")) for (restart in listOf(false,true)) {
+                val case="$failing, reinicio $restart"
+                val dir=Files.createTempDirectory("oto-replica-unapplied").toFile()
+                fun store(name: String)=FailingStore(PreferenceDataStoreFactory.create(scope=scope,produceFile={File(dir,"$name.preferences_pb")}))
+                val main=store("main");val lists=store("lists");val prefs=Prefs(main,lists)
+                var here=LibraryReplica(prefs,File(dir,"here.json"));val other=Device(dir,scope,"other");var asked=0
+                suspend fun pull()=here.pull(other.replica.digest()) { asked++;other.replica.answer(wire(it)) }
+                val one=Heard("1","Una","Artista",null);val two=Heard("2","Dos","Artista",null);val three=Heard("3","Tres","Artista",null)
+                val list=other.prefs.createPlaylist("Lista",listOf(one,two));other.prefs.setLikedAll(listOf(one,two),true)
+                pull();assertEquals(1,asked)
+                prefs.setLiked(three,true);other.replica.merge(wire(here.export()))
+                other.prefs.addToPlaylist(list,three);other.prefs.removeFromPlaylist(list,"1");other.prefs.setLiked(one,false)
+                (if (failing=="lists") lists else main).failures=1
+                assertTrue(case,runCatching{pull()}.isFailure);here.digest()
+                if (restart) here=LibraryReplica(prefs,File(dir,"here.json"))
+                val before=asked
+                repeat(5){pull()}
+                assertTrue(case,asked-before<=(if (restart) 1 else 0))
+                other.replica.merge(wire(here.export()));pull()
+                for (p in listOf(prefs,other.prefs)) {
+                    val now=p.linkedLibrarySnapshot()
+                    assertEquals(case,setOf("2","3"),now.lists.single().songs.map{it.id}.toSet())
+                    assertEquals(case,setOf("2","3"),now.likes.map{it.id}.toSet())
+                }
+                assertEquals(case,other.replica.digest(),here.digest())
+            }
         } finally {scope.cancel()}
     }
 }
