@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -36,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
@@ -95,6 +97,8 @@ class DesktopDownloads(
     /** Una canción acabada por línea, todavía sin pasar a [indexFile]: si el proceso muere, no se pierde ninguna. */
     private val freshFile = File(dir, "index.nuevas")
     private val indexLock = Mutex()
+    /** El índice está, pero no se dejó leer (otro programa lo tenía abierto): hasta conseguirlo no se escribe encima. */
+    @Volatile private var indexUnread = false
     val covers = SavedArtwork(File(dir, "art"), fetchCover)
 
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
@@ -154,6 +158,7 @@ class DesktopDownloads(
 
         syncJob = scope.launch {
             indexLoaded.await()
+            var swept = false
             combine(
                 prefs.downloadLists,
                 prefs.downloadSongs,
@@ -172,6 +177,7 @@ class DesktopDownloads(
                 .collect { wanted ->
                     _wanted.value = wanted
                     sync(wanted)
+                    if (!swept) { swept = true; sweep(wanted.keys) }
                 }
         }
 
@@ -188,7 +194,7 @@ class DesktopDownloads(
             indexLoaded.await()
             for (change in indexDirty) {
                 delay(indexEveryMs)
-                saveIndex()
+                if (!saveIndex()) indexDirty.trySend(Unit) // Ocupado o sin sitio: se insiste; mientras, manda `index.nuevas`.
             }
         }
 
@@ -355,7 +361,8 @@ class DesktopDownloads(
 
     private suspend fun markDone(id: String, file: File, quality: Quality, itag: Int, loudnessDb: Double?) {
         // Con el candado del índice: lo que sale como descargado ya está apuntado en disco, y nadie borra el apunte antes de tiempo.
-        indexLock.withLock {
+        // Sin cancelación a medias: el archivo ya está entero en la carpeta y quien la quite tiene que saberlo.
+        withContext(NonCancellable) { indexLock.withLock {
             val entry = _entries.value[id] ?: return@withLock
             val done = entry.copy(
                 file = file.name,
@@ -370,7 +377,7 @@ class DesktopDownloads(
             // El salto de línea va delante: si un corte dejó la última a medias, no estropea la siguiente.
             runCatching { freshFile.appendText("\n" + toJson(done)) }.onFailure { Timber.w(it, "No se pudo apuntar una descarga") }
             update(id) { done }
-        }
+        } }
         indexDirty.trySend(Unit)
         coverCheck.trySend(Unit)
     }
@@ -398,10 +405,26 @@ class DesktopDownloads(
                 val entry = _entries.value[id] ?: return@forEach
                 runCatching { if (entry.file.isNotEmpty()) File(dir, entry.file).delete() }
                 runCatching { File(dir, "$id.part").delete() }
+                if (entry.file.isEmpty()) AUDIO.forEach { ext -> runCatching { File(dir, "$id.$ext").delete() } }
             }
             _entries.update { it - batch.toSet() }
         }
-        saveIndex() // Si se corta antes, al abrir se saltan las que ya no tienen archivo.
+        // Si se corta antes, al abrir se saltan las que ya no tienen archivo.
+        if (!saveIndex()) indexDirty.trySend(Unit)
+    }
+
+    /**
+     * Al arrancar, lo que dejó a medias un cierre: trozos y audios de canciones que ya no se quieren y que el índice no conoce.
+     * Sin nada pedido solo se tiran los trozos: ante la duda, un audio entero se queda.
+     */
+    private suspend fun sweep(wanted: Set<String>) = withContext(Dispatchers.IO) {
+        if (indexUnread) return@withContext
+        val known = _entries.value.values.mapTo(HashSet()) { it.file }
+        fileSizes().keys.forEach { name ->
+            val ext = name.substringAfterLast('.', "")
+            val leftover = ext == "part" || (ext in AUDIO && wanted.isNotEmpty())
+            if (leftover && name !in known && name.substringBeforeLast('.') !in _wanted.value) runCatching { File(dir, name).delete() }
+        }
     }
 
     /** Todo fuera: lo pedido en Prefs y lo bajado. */
@@ -412,6 +435,7 @@ class DesktopDownloads(
         _entries.value = emptyMap()
         covers.clear()
         dir.listFiles()?.forEach { it.delete() }
+        indexUnread = false
         coverCheck.trySend(Unit)
         saveIndex()
     }
@@ -438,10 +462,11 @@ class DesktopDownloads(
             val entry = fromJson(o, sizes) ?: return
             map[entry.id] = entry
         }
-        if (indexFile.exists()) runCatching {
-            val array = JSONArray(indexFile.readText())
-            for (i in 0 until array.length()) array.optJSONObject(i)?.let(::add)
-        }.onFailure { Timber.w(it, "No se pudo leer el índice de descargas") }
+        // Un antivirus lo suelta enseguida; si no, se vuelve a probar al guardar.
+        val index = generateSequence { readIndex() ?: run { Thread.sleep(150); null } }.firstOrNull() ?: readIndex()
+        indexUnread = index == null
+        if (index == null) indexDirty.trySend(Unit)
+        index?.forEach(::add)
         if (freshFile.exists()) {
             runCatching {
                 freshFile.forEachLine { line -> if (line.isNotBlank()) runCatching { add(JSONObject(line)) } }
@@ -449,6 +474,35 @@ class DesktopDownloads(
             indexDirty.trySend(Unit)
         }
         if (map.isNotEmpty()) _entries.value = map
+    }
+
+    /** Lo que dice el índice, o null si está pero no se deja leer. */
+    private fun readIndex(): List<JSONObject>? {
+        if (!indexFile.exists()) return emptyList()
+        val text = try { indexFile.readText() } catch (e: IOException) {
+            Timber.w(e, "No se pudo leer el índice de descargas")
+            return null
+        }
+        fun parse(json: String) = JSONArray(json).let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }
+        return try { parse(text) } catch (e: JSONException) {
+            // Hasta la 2.5.0 se escribía en el sitio y un corte lo dejaba a medias: se guarda aparte y vale hasta la última entera.
+            Timber.w(e, "El índice de descargas está cortado")
+            runCatching { indexFile.copyTo(File(dir, "index.roto.json"), overwrite = true) }
+            generateSequence(text.lastIndexOf("},")) { text.lastIndexOf("},", it - 1) }.takeWhile { it > 0 }.take(20)
+                .firstNotNullOfOrNull { cut -> runCatching { parse(text.substring(0, cut + 1) + "]") }.getOrNull() }.orEmpty()
+        }
+    }
+
+    /** Segundo intento con un índice que no se dejó leer: lo que se siga queriendo vuelve a estar descargado, sin pedirlo otra vez. */
+    private fun recoverIndex(): Boolean {
+        val index = readIndex() ?: return false
+        val sizes = fileSizes()
+        val old = index.mapNotNull { fromJson(it, sizes) }.filter { it.id in _wanted.value }
+        val back = old.filter { _entries.value[it.id]?.state != State.Done }.associateBy { it.id }
+        back.keys.forEach { active[it]?.cancel() } // Sin esperar: puede estar esperando este mismo candado.
+        _entries.update { it + back }
+        indexUnread = false
+        return true
     }
 
     private fun fromJson(o: JSONObject, sizes: Map<String, Long>): Entry? {
@@ -483,7 +537,9 @@ class DesktopDownloads(
         entry.loudnessDb?.takeIf { it.isFinite() }?.let { put("loudnessDb", it) }
     }
 
-    private suspend fun saveIndex() = indexLock.withLock {
+    /** `false` si no se pudo: el índice de antes y `index.nuevas` siguen como estaban. */
+    private suspend fun saveIndex(): Boolean = indexLock.withLock {
+        if (indexUnread && !recoverIndex()) return@withLock false
         runCatching {
             val array = JSONArray()
             _entries.value.values
@@ -492,15 +548,16 @@ class DesktopDownloads(
             dir.mkdirs()
             // Entero o nada: un corte a mitad no puede dejar el índice roto.
             val temp = File(dir, "index.json.tmp")
-            temp.writeText(array.toString())
+            temp.outputStream().use { it.write(array.toString().toByteArray()); it.fd.sync() }
             Files.move(temp.toPath(), indexFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             freshFile.delete()
-        }.onFailure { Timber.w(it, "No se pudo guardar el índice de descargas") }
+        }.onFailure { Timber.w(it, "No se pudo guardar el índice de descargas") }.isSuccess
     }
 
     private companion object {
         const val PARALLEL = 2
         const val REMOVE_BATCH = 250
+        val AUDIO = listOf("webm", "m4a")
         const val RETRIES = 6
         const val SYNC_DEBOUNCE_MS = 400L
         const val RETRY_EVERY_MS = 60_000L
