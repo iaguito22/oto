@@ -38,6 +38,70 @@ object DjAlign {
         windowSec: Double = 6.0,
         minShiftMs: Double = -maxShiftMs,
         outSpeed: FloatArray? = null,
+    ): Pair<Double, Double> = kickPhaseShiftCore(
+        outFrames = monoOut.size,
+        inFrames = monoIn.size,
+        outMono = monoOut,
+        outStereo = null,
+        inMono = monoIn,
+        inStereo = null,
+        sampleRate = sampleRate,
+        outStartFrame = outStartFrame,
+        inStartFrame = inStartFrame,
+        ratio = ratio,
+        maxShiftMs = maxShiftMs,
+        windowSec = windowSec,
+        minShiftMs = minShiftMs,
+        outSpeed = outSpeed,
+    )
+
+    /**
+     * Variante estéreo de [kickPhaseShiftMs]: lee directamente el tramo necesario `[outFrom..outTo)` y `[inFrom..inTo)`
+     * promediando canales al vuelo sin convertir ni copiar los búferes completos a mono.
+     */
+    fun kickPhaseShiftMsStereo(
+        stereoOut: FloatArray,
+        stereoIn: FloatArray,
+        sampleRate: Int,
+        outStartFrame: Int,
+        inStartFrame: Int,
+        ratio: Double,
+        maxShiftMs: Double,
+        windowSec: Double = 6.0,
+        minShiftMs: Double = -maxShiftMs,
+        outSpeed: FloatArray? = null,
+    ): Pair<Double, Double> = kickPhaseShiftCore(
+        outFrames = stereoOut.size / 2,
+        inFrames = stereoIn.size / 2,
+        outMono = null,
+        outStereo = stereoOut,
+        inMono = null,
+        inStereo = stereoIn,
+        sampleRate = sampleRate,
+        outStartFrame = outStartFrame,
+        inStartFrame = inStartFrame,
+        ratio = ratio,
+        maxShiftMs = maxShiftMs,
+        windowSec = windowSec,
+        minShiftMs = minShiftMs,
+        outSpeed = outSpeed,
+    )
+
+    private fun kickPhaseShiftCore(
+        outFrames: Int,
+        inFrames: Int,
+        outMono: FloatArray?,
+        outStereo: FloatArray?,
+        inMono: FloatArray?,
+        inStereo: FloatArray?,
+        sampleRate: Int,
+        outStartFrame: Int,
+        inStartFrame: Int,
+        ratio: Double,
+        maxShiftMs: Double,
+        windowSec: Double,
+        minShiftMs: Double,
+        outSpeed: FloatArray?,
     ): Pair<Double, Double> {
         val step = max(1, sampleRate / 1000) // ~1 ms por paso
         val r = ratio.coerceIn(0.75, 1.35)
@@ -47,28 +111,65 @@ object DjAlign {
         val margin = (0.25 * sampleRate).roundToInt()
 
         val outFrom = (outStartFrame - margin).coerceAtLeast(0)
-        val outTo = min(monoOut.size, outStartFrame + winBins * step + margin)
+        val outTo = min(outFrames, outStartFrame + winBins * step + margin)
         val needIn = (winBins * r).roundToInt() + max(0, maxShiftBins) + 2
         val inFrom = (inStartFrame + minShiftBins * step - margin).coerceAtLeast(0)
-        val inTo = min(monoIn.size, inStartFrame + needIn * step + margin)
+        val inTo = min(inFrames, inStartFrame + needIn * step + margin)
         if (outTo - outFrom < sampleRate || inTo - inFrom < sampleRate) return 0.0 to 0.0
 
-        fun bandOnsetEnvelope(src: FloatArray, from: Int, to: Int, lowHz: Double, highHz: Double, halfWinSec: Double): FloatArray {
-            val filt = DjDsp.bandpassOrder4(src.copyOfRange(from, to), lowHz, highHz, sampleRate)
-            val bins = filt.size / step
+        // Un único acumulado de cuadrados reutilizado en las 8 bandas (4 de A + 4 de B), sin copyOfRange ni filt.
+        val prefixSq = DoubleArray(max(outTo - outFrom, inTo - inFrom) + 1)
+        val smoothWeights = floatArrayOf(1f / 16f, 2f / 16f, 3f / 16f, 4f / 16f, 3f / 16f, 2f / 16f, 1f / 16f)
+
+        fun bandOnsetEnvelope(
+            mono: FloatArray?,
+            stereo: FloatArray?,
+            from: Int,
+            to: Int,
+            lowHz: Double,
+            highHz: Double,
+            halfWinSec: Double,
+        ): FloatArray {
+            val len = to - from
+            val bins = len / step
             if (bins <= 1) return FloatArray(bins)
-            // RMS deslizante (±halfWinSec): aplana la oscilación de la onda conservando el ataque al milisegundo.
-            val prefixSq = DoubleArray(filt.size + 1)
-            for (nIdx in filt.indices) {
-                val v = filt[nIdx].toDouble()
-                prefixSq[nIdx + 1] = prefixSq[nIdx] + v * v
+            // Filtro pasa-banda Butterworth de 4º orden en flujo directo hacia prefixSq (equivale a DjDsp.bandpassOrder4).
+            val hp1 = Biquad.highpass(lowHz, sampleRate)
+            val hp2 = Biquad.highpass(lowHz, sampleRate)
+            val lp1 = Biquad.lowpass(highHz, sampleRate)
+            val lp2 = Biquad.lowpass(highHz, sampleRate)
+            prefixSq[0] = 0.0
+            var accSq = 0.0
+            if (stereo != null) {
+                for (nIdx in 0 until len) {
+                    val f = (from + nIdx) * 2
+                    var s = hp1.processSample((0.5f * (stereo[f] + stereo[f + 1])).toDouble())
+                    s = hp2.processSample(s)
+                    s = lp1.processSample(s)
+                    s = lp2.processSample(s)
+                    val v = s.toFloat().toDouble()
+                    accSq += v * v
+                    prefixSq[nIdx + 1] = accSq
+                }
+            } else {
+                val src = mono!!
+                for (nIdx in 0 until len) {
+                    var s = hp1.processSample(src[from + nIdx].toDouble())
+                    s = hp2.processSample(s)
+                    s = lp1.processSample(s)
+                    s = lp2.processSample(s)
+                    val v = s.toFloat().toDouble()
+                    accSq += v * v
+                    prefixSq[nIdx + 1] = accSq
+                }
             }
+            // RMS deslizante (±halfWinSec): aplana la oscilación de la onda conservando el ataque al milisegundo.
             val halfWin = max(step, ((halfWinSec * sampleRate)).roundToInt())
             val logRms = FloatArray(bins)
             for (i in 0 until bins) {
                 val center = i * step + step / 2
                 val wFrom = (center - halfWin).coerceAtLeast(0)
-                val wTo = (center + halfWin).coerceAtMost(filt.size)
+                val wTo = (center + halfWin).coerceAtMost(len)
                 val meanSq = (prefixSq[wTo] - prefixSq[wFrom]) / max(1, wTo - wFrom)
                 logRms[i] = kotlin.math.ln(1e-4 + sqrt(meanSq)).toFloat()
             }
@@ -78,11 +179,10 @@ object DjAlign {
             }
             // Suavizado ligero (~7 ms simétrico) para absorber micro-variaciones del WSOLA manteniendo el ataque exacto del bombo.
             val smooth = FloatArray(bins)
-            val weights = floatArrayOf(1f / 16f, 2f / 16f, 3f / 16f, 4f / 16f, 3f / 16f, 2f / 16f, 1f / 16f)
             for (i in 0 until bins) {
                 var acc = 0f
                 for (k in -3..3) {
-                    acc += rawOnset[(i + k).coerceIn(0, bins - 1)] * weights[k + 3]
+                    acc += rawOnset[(i + k).coerceIn(0, bins - 1)] * smoothWeights[k + 3]
                 }
                 smooth[i] = acc
             }
@@ -91,10 +191,10 @@ object DjAlign {
         // Ataques en cuatro bandas (bombo, cuerpo, chasquido y caja, platos), cada una frente a su percentil 99. En el
         // cuadre los graves de B no suenan hasta el cambio de graves: lo que se oye junto son los ataques, y el cuerpo
         // grave del bombo puede llegar 10–30 ms después de su chasquido (808 de ataque blando).
-        fun beatOnsetEnvelope(src: FloatArray, from: Int, to: Int): FloatArray {
+        fun beatOnsetEnvelope(mono: FloatArray?, stereo: FloatArray?, from: Int, to: Int): FloatArray {
             var sum: FloatArray? = null
             for (band in ONSET_BANDS) {
-                val e = bandOnsetEnvelope(src, from, to, band[0], band[1], band[2])
+                val e = bandOnsetEnvelope(mono, stereo, from, to, band[0], band[1], band[2])
                 if (e.isEmpty()) return e
                 val sorted = e.copyOf().also { it.sort() }
                 val scale = 1f / (sorted[((sorted.size - 1) * 0.99).roundToInt()] + 1e-9f)
@@ -103,8 +203,8 @@ object DjAlign {
             }
             return sum ?: FloatArray(0)
         }
-        val envOut = beatOnsetEnvelope(monoOut, outFrom, outTo)
-        val envIn = beatOnsetEnvelope(monoIn, inFrom, inTo)
+        val envOut = beatOnsetEnvelope(outMono, outStereo, outFrom, outTo)
+        val envIn = beatOnsetEnvelope(inMono, inStereo, inFrom, inTo)
         val outBase = (outStartFrame - outFrom) / step
         val inBase = (inStartFrame - inFrom) / step
         val n = min(winBins, envOut.size - outBase)
@@ -116,49 +216,46 @@ object DjAlign {
             for (i in 0 until n) bAt[i] = (i * r).roundToInt()
         } else {
             val ratioB = r * outSpeed.last().toDouble().coerceIn(0.55, 1.85)
-            var outFrames = 0.0
+            var outFramesAcc = 0.0
             var f = 0
             for (i in 0 until n) {
-                bAt[i] = (outFrames * ratioB / step).roundToInt()
+                bAt[i] = (outFramesAcc * ratioB / step).roundToInt()
                 repeat(step) {
-                    outFrames += 1.0 / outSpeed[min(f, outSpeed.lastIndex)].toDouble().coerceIn(0.55, 1.85)
+                    outFramesAcc += 1.0 / outSpeed[min(f, outSpeed.lastIndex)].toDouble().coerceIn(0.55, 1.85)
                     f++
                 }
             }
         }
 
+        val envInSize = envIn.size
         fun evalLag(lag: Int, sampleStep: Int): Double {
+            val baseIn = inBase + lag
             var sumA = 0.0
             var sumB = 0.0
+            var sumA2 = 0.0
+            var sumB2 = 0.0
+            var sumAB = 0.0
             var cnt = 0
             var i = 0
             while (i < n) {
-                val j = inBase + bAt[i] + lag
-                if (j in 0 until envIn.size) {
-                    sumA += envOut[outBase + i]
-                    sumB += envIn[j]
+                val j = baseIn + bAt[i]
+                if (j in 0 until envInSize) {
+                    val a = envOut[outBase + i].toDouble()
+                    val b = envIn[j].toDouble()
+                    sumA += a
+                    sumB += b
+                    sumA2 += a * a
+                    sumB2 += b * b
+                    sumAB += a * b
                     cnt++
                 }
                 i += sampleStep
             }
             if (cnt < max(25, n / (2 * sampleStep))) return Double.NEGATIVE_INFINITY
-            val meanA = sumA / cnt
-            val meanB = sumB / cnt
-            var num = 0.0
-            var eA = 0.0
-            var eB = 0.0
-            i = 0
-            while (i < n) {
-                val j = inBase + bAt[i] + lag
-                if (j in 0 until envIn.size) {
-                    val a = envOut[outBase + i] - meanA
-                    val b = envIn[j] - meanB
-                    num += a * b
-                    eA += a * a
-                    eB += b * b
-                }
-                i += sampleStep
-            }
+            val invCnt = 1.0 / cnt
+            val num = sumAB - sumA * sumB * invCnt
+            val eA = max(0.0, sumA2 - sumA * sumA * invCnt)
+            val eB = max(0.0, sumB2 - sumB * sumB * invCnt)
             return num / (sqrt(eA * eB) + 1e-9)
         }
 

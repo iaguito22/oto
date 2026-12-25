@@ -162,8 +162,6 @@ object DjBridgeRenderer {
             (spec.style == DjBridgeStyle.VocalCarryover && spec.stemRole != StemTransitionRole.VocalEchoThrowA && spec.beatAligned != false) ||
             spec.style == DjBridgeStyle.ClubMashup
         val refinedShiftMs = if (dualBeatStyle || filterEchoBeatAligned || smartFadeLock) {
-            val monoA = DjDsp.stereoToMono(sliceA)
-            val monoB = DjDsp.stereoToMono(sliceB)
             val outRatio = outgoingRatio(spec)
             val ratio = (beatMatchRatio(spec) / outRatio).coerceIn(0.75, 1.35)
             val beatMs = if (spec.bpmA > 20.0) 60_000.0 / (spec.bpmA * outRatio) else 500.0
@@ -195,9 +193,9 @@ object DjBridgeRenderer {
                 val ramp = outRampFrames(rawAFrames, outRampSec, sampleRate)
                 outRampCurve(ramp + 1, outRatio, ramp)
             } else null
-            DjAlign.kickPhaseShiftMs(
-                monoOut = monoA,
-                monoIn = monoB,
+            DjAlign.kickPhaseShiftMsStereo(
+                stereoOut = sliceA,
+                stereoIn = sliceB,
                 sampleRate = sampleRate,
                 outStartFrame = msToFrameA(spec.cueOutStartMs) + outOffsetFrames,
                 inStartFrame = msToFrameB(spec.entryInMs),
