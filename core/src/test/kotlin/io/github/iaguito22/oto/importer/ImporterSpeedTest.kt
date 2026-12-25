@@ -163,6 +163,8 @@ class ImporterSpeedTest {
             // Ya está en los Me gusta de Oto: no debe buscarse en red.
             val localHit = song("yt-local", "Get Lucky", "Daft Punk")
             prefs.addLikedAll(listOf(localHit))
+            // El importador consulta el último valor publicado por liked.
+            withTimeout(10_000) { prefs.liked.first { localHit in it } }
 
             val searches = AtomicInteger(0)
             val importer = Importer(
