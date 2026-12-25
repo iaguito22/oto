@@ -18,12 +18,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
@@ -65,7 +68,12 @@ class CloudEditTest {
     private suspend fun sync(): Unit = suspendCoroutineUninterceptedOrReturn { continuation ->
         val method = Cloud::class.java.getDeclaredMethod("sync", CloudSelection::class.java, Continuation::class.java)
         method.isAccessible = true
-        method.invoke(cloud, CloudSelection(exports = setOf("lista")), continuation)
+        try {
+            method.invoke(cloud, CloudSelection(exports = setOf("lista")), continuation)
+        } catch (e: InvocationTargetException) {
+            // Si sync falla antes de suspenderse, la reflexión envuelve el error.
+            throw e.targetException
+        }
     }
 
     private suspend fun prepare(count: Int, remove: Boolean = false, rename: Boolean = false, folder: String? = null) {
@@ -75,6 +83,8 @@ class CloudEditTest {
         val songs = List(count) { Heard("id$it", "Tema", "Artista", null) }
         val list = LocalPlaylist("lista", if (rename) "Nueva" else "Lista", songs, folder = folder)
         prefs.restore(listOf(list), emptySet(), emptySet(), emptySet())
+        // restore escribe en DataStore antes de que el flujo compartido publique la lista.
+        withTimeout(10_000) { prefs.playlists.first { it.singleOrNull() == list } }
     }
 
     @Test fun unaAlta() = runBlocking {
