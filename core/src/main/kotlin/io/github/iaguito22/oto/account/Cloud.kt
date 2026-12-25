@@ -1,5 +1,6 @@
 package io.github.iaguito22.oto.account
 
+import com.metrolist.innertube.ReadLimit
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.ArtistItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +30,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
@@ -37,7 +42,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Cómo va la copia: lo que se enseña en Tu cuenta. */
@@ -86,14 +90,15 @@ class Cloud(private val prefs: Prefs, private val account: Account, private val 
                 val local = prefs.playlists.first()
                 val requested = local.filter { it.id in choice.exports } + if(LIKED_ID in choice.exports) listOf(prefs.likedList.first().copy(name="Me gusta de Oto")) else emptyList()
                 // Recuperar los ids de copias anteriores evita duplicarlas tras volver a entrar.
-                val copies=catalog.filter { item -> requested.any { it.name == item.title && it.id !in saved.lists } }
-                readAhead(copies, read={ item ->
+                for(item in catalog.filter { item -> requested.any { it.name == item.title && it.id !in saved.lists } }) {
                     val yt=item.id.removePrefix("VL")
-                    val meta=ListMeta.find(YouTube.browseRaw("VL$yt").getOrThrow())?.takeIf { m -> requested.any { it.id==m.id } }
-                    meta?.let { it.id to Synced(yt,item.title,readList(yt,item.title).songs.map{s->s.id},it.encode()) }
-                }) { found ->
-                    val known=found.filterNotNull()
-                    if(known.isNotEmpty()) { saved=saved.copy(lists=saved.lists+known);save(saved) }
+                    val raw=YouTube.browseRaw("VL$yt").getOrThrow()
+                    val meta=ListMeta.find(raw) ?: continue
+                    if(requested.any { it.id==meta.id }) {
+                        val tracks=readList(yt,item.title).songs
+                        saved=saved.copy(lists=saved.lists+(meta.id to Synced(yt,item.title,tracks.map{it.id},meta.encode())))
+                        save(saved)
+                    }
                 }
                 readAhead(choice.imports.toList(), read={ readImport(it,catalog) }) { read ->
                     importCloudPlaylists(prefs,read.mapNotNull { it.list })
@@ -339,35 +344,47 @@ internal suspend fun retrying(changes: Flow<*>, waits: LongArray = CLOUD_RETRY_M
     }
 }
 
-/** Cuántas listas de la cuenta se leen a la vez: con más, YouTube puede limitar. */
+/** Cuántas listas de la cuenta se leen a la vez. */
 internal const val CLOUD_READERS = 4
+
+/** Peticiones a la vez como mucho, contando las que `InnerTube` repite porque tardan o fallan. */
+internal const val CLOUD_REQUESTS = 6
+
+/** Lo que se espera tras un fallo antes de seguir de una en una. */
+internal const val CLOUD_PAUSE_MS = 2_000L
 
 /**
  * Lee [items] de [CLOUD_READERS] en [CLOUD_READERS] y los guarda en su orden. [write] recibe de golpe todos los que ya se
  * puedan guardar: cada escritura rehace el archivo de listas entero, y de una en una pesaría más que la red.
- * Si uno falla no se empieza ninguno más; los anteriores se guardan y sale su error, igual que leyendo de uno en uno.
+ * Al primer fallo (YouTube limita, se corta la red) se deja de leer a la vez: tras una pausa se siguen leyendo de uno en
+ * uno los que falten. Si ahí falla alguno, los anteriores quedan guardados y sale su error.
  */
 internal suspend fun <T, R> readAhead(items: List<T>, read: suspend (T) -> R, write: suspend (List<R>) -> Unit): Unit = coroutineScope {
-    val results = items.map { CompletableDeferred<Result<R>>() }
+    val results = items.map { CompletableDeferred<R>() }
     val next = AtomicInteger()
-    val failed = AtomicBoolean()
-    repeat(minOf(CLOUD_READERS, items.size)) {
-        launch {
-            while (!failed.get()) {
-                val i = next.getAndIncrement()
-                if (i >= items.size) break
-                val result = runCatching { read(items[i]) }
-                if (result.isFailure) failed.set(true)
-                results[i].complete(result)
+    val ahead = launch(ReadLimit(CLOUD_REQUESTS)) {
+        val all = coroutineContext.job
+        repeat(minOf(CLOUD_READERS, items.size)) {
+            launch {
+                while (isActive) {
+                    val i = next.getAndIncrement()
+                    if (i >= items.size) break
+                    runCatching { read(items[i]) }.onSuccess { results[i].complete(it) }.onFailure { all.cancel() }
+                }
             }
         }
     }
+    var paused = false
     var done = 0
     while (done < items.size) {
-        val first = results[done].await().getOrThrow()
-        val more = results.drop(done + 1).takeWhile { it.isCompleted && it.await().isSuccess }.map { it.await().getOrThrow() }
-        write(listOf(first) + more)
-        done += 1 + more.size
+        select { results[done].onAwait {}; ahead.onJoin {} }
+        if (!results[done].isCompleted) {
+            if (!paused) { delay(CLOUD_PAUSE_MS); paused = true }
+            results[done].complete(read(items[done]))
+        }
+        val ready = results.drop(done).takeWhile { it.isCompleted }.map { it.await() }
+        write(ready)
+        done += ready.size
     }
 }
 

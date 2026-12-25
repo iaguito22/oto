@@ -137,7 +137,7 @@ class CloudImportTest {
         assertEquals(3, saved.getJSONObject("mia").getJSONArray("ids").length())
     }
 
-    @Test fun conUn429EntranLasAnterioresEnterasYNoSePideMas() = runBlocking {
+    @Test fun conUn429QueSigueEntranLasAnterioresEnteras() = runBlocking {
         before = { if (it == "PL0") HttpStatusCode.TooManyRequests else null }
         val error = runCatching { import() }.exceptionOrNull()
         assertEquals("No se pudo leer «Lista 0»", error?.message)
@@ -164,15 +164,73 @@ class CloudImportTest {
         assertEquals(order.take(2).map(::whole), stored())
     }
 
-    @Test fun trasUnFalloNoSeEmpiezanMas() = runBlocking {
-        val started = Collections.synchronizedList(ArrayList<Int>())
+    @Test fun conUn429PasajeroSigueDeUnaEnUnaYLasTraeTodas() = runBlocking {
+        // YouTube limita mientras haya más de una a la vez; yendo de una en una, contesta.
+        var limits = 0
+        before = { page ->
+            delay(20)
+            if (page != "biblioteca" && (limits > 0 || page == "PL9+") && now.get() > 1) { limits++; HttpStatusCode.TooManyRequests } else null
+        }
+        import()
+        assertTrue("ha limitado", limits > 0)
+        assertEquals(order.map(::whole), stored())
+        assertEquals(order.toSet(), CloudSelection.decode(prefs.cloudSelection.first())!!.imports)
+    }
+
+    @Test fun unCortePasajeroTampocoLoEstropea() = runBlocking {
+        // Falla con todos los reintentos de InnerTube, hasta que la lista se vuelve a leer desde el principio.
+        before = { if (it == "PL0+" && asked.count { p -> p == "PL0" } < 2) throw IOException("cortada") else null }
+        import()
+        assertEquals("se volvió a leer una vez", 2, asked.count { it == "PL0" })
+        assertEquals(order.map(::whole), stored())
+    }
+
+    @Test fun conTodoLimitadoNoSeGuardaNadaYSaleElMismoError() = runBlocking {
+        prefs.createPlaylist("Mía")
+        before = { if (it == "biblioteca") null else HttpStatusCode.TooManyRequests }
+        assertEquals("No se pudo leer «Lista 7»", runCatching { import() }.exceptionOrNull()?.message)
+        assertEquals(listOf("Mía"), prefs.storedPlaylists().map { it.name })
+        assertTrue("solo se insiste con la primera: $asked", asked.count { it != "biblioteca" } <= CLOUD_READERS * 3 + 3)
+    }
+
+    @Test fun lasRepeticionesTambienCuentanParaElLimite() = runBlocking {
+        // Ninguna contesta en segundo y medio: InnerTube pide otra igual por cada una.
+        before = { if (it.endsWith("+") || it == "biblioteca") null else { delay(1_900); null } }
+        import(order.take(4))
+        assertEquals(order.take(4).map(::whole), stored())
+        assertTrue("hubo repeticiones: $asked", asked.count { !it.endsWith("+") } > 5)
+        assertEquals(CLOUD_REQUESTS, peak.get())
+    }
+
+    @Test fun trasUnFalloSigueDeUnoEnUnoSinRepetirLoLeido() = runBlocking {
+        val reads = Collections.synchronizedList(ArrayList<Int>())
         val written = ArrayList<Int>()
+        val busy = AtomicInteger()
+        var failed = false
+        var together = 0
+        readAhead((0 until 20).toList(), read = {
+            reads += it
+            val n = busy.incrementAndGet()
+            try {
+                if (failed) together = maxOf(together, n)
+                if (it == 5 && !failed) { delay(5); failed = true; error("no") }
+                delay(if (it == 4) 500 else 1); it
+            } finally { busy.decrementAndGet() }
+        }) { written += it }
+        assertEquals((0 until 20).toList(), written)
+        assertEquals("de uno en uno", 1, together)
+        assertTrue("lo ya leído no se repite: $reads", (0..3).all { n -> reads.count { it == n } == 1 } && reads.size <= 20 + CLOUD_READERS)
+    }
+
+    @Test fun siVuelveAFallarSaleSuErrorConLosAnterioresGuardados() = runBlocking {
+        val written = ArrayList<Int>()
+        val reads = AtomicInteger()
         val error = runCatching {
-            readAhead((0 until 100).toList(), read = { started += it; if (it == 1) error("no") else { delay(50); it } }) { written += it }
+            readAhead((0 until 100).toList(), read = { reads.incrementAndGet(); if (it == 1) error("no") else { delay(50); it } }) { written += it }
         }.exceptionOrNull()
         assertEquals("no", error?.message)
         assertEquals(listOf(0), written)
-        assertTrue("$started", started.size <= CLOUD_READERS)
+        assertTrue("${reads.get()} lecturas", reads.get() <= CLOUD_READERS + 2)
     }
 
     @Test fun loQueYaEstaLeidoSeGuardaDeUnaVez() = runBlocking {

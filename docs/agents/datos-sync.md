@@ -33,7 +33,7 @@
 - **Archivo ocupado:** en Windows, un antivirus o el indexador impiden sustituir un archivo un instante, y el ajuste se perdía y podía cerrar la ventana. Lo del usuario se guarda siempre con reintentos: `writeAtomically`/`replaceFile` para archivos propios y `PatientStore` (en `OtoDirs`) para los DataStore. `BusyStoreTest`.
 - **Borrar es solo lo que se borra a propósito** (`deleted_lists` y la decisión de cada corazón). Si algo falta sin eso, `LibraryReplica` lo recupera en vez de quitárselo al otro aparato. Todo borrado nuevo de listas debe pasar por `editLists(deleting = id)`.
 - La copia en YouTube se reintenta sola (30 s, 2, 10 y 30 min).
-- Al traer listas de la cuenta, `readAhead` lee cuatro a la vez (más puede hacer que YouTube limite) y guarda juntas las que ya estén leídas, en su orden. Una lista solo se guarda entera; si una falla, quedan las anteriores y sale su error. Escribir en la cuenta sigue siendo de una en una. `CloudImportTest`.
+- Al traer listas de la cuenta, `readAhead` lee cuatro a la vez, con seis peticiones como mucho contando repeticiones (`ReadLimit`), y guarda juntas las que ya estén leídas, en su orden. Al primer fallo sigue de una en una, por si YouTube limita. Una lista solo se guarda entera; si vuelve a fallar, quedan las anteriores y sale su error. Escribir en la cuenta sigue siendo de una en una. `CloudImportTest`.
 
 ## Letras elegidas a mano (22/12)
 
