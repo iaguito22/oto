@@ -9,7 +9,7 @@ class IdleWorkTest {
     /** Se espera a que duerma en vez de dormir justo un poco más: con la máquina cargada, ese poco no basta. */
     private suspend fun IdleWork.sleeps() = withTimeout(10_000) { allowed.first { !it } }
 
-    @Test fun headsetPlayWakesRetriesEvenBeforeAudioStarts() = runBlocking {
+    @Test fun headsetPlayWakesRetriesEvenBeforeAudioStarts(): Unit = runBlocking {
         val gate = IdleWork(this, graceMs = 300)
         gate.interactive(false)
         gate.sleeps()
@@ -18,7 +18,7 @@ class IdleWorkTest {
         gate.sleeps()
     }
 
-    @Test fun sleepsOnlyAfterGraceAndWakesForPlaybackOrScreen() = runBlocking {
+    @Test fun sleepsOnlyAfterGraceAndWakesForPlaybackOrScreen(): Unit = runBlocking {
         val gate = IdleWork(this, graceMs = 30)
         gate.interactive(true)
         gate.interactive(false)

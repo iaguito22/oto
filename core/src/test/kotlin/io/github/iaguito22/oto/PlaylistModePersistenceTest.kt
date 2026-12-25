@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Test
 
 class PlaylistModePersistenceTest {
-    @Test fun modesSurvivePreferenceRecreationAndFollowListAndFolderChanges() = runBlocking {
+    @Test fun modesSurvivePreferenceRecreationAndFollowListAndFolderChanges(): Unit = runBlocking {
         val dir = Files.createTempDirectory("oto-playlist-modes").toFile()
         var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         fun preferences() = Prefs(

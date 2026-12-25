@@ -30,7 +30,7 @@ class LibrarySafetyTest {
 
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively(); Unit }
 
-    @Test fun unaListaIlegibleNoBorraLasDemas() = runBlocking {
+    @Test fun unaListaIlegibleNoBorraLasDemas(): Unit = runBlocking {
         val lists = store("lists")
         val prefs = Prefs(store("main"), lists)
         lists.edit { it[playlistsKey] = """[{"id":"a","n":"Buena","s":[{"id":"1","t":"T","a":"A"}]},{"n":"sin id"},{"id":"c","n":"Otra","s":[{"t":"sin id"},{"id":"2","t":"T","a":"A"}]}]""" }
@@ -40,7 +40,7 @@ class LibrarySafetyTest {
         assertEquals(listOf("2"), now.last().songs.map { it.id })
     }
 
-    @Test fun unMeGustaIlegibleNoBorraLosDemas() = runBlocking {
+    @Test fun unMeGustaIlegibleNoBorraLosDemas(): Unit = runBlocking {
         val main = store("main")
         val prefs = Prefs(main, store("lists"))
         main.edit { it[likedKey] = """[{"id":"1","t":"T","a":"A"},{"t":"sin id"},{"id":"3","t":"T","a":"A"}]""" }
@@ -48,7 +48,7 @@ class LibrarySafetyTest {
         assertEquals(listOf("9", "1", "3"), prefs.linkedLibrarySnapshot().likes.map { it.id })
     }
 
-    @Test fun vaciarseDeGolpeNoSePropagaAlOtroDispositivo() = runBlocking {
+    @Test fun vaciarseDeGolpeNoSePropagaAlOtroDispositivo(): Unit = runBlocking {
         val listsA = store("a-lists")
         val mainA = store("a")
         val a = Prefs(mainA, listsA)
@@ -75,7 +75,7 @@ class LibrarySafetyTest {
         assertEquals(listOf("Una"), a.linkedLibrarySnapshot().lists.map { it.name })
     }
 
-    @Test fun deshacerUnBorradoVuelveAProtegerLaLista() = runBlocking {
+    @Test fun deshacerUnBorradoVuelveAProtegerLaLista(): Unit = runBlocking {
         val lists = store("lists")
         val a = Prefs(store("main"), lists)
         val ra = LibraryReplica(a, File(dir, "a.json"))
@@ -91,7 +91,7 @@ class LibrarySafetyTest {
     }
 
     /** «Deshacer» tras deshacer una carpeta: todo como estaba, y también en el otro dispositivo. */
-    @Test fun unaCarpetaDeshechaVuelveIgual() = runBlocking {
+    @Test fun unaCarpetaDeshechaVuelveIgual(): Unit = runBlocking {
         val a = Prefs(store("a"), store("a-lists"))
         val b = Prefs(store("b"), store("b-lists"))
         val ra = LibraryReplica(a, File(dir, "a.json"))
@@ -128,7 +128,7 @@ class LibrarySafetyTest {
     }
 
     /** Lo que se haya hecho con las listas mientras tanto manda: ni resucita una borrada ni saca una de otra carpeta. */
-    @Test fun deshacerNoPisaLoHechoDespues() = runBlocking {
+    @Test fun deshacerNoPisaLoHechoDespues(): Unit = runBlocking {
         val a = Prefs(store("main"), store("lists"))
         val una = a.createPlaylist("Una"); val dos = a.createPlaylist("Dos"); val tres = a.createPlaylist("Tres")
         for (id in listOf(una, dos, tres)) a.moveToFolder(id, "Viajes")
@@ -140,7 +140,7 @@ class LibrarySafetyTest {
         assertTrue("no estaba fijada", a.pinned.first().isEmpty())
     }
 
-    @Test fun unaCarpetaVaciaTambienVuelve() = runBlocking {
+    @Test fun unaCarpetaVaciaTambienVuelve(): Unit = runBlocking {
         val a = Prefs(store("main"), store("lists"))
         a.createFolder("Vacía")
         val gone = a.ungroup("Vacía")
@@ -149,7 +149,7 @@ class LibrarySafetyTest {
         assertEquals(setOf("Vacía"), a.folders.first())
     }
 
-    @Test fun deshacerUnificaConCarpetaDeOtraMayuscula() = runBlocking {
+    @Test fun deshacerUnificaConCarpetaDeOtraMayuscula(): Unit = runBlocking {
         val a = Prefs(store("main"), store("lists"))
         val una = a.createPlaylist("Una")
         a.createFolder("Viajes")
@@ -209,7 +209,7 @@ class LibraryVaultTest {
         assertEquals("vacía no se guarda", null, vault.save(LibraryCopy(1, emptyList(), emptyList())))
     }
 
-    @Test fun recuperarSoloAnadeYSePuedeDeshacer() = runBlocking {
+    @Test fun recuperarSoloAnadeYSePuedeDeshacer(): Unit = runBlocking {
         val prefs = Prefs(store("main"), store("lists"), vault)
         val una = prefs.createPlaylist("Una", listOf(song("1"), song("2")))
         val dos = prefs.createPlaylist("Dos", listOf(song("3")))
@@ -233,7 +233,7 @@ class LibraryVaultTest {
         assertEquals(before.likes, prefs.linkedLibrarySnapshot().likes)
     }
 
-    @Test fun siNoSeLeeNadaValeLaUltimaCopiaYElOriginalQuedaAparte() = runBlocking {
+    @Test fun siNoSeLeeNadaValeLaUltimaCopiaYElOriginalQuedaAparte(): Unit = runBlocking {
         val lists = store("lists")
         val prefs = Prefs(store("main"), lists, vault)
         prefs.createPlaylist("Una", listOf(song("1")))
@@ -245,7 +245,7 @@ class LibraryVaultTest {
         assertTrue(vault.notice.value != null)
     }
 
-    @Test fun unAlmacenRotoNoImpideAbrirYRecuperaLaBiblioteca() = runBlocking {
+    @Test fun unAlmacenRotoNoImpideAbrirYRecuperaLaBiblioteca(): Unit = runBlocking {
         vault.save(LibraryCopy(5, listOf(LocalPlaylist("a", "Una", listOf(song("1")))), listOf(song("2")), folders = setOf("Casa")))
         val main = File(dir, "oto.preferences_pb").apply { writeBytes(ByteArray(64) { 0x7f }) }
         val lists = File(dir, "oto_lists.preferences_pb").apply { writeBytes(ByteArray(64) { 0x7f }) }
@@ -259,7 +259,7 @@ class LibraryVaultTest {
         assertEquals(2, prefs.linkedLibrarySnapshot().lists.size)
     }
 
-    @Test fun ajustesEnsenaAntesDeRecuperarYPermiteDeshacer() = runBlocking {
+    @Test fun ajustesEnsenaAntesDeRecuperarYPermiteDeshacer(): Unit = runBlocking {
         val prefs = Prefs(store("main"), store("lists"), vault)
         val una = prefs.createPlaylist("Una", listOf(song("1"), song("2")))
         val out = File(dir, "fuera.json")
