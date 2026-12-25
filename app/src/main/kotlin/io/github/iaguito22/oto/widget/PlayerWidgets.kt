@@ -28,9 +28,12 @@ import io.github.iaguito22.oto.MainActivity
 import io.github.iaguito22.oto.OtoApp
 import io.github.iaguito22.oto.R
 import io.github.iaguito22.oto.playback.ArtworkRetry
+import io.github.iaguito22.oto.playback.NowPlaying
 import io.github.iaguito22.oto.playback.PlaybackResume
 import io.github.iaguito22.oto.playback.toHeard
 import io.github.iaguito22.oto.ui.isla.accentOf
+import java.io.File
+import java.util.EnumMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,7 +83,14 @@ internal class PlayerWidgets(private val app: OtoApp) {
     /** Lo de este teléfono; null hasta que el servicio arranca (entonces vale lo guardado). */
     private val local = MutableStateFlow<WidgetSong?>(null)
     private var watching: Job? = null
-    private var cover: Pair<String, Bitmap>? = null
+    private val coverCache = CoverAccentCache<Bitmap>(Color.WHITE) { accentOf(it)?.toArgb() ?: Color.WHITE }
+    private val resumeCache = ResumeSongCache(
+        PlaybackResume.file(app.filesDir),
+        PlaybackResume.positionFile(app.filesDir),
+    ) { resumeFile, positionFile ->
+        PlaybackResume.readWithPosition(resumeFile, positionFile)?.current
+    }
+    private var intents: WidgetIntents<PendingIntent>? = null
 
     private fun installed(): List<ComponentName> {
         val manager = AppWidgetManager.getInstance(app) ?: return emptyList()
@@ -92,7 +102,9 @@ internal class PlayerWidgets(private val app: OtoApp) {
     fun start() {
         if (watching?.isActive == true || installed().isEmpty()) return
         watching = app.scope.launch {
-            combine(local, app.player.state, app.prefs.likedIds) { _, _, _ -> current() }
+            combine(local, app.player.state, app.prefs.likedIds) { localSong, shown, likedIds ->
+                current(localSong, shown, likedIds)
+            }
                 .distinctUntilChanged()
                 .collectLatest(::draw)
         }
@@ -102,7 +114,9 @@ internal class PlayerWidgets(private val app: OtoApp) {
     private fun stop() {
         watching?.cancel()
         watching = null
-        cover = null
+        coverCache.clear()
+        resumeCache.clear()
+        intents = null
     }
 
     /** Se puso uno, lo pide el sistema (al encender el móvil) o se quitó el último. */
@@ -112,13 +126,19 @@ internal class PlayerWidgets(private val app: OtoApp) {
         draw(current())
     }
 
-    private suspend fun current(): WidgetSong? {
-        val shown = app.player.state.value
+    private suspend fun current(): WidgetSong? =
+        current(local.value, app.player.state.value, app.prefs.likedIds.first())
+
+    private suspend fun current(
+        localSong: WidgetSong?,
+        shown: NowPlaying,
+        likedIds: Set<String>,
+    ): WidgetSong? {
         val id = shown.id
         val song = if (app.player.mirrored && id != null) {
             WidgetSong(Heard(id, shown.title, shown.artist, shown.artwork, shown.artists.firstOrNull()?.second), shown.playing)
-        } else local.value ?: withContext(Dispatchers.IO) { PlaybackResume.readWithPosition(app.filesDir) }?.current?.let { WidgetSong(it, playing = false) }
-        return song?.copy(liked = song.song.id in app.prefs.likedIds.first())
+        } else localSong ?: withContext(Dispatchers.IO) { resumeCache.get() }?.let { WidgetSong(it, playing = false) }
+        return song?.copy(liked = song.song.id in likedIds)
     }
 
     // --- Lo que llega del servicio (en el hilo principal, como su reproductor) ---
@@ -178,13 +198,18 @@ internal class PlayerWidgets(private val app: OtoApp) {
 
     private suspend fun draw(song: WidgetSong?) {
         val url = song?.song?.artwork?.ifBlank { null }
-        if (url == null) return push(song, null)
-        cover?.takeIf { it.first == url }?.let { return push(song, it.second) }
+        if (url == null) return push(song, null, Color.WHITE)
+        coverCache.get(url)?.let { (bitmap, accent) -> return push(song, bitmap, accent) }
         // Casi siempre está en la caché: se espera un momento para no enseñar antes el hueco sin carátula.
         val quick = withTimeoutOrNull(COVER_WAIT_MS) { load(url) }
-        push(song, quick)
-        val bitmap = quick ?: ArtworkRetry.retrying { load(url) }?.also { push(song, it) } ?: return
-        cover = url to bitmap
+        if (quick != null) {
+            val accent = coverCache.put(url, quick)
+            return push(song, quick, accent)
+        }
+        push(song, null, Color.WHITE)
+        val bitmap = ArtworkRetry.retrying { load(url) } ?: return
+        val accent = coverCache.put(url, bitmap)
+        push(song, bitmap, accent)
     }
 
     private suspend fun load(url: String): Bitmap? {
@@ -196,11 +221,15 @@ internal class PlayerWidgets(private val app: OtoApp) {
         else Bitmap.createBitmap(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side)
     }
 
-    private fun push(song: WidgetSong?, cover: Bitmap?) {
+    @Synchronized
+    private fun intentsFor(context: Context): WidgetIntents<PendingIntent> =
+        intents ?: widgetIntents(context).also { intents = it }
+
+    private fun push(song: WidgetSong?, cover: Bitmap?, accent: Int) {
         val manager = AppWidgetManager.getInstance(app) ?: return
         val providers = installed()
         if (providers.isEmpty()) return
-        val views = views(app, song, cover)
+        val views = views(app, song, cover, accent, intentsFor(app))
         providers.forEach { runCatching { manager.updateAppWidget(it, views) }.onFailure { e -> timber.log.Timber.w(e, "widget") } }
     }
 
@@ -212,14 +241,28 @@ internal class PlayerWidgets(private val app: OtoApp) {
 
         fun views(context: Context, song: WidgetSong?, cover: Bitmap?): RemoteViews {
             val accent = cover?.let(::accentOf)?.toArgb() ?: Color.WHITE
-            return RemoteViews(WidgetShape.entries.associate { SizeF(it.width, it.height) to views(context, it, song, cover, accent) })
+            return views(context, song, cover, accent, widgetIntents(context))
         }
 
-        internal fun views(context: Context, shape: WidgetShape, song: WidgetSong?, cover: Bitmap?, accent: Int) = RemoteViews(context.packageName, shape.layout).apply {
-            val open = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+        internal fun views(
+            context: Context,
+            song: WidgetSong?,
+            cover: Bitmap?,
+            accent: Int,
+            intents: WidgetIntents<PendingIntent>,
+        ): RemoteViews = RemoteViews(
+            WidgetShape.entries.associate { SizeF(it.width, it.height) to views(context, it, song, cover, accent, intents) },
+        )
+
+        internal fun views(
+            context: Context,
+            shape: WidgetShape,
+            song: WidgetSong?,
+            cover: Bitmap?,
+            accent: Int,
+            intents: WidgetIntents<PendingIntent> = widgetIntents(context),
+        ) = RemoteViews(context.packageName, shape.layout).apply {
+            val open = intents.open
             setOnClickPendingIntent(android.R.id.background, open)
             setColorStateList(android.R.id.background, "setBackgroundTintList", ColorStateList.valueOf(backgroundOf(accent)))
             if (cover != null) setImageViewBitmap(R.id.widget_cover, cover) else setImageViewResource(R.id.widget_cover, R.drawable.widget_cover_empty)
@@ -242,7 +285,7 @@ internal class PlayerWidgets(private val app: OtoApp) {
                 if (id !in idsOf(shape.layout)) continue
                 setViewVisibility(id, if (action in shape.shown) View.VISIBLE else View.GONE)
                 // Sin nada que sonar, cualquier botón abre la app.
-                setOnClickPendingIntent(id, if (song == null) open else intentOf(context, action))
+                setOnClickPendingIntent(id, if (song == null) open else intents.action(action))
             }
             if (R.id.widget_like in idsOf(shape.layout)) {
                 val liked = song?.liked == true
@@ -250,6 +293,20 @@ internal class PlayerWidgets(private val app: OtoApp) {
                 setInt(R.id.widget_like, "setColorFilter", if (liked) accent else Color.WHITE)
                 setContentDescription(R.id.widget_like, context.getString(if (liked) R.string.widget_unlike else R.string.widget_like))
             }
+        }
+
+        private fun widgetIntents(context: Context): WidgetIntents<PendingIntent> {
+            val appContext = context.applicationContext ?: context
+            return WidgetIntents(
+                createOpen = {
+                    PendingIntent.getActivity(
+                        appContext, 0,
+                        Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                },
+                createAction = { action -> intentOf(appContext, action) },
+            )
         }
 
         private fun buttonOf(action: WidgetAction) = when (action) {
@@ -306,3 +363,95 @@ abstract class PlayerWidget : AppWidgetProvider() {
 class BarWidget : PlayerWidget()
 class SquareWidget : PlayerWidget()
 class CardWidget : PlayerWidget()
+
+/**
+ * Reutiliza el `PendingIntent` de abrir la app y los de cada botón entre las 9 formas del widget
+ * (y entre actualizaciones sucesivas cuando lo guarda [PlayerWidgets]).
+ */
+internal class WidgetIntents<T>(
+    private val createOpen: () -> T,
+    private val createAction: (WidgetAction) -> T,
+) {
+    val open: T by lazy(LazyThreadSafetyMode.SYNCHRONIZED, createOpen)
+    private val actions = EnumMap<WidgetAction, T>(WidgetAction::class.java)
+
+    @Synchronized
+    fun action(action: WidgetAction): T = actions.getOrPut(action) { createAction(action) }
+}
+
+/** Caché de la carátula actual junto a su acento ya calculado para no repetir `Palette.from` en cada play/pausa/Me gusta. */
+internal class CoverAccentCache<B>(
+    private val defaultAccent: Int = 0xFFFFFFFF.toInt(),
+    private val computeAccent: (B) -> Int,
+) {
+    private var key: String? = null
+    private var value: B? = null
+    private var accent: Int = defaultAccent
+
+    @Synchronized
+    fun get(url: String): Pair<B, Int>? {
+        val current = value ?: return null
+        return if (key == url) current to accent else null
+    }
+
+    @Synchronized
+    fun put(url: String, bitmap: B): Int {
+        if (key == url && value === bitmap) return accent
+        val computed = computeAccent(bitmap)
+        key = url
+        value = bitmap
+        accent = computed
+        return computed
+    }
+
+    @Synchronized
+    fun clear() {
+        key = null
+        value = null
+        accent = defaultAccent
+    }
+}
+
+/** Huella ligera (`isFile`, `lastModified`, `length`) para detectar cambios sin leer ni parsear JSON. */
+internal data class FileStamp(val exists: Boolean, val lastModified: Long, val length: Long) {
+    companion object {
+        fun of(file: File): FileStamp =
+            if (file.isFile) FileStamp(true, file.lastModified(), file.length())
+            else FileStamp(false, 0L, 0L)
+    }
+}
+
+/** Evita releer `playback-resume.json` cuando ni la cola ni `playback-position.json` han cambiado. */
+internal class ResumeSongCache<T>(
+    private val resumeFile: File,
+    private val positionFile: File,
+    private val loader: (File, File) -> T?,
+) {
+    private var initialized = false
+    private var lastResumeStamp: FileStamp? = null
+    private var lastPositionStamp: FileStamp? = null
+    private var cached: T? = null
+
+    @Synchronized
+    fun get(): T? {
+        val resumeStamp = FileStamp.of(resumeFile)
+        val positionStamp = FileStamp.of(positionFile)
+        if (initialized && resumeStamp == lastResumeStamp && positionStamp == lastPositionStamp) {
+            return cached
+        }
+        val loaded = loader(resumeFile, positionFile)
+        lastResumeStamp = resumeStamp
+        lastPositionStamp = positionStamp
+        cached = loaded
+        initialized = true
+        return loaded
+    }
+
+    @Synchronized
+    fun clear() {
+        initialized = false
+        lastResumeStamp = null
+        lastPositionStamp = null
+        cached = null
+    }
+}
