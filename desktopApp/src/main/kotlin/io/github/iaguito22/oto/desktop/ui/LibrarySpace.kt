@@ -218,7 +218,10 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
     var pressingRecents by remember {mutableStateOf(false)}
     var searchHasFocus by remember {mutableStateOf(false)}
     val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
-    fun rememberSearch(item:YTItem?) { val q=menu.state.value.query; scope.launch { if(q.trim().length>=2)memory.remember(Recent.query(q)); item?.let(Recent::of)?.let{memory.remember(it)} } }
+    fun rememberSearch(item: YTItem?) {
+        val q = menu.state.value.query
+        scope.launch { memory.rememberSearch(q, item) }
+    }
     // «Hecho con lo tuyo»: se rehacen con tus listas, Me gusta y lo oído, sin esperar a YouTube.
     var smart by remember {mutableStateOf<List<LocalPlaylist>>(emptyList())}
     var smartOpen by remember {mutableStateOf<LocalPlaylist?>(null)}

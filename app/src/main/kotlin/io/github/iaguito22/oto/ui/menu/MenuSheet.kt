@@ -353,10 +353,7 @@ fun MenuSheet(
     }
     val rememberSearch = { item: YTItem? ->
         val q = s.query
-        scope.launch {
-            if (q.trim().length >= 2) memory.remember(Recent.query(q))
-            item?.let(Recent::of)?.let { memory.remember(it) }
-        }
+        scope.launch { memory.rememberSearch(q, item) }
     }
     // «Mover»: lo que está en la fila de arriba se recoloca ahí; lo demás, en «Todas tus listas».
     val arrange = { key: String ->
