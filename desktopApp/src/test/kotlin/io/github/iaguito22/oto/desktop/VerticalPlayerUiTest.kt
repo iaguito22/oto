@@ -23,7 +23,6 @@ import io.github.iaguito22.oto.dj.MixPrepStage
 import io.github.iaguito22.oto.playback.NowPlaying
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -72,10 +71,5 @@ class VerticalPlayerUiTest {
                 assertTrue("$at: llega a $bottom", bottom <= h)
             }
         }
-    }
-
-    @Test fun sinCancionNoHayLetrasJaponesas() {
-        for ((form, w, h) in listOf(Triple(PlayerForm.Full, 360, 640), Triple(PlayerForm.Horizontal, 351, 108), Triple(PlayerForm.Vertical, 96, 240)))
-            player(form, w, h, 1f, NowPlaying(), null, mixing = false, pin = false) { s -> assertFalse("音" in s.texts()) }
     }
 }

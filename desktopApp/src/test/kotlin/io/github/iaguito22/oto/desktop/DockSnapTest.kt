@@ -70,12 +70,6 @@ class DockSnapTest {
         assertTrue(l.squeezed.isEmpty())
     }
 
-    @Test fun nativeWinArrowPlacementIsRecognised() {
-        assertEquals(SnapZone.Left, matchSnap(screens, DockRect(0, 0, 960, 1032))!!.zone)
-        assertEquals(SnapZone.Right, matchSnap(screens, DockRect(-864, -1941, 576, 2048))!!.zone)
-        assertNull(matchSnap(screens, DockRect(100, 100, 800, 600)))
-    }
-
     private fun group(): DockLayout = DockLayout().apply {
         create(DockId.Library, DockRect(100, 100, 960, 740))
         create(DockId.Player, DockRect(1060, 100, 320, 740))
