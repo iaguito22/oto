@@ -81,18 +81,29 @@ class Profile(
     init {
         val all = lists.filter { it.songs.isNotEmpty() } + LocalPlaylist("", "", liked)
         val listVibes = all.map { VibeAnalyzer.fromText(it.name) }
-        val artistAcc = HashMap<String, DoubleArray>() // [eSum, cSum, fSum, wSum]
-        val artistTags = HashMap<String, HashSet<String>>()
-        val songAcc = HashMap<String, DoubleArray>()
-        val songTags = HashMap<String, HashSet<String>>()
+        val artistAcc = HashMap<String, VibeAcc>()
+        val songAcc = HashMap<String, VibeAcc>()
 
-        fun addAcc(map: MutableMap<String, DoubleArray>, tagMap: MutableMap<String, HashSet<String>>, key: String, v: VibeScore, w: Double) {
-            val arr = map.getOrPut(key) { DoubleArray(4) }
-            arr[0] += v.energy * w
-            arr[1] += v.chill * w
-            arr[2] += v.focus * w
-            arr[3] += w
-            if (v.tags.isNotEmpty()) tagMap.getOrPut(key) { HashSet() } += v.tags
+        fun addAcc(
+            map: MutableMap<String, VibeAcc>,
+            key: String,
+            energy: Double,
+            chill: Double,
+            focus: Double,
+            w: Double,
+            tags1: Set<String>,
+            tags2: Set<String> = emptySet(),
+        ) {
+            val acc = map.getOrPut(key) { VibeAcc() }
+            acc.energy += energy * w
+            acc.chill += chill * w
+            acc.focus += focus * w
+            acc.weight += w
+            if (tags1.isNotEmpty() || tags2.isNotEmpty()) {
+                val set = acc.tags ?: HashSet<String>().also { acc.tags = it }
+                if (tags1.isNotEmpty()) set.addAll(tags1)
+                if (tags2.isNotEmpty()) set.addAll(tags2)
+            }
         }
 
         // Guardar algo en una lista dice más de ti que darle a Me gusta (petición de Iago, 06/11). Y el Me gusta es
@@ -113,11 +124,27 @@ class Profile(
                 a.lists[l] = (a.lists[l] ?: 0.0) + w * fresh
                 if (isLiked) a.liked += fresh else a.listed += t.key
                 weight[t.key] = (weight[t.key] ?: 0.0) + if (isLiked) LIKED_WEIGHT * fresh else LIST_WEIGHT
-                val tv = VibeAnalyzer.fromText("${t.title} ${t.artist}", t.seconds)
-                val combined = if (hasNamedList) tv.blend(lv, 0.65) else tv
                 if (!isLiked || fresh > 0.05) {
-                    addAcc(artistAcc, artistTags, a.key, combined, if (isLiked) 0.3 * fresh else 1.2)
-                    addAcc(songAcc, songTags, t.key, combined, if (isLiked) 0.3 * fresh else 1.4)
+                    val tv = VibeAnalyzer.fromText("${t.title} ${t.artist}", t.seconds)
+                    val energy: Double
+                    val chill: Double
+                    val focus: Double
+                    val tags2: Set<String>
+                    if (hasNamedList) {
+                        energy = (tv.energy * LIST_KEEP + lv.energy * LIST_BLEND).coerceIn(0.0, 1.0)
+                        chill = (tv.chill * LIST_KEEP + lv.chill * LIST_BLEND).coerceIn(0.0, 1.0)
+                        focus = (tv.focus * LIST_KEEP + lv.focus * LIST_BLEND).coerceIn(0.0, 1.0)
+                        tags2 = lv.tags
+                    } else {
+                        energy = tv.energy
+                        chill = tv.chill
+                        focus = tv.focus
+                        tags2 = emptySet()
+                    }
+                    val aw = if (isLiked) 0.3 * fresh else 1.2
+                    val sw = if (isLiked) 0.3 * fresh else 1.4
+                    addAcc(artistAcc, a.key, energy, chill, focus, aw, tv.tags, tags2)
+                    addAcc(songAcc, t.key, energy, chill, focus, sw, tv.tags, tags2)
                 }
             }
         }
@@ -139,10 +166,10 @@ class Profile(
                 val pw = p.reward * fade
                 if (h in 22..23 || h in 0..5) {
                     a.nightOrganic += pw
-                    addAcc(songAcc, songTags, p.key, VibeScore(energy = 0.25, chill = 0.85, focus = 0.65), pw * 0.45)
+                    addAcc(songAcc, p.key, 0.25, 0.85, 0.65, pw * 0.45, emptySet())
                 } else if (h in 9..19) {
                     a.dayOrganic += pw
-                    addAcc(songAcc, songTags, p.key, VibeScore(energy = 0.78, chill = 0.3, focus = 0.45), pw * 0.45)
+                    addAcc(songAcc, p.key, 0.78, 0.3, 0.45, pw * 0.45, emptySet())
                 }
             }
             if (p.dj == null) a.organic += p.reward * fade
@@ -153,14 +180,9 @@ class Profile(
                 if (age < 7 * DAY) a.djWeek++
             }
         }
-        for ((k, arr) in songAcc) {
-            if (arr[3] > 0.0) {
-                songVibes[k] = VibeScore(
-                    energy = (arr[0] / arr[3]).coerceIn(0.0, 1.0),
-                    chill = (arr[1] / arr[3]).coerceIn(0.0, 1.0),
-                    focus = (arr[2] / arr[3]).coerceIn(0.0, 1.0),
-                    tags = songTags[k].orEmpty(),
-                )
+        for ((k, acc) in songAcc) {
+            if (acc.weight > 0.0) {
+                songVibes[k] = acc.toVibeScore()
             }
         }
         for (a in artists.values) {
@@ -173,14 +195,7 @@ class Profile(
             // Uno que descubrió el DJ y te gustó entra, poquito, en lo tuyo.
             a.affinity = if (base > 0) base * (0.5 + rate) else if (a.djTimes >= 1 && rate > 0.65) 0.6 else 0.0
             val acc = artistAcc[a.key]
-            var v = if (acc != null && acc[3] > 0.0) {
-                VibeScore(
-                    energy = (acc[0] / acc[3]).coerceIn(0.0, 1.0),
-                    chill = (acc[1] / acc[3]).coerceIn(0.0, 1.0),
-                    focus = (acc[2] / acc[3]).coerceIn(0.0, 1.0),
-                    tags = artistTags[a.key].orEmpty(),
-                )
-            } else VibeScore()
+            var v = if (acc != null && acc.weight > 0.0) acc.toVibeScore() else VibeScore()
             val todTotal = a.dayOrganic + a.nightOrganic
             if (todTotal > 0.5) {
                 val nightShare = a.nightOrganic / todTotal
@@ -258,12 +273,30 @@ class Profile(
         return if (dot == 0.0) 0.0 else dot / sqrt((a.norm + K) * (b.norm + K))
     }
 
+    private class VibeAcc {
+        var energy = 0.0
+        var chill = 0.0
+        var focus = 0.0
+        var weight = 0.0
+        var tags: HashSet<String>? = null
+
+        fun toVibeScore(): VibeScore = VibeScore(
+            energy = (energy / weight).coerceIn(0.0, 1.0),
+            chill = (chill / weight).coerceIn(0.0, 1.0),
+            focus = (focus / weight).coerceIn(0.0, 1.0),
+            tags = tags ?: emptySet(),
+        )
+    }
+
     private companion object {
         // Sin esto, dos artistas con una canción cada uno en la misma lista gigante saldrían idénticos.
         const val K = 0.5
         const val LIST_WEIGHT = 1.5
         const val LIKED_WEIGHT = 0.3
         const val LIKED_SCENE = 0.3
+        /** Peso del vibe de la lista sobre el de la canción (mismo cálculo que `VibeScore.blend(lv, 0.65)`). */
+        const val LIST_BLEND = 0.65
+        const val LIST_KEEP = 1.0 - LIST_BLEND
         /** Cada [LIKED_RECENT] Me gusta más nuevos, uno viejo pesa 1/e de lo que pesaba. */
         const val LIKED_RECENT = 30.0
         /** Igual para el historial sin diario: cada [HISTORY_RECENT] escuchas más nuevas, una vieja pesa 1/e. */

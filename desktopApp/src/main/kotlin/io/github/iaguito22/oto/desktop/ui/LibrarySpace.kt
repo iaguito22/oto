@@ -141,6 +141,7 @@ internal val EmbeddedLibraryTopPadding = 14.dp
 internal val EmbeddedBackOutset = EmbeddedLibrarySidePadding - 15.dp
 // Hueco sobre la cuadrícula de «Tu música» para que la tarjeta que se eleva al pasar el ratón no se recorte.
 private val LibraryGridLift = 8.dp
+private const val SMART_HISTORY_COOLDOWN_MS = 5 * 60_000L
 
 /** Biblioteca de escritorio: navegación lateral y un lienzo que cambia entre colección, búsqueda y escucha. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -229,11 +230,47 @@ internal fun LibrarySpace(player:DesktopPlayerConnection,prefs:Prefs,menu:MenuCo
     var recap by remember {mutableStateOf<io.github.iaguito22.oto.dj.Recap?>(null)}
     var recapOpen by remember {mutableStateOf(false)}
     var djOpen by remember {mutableStateOf(false)}
-    LaunchedEffect(lists,liked,history) {
+    // «Hecho con lo tuyo»: se rehacen con tus listas, Me gusta y el día; no se recalculan en cada canción de history
+    // fuera de Explorar (y dentro, con enfriamiento de 5 min si solo cambia el historial).
+    val currentDay = System.currentTimeMillis() / io.github.iaguito22.oto.dj.DAY
+    val onExplore = section == "Explorar" && preferencesPage == null
+    val historyPresent = history.isNotEmpty()
+    val latestHistory by rememberUpdatedState(history)
+    var smartHistoryDirty by remember { mutableStateOf(false) }
+    var smartLastDataKey by remember { mutableStateOf<Triple<List<LocalPlaylist>, LocalPlaylist, Long>?>(null) }
+    var smartLastAtMs by remember { mutableLongStateOf(0L) }
+    var smartHistoryTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(history) {
+        if (smartLastDataKey == null) return@LaunchedEffect
+        smartHistoryDirty = true
+        val now = System.currentTimeMillis()
+        val dayChanged = smartLastDataKey!!.third != now / io.github.iaguito22.oto.dj.DAY
+        if (onExplore && (dayChanged || now - smartLastAtMs >= SMART_HISTORY_COOLDOWN_MS)) {
+            smartHistoryTick++
+        }
+    }
+    LaunchedEffect(lists, liked, currentDay, historyPresent, onExplore, smartHistoryTick) {
+        val dataKey = Triple(lists, liked, currentDay)
+        val dataChanged = smartLastDataKey != dataKey
+        if (!onExplore) {
+            if (smartLastDataKey != null && dataChanged) smartHistoryDirty = true
+            return@LaunchedEffect
+        }
+        if (!dataChanged && !smartHistoryDirty && smart.isNotEmpty()) return@LaunchedEffect
         kotlinx.coroutines.delay(400)
-        val plays=player.allPlays()
-        smart=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { io.github.iaguito22.oto.dj.Smart.lists(lists,liked.songs,history,plays,System.currentTimeMillis()) }.getOrDefault(emptyList()) }
-        recap=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { io.github.iaguito22.oto.dj.Recap.of(plays) }.getOrNull() }
+        val now = System.currentTimeMillis()
+        val plays = player.allPlays()
+        val currentHistory = latestHistory
+        smart = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching { io.github.iaguito22.oto.dj.Smart.lists(lists, liked.songs, currentHistory, plays, now) }
+                .getOrDefault(emptyList())
+        }
+        recap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching { io.github.iaguito22.oto.dj.Recap.of(plays) }.getOrNull()
+        }
+        smartLastDataKey = Triple(lists, liked, now / io.github.iaguito22.oto.dj.DAY)
+        smartHistoryDirty = false
+        smartLastAtMs = now
     }
     fun home(name:String) {
         if (name == "Ajustes") extras = false

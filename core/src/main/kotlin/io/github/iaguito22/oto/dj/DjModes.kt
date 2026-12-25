@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.dj
 
 import io.github.iaguito22.oto.importer.Matcher
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /** Mood del DJ para adaptar energía, continuidad y apertura al descubrimiento. */
@@ -964,24 +965,61 @@ internal object VibeAnalyzer {
     /**
      * El DJ lo pide para cada candidata cada vez que reacciona (un salto recorre todo el pool) y [Matcher.norm]
      * es caro: sin recordarlo, saltar una canción tenía el hilo principal del móvil ~90 ms aquí (medido el 20/12).
+     * Caché acotada de dos generaciones (como `BoundedMemo` en `Match.kt`): al llenarse [current] pasa a [previous]
+     * y solo se descarta la mitad más vieja, evitando thrashing en bibliotecas de 20k canciones sin reservar memoria
+     * por adelantado.
      */
-    private val memo = object : LinkedHashMap<String, VibeScore>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VibeScore>) = size > 4096
+    internal const val MEMO_MAX = 24_000
+    private val MEMO_HALF = MEMO_MAX / 2
+    private val DEFAULT_VIBE = VibeScore()
+    private val memoLock = Any()
+    @Volatile private var currentMemo = ConcurrentHashMap<String, VibeScore>()
+    @Volatile private var previousMemo = ConcurrentHashMap<String, VibeScore>()
+
+    internal fun memoSize(): Int = currentMemo.size + previousMemo.size
+
+    internal fun clearMemo() {
+        synchronized(memoLock) {
+            currentMemo = ConcurrentHashMap()
+            previousMemo = ConcurrentHashMap()
+        }
     }
 
     fun fromText(text: String, durationSeconds: Int? = null): VibeScore {
+        if (text.isBlank() && durationSeconds == null) return DEFAULT_VIBE
         val key = "$durationSeconds\u0000$text"
-        synchronized(memo) { memo[key] }?.let { return it }
-        return compute(text, durationSeconds).also { synchronized(memo) { memo[key] = it } }
+        val cur = currentMemo
+        cur[key]?.let { return it }
+        val prev = previousMemo
+        prev[key]?.let {
+            if (cur.size < MEMO_HALF) {
+                synchronized(memoLock) {
+                    if (currentMemo.size < MEMO_HALF) {
+                        currentMemo[key] = it
+                        previousMemo.remove(key)
+                    }
+                }
+            }
+            return it
+        }
+        val computed = compute(text, durationSeconds)
+        synchronized(memoLock) {
+            if (currentMemo.size >= MEMO_HALF) {
+                previousMemo = currentMemo
+                currentMemo = ConcurrentHashMap()
+            }
+            currentMemo[key] = computed
+        }
+        return computed
     }
 
     private fun compute(text: String, durationSeconds: Int?): VibeScore {
-        if (text.isBlank() && durationSeconds == null) return VibeScore()
+        if (text.isBlank() && durationSeconds == null) return DEFAULT_VIBE
         val tokens = Matcher.norm(text).split(' ').filter { it.isNotEmpty() }
         var energy = 0.5
         var chill = 0.5
         var focus = 0.45
-        val tags = HashSet<String>()
+        var tags: HashSet<String>? = null
 
         var eHits = 0
         var cHits = 0
@@ -990,7 +1028,9 @@ internal object VibeAnalyzer {
             if (tok in ENERGY_WORDS) eHits++
             if (tok in CHILL_WORDS) cHits++
             if (tok in FOCUS_WORDS) fHits++
-            GENRE_TAGS[tok]?.let { tags += it }
+            GENRE_TAGS[tok]?.let { tag ->
+                (tags ?: HashSet<String>().also { tags = it }).add(tag)
+            }
         }
         if (eHits > 0) {
             energy = (energy + 0.22 * minOf(eHits, 2)).coerceAtMost(0.98)
@@ -1013,6 +1053,11 @@ internal object VibeAnalyzer {
                 }
             }
         }
-        return VibeScore(energy, chill, focus, tags)
+        val compactTags = when (tags?.size ?: 0) {
+            0 -> emptySet()
+            1 -> setOf(tags!!.first())
+            else -> tags!!
+        }
+        return VibeScore(energy, chill, focus, compactTags)
     }
 }
