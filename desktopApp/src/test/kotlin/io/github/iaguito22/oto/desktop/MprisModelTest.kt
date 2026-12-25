@@ -4,7 +4,6 @@ import io.github.iaguito22.oto.LoopMode
 import io.github.iaguito22.oto.playback.NowPlaying
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -203,6 +202,5 @@ class MprisModelTest {
         val url = "https://lh3.googleusercontent.com/b"
         assertFalse(artwork.download(url))
         assertEquals(url, artwork.url(url))
-        assertNotEquals(0, url.length)
     }
 }

@@ -53,7 +53,7 @@ fun main(args: Array<String>) {
         application { DockHarness() }
         return
     }
-    val instance = JavaMode.start(RamSaverState.active.value, args, DesktopInstance::acquire) ?: return
+    val instance = JavaMode.start(RamSaverState.active.value, args, acquire = DesktopInstance::acquire) ?: return
     Runtime.getRuntime().addShutdownHook(Thread { instance.close() })
     ErrorLog.install()
     // Consola y, además, las mezclas y el DJ en `mix.log` (carpeta de datos; el instalado no tiene consola).

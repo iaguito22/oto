@@ -128,7 +128,6 @@ class BeatCancelHandleTest {
         }
 
         val spec = dummySpec()
-        val t0 = System.nanoTime()
         val job = launch(Dispatchers.IO) {
             val myJob = coroutineContext[Job]
             val handle = BeatCancelHandle()
@@ -154,6 +153,5 @@ class BeatCancelHandleTest {
 
         assertEquals("cancelActive debe dispararse inmediatamente al cancelar la corrutina", 1, cancelCalls.get())
         assertTrue("La cancelación debe desbloquear en < 1 s (tardó $elapsedAfterCancelMs ms)", elapsedAfterCancelMs < 1_000L)
-        assertTrue(t0 > 0L)
     }
 }

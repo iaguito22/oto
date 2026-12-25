@@ -40,7 +40,8 @@ tools\check.ps1           # ídem; plantilla de env en tools/env.example.ps1 (bu
 
 - Tocar `:core` ejecuta también los tests de Android y escritorio.
 - Antes de decir «hecho», ejecutar `check` y decir qué se probó y qué no.
-- CI (`.github/workflows/ci.yml`): en cada push y PR, solo los tests de los módulos afectados (regla común en `tools/affected-tasks.sh`, casos en `tools/test-affected-tasks.sh`). Todos: cada lunes o a mano (`workflow_dispatch`, «todos»).
+- CI (`.github/workflows/ci.yml`): en cada push y PR, solo los tests de los módulos afectados (regla común en `tools/affected-tasks.sh`, casos en `tools/test-affected-tasks.sh`). Todos: cada lunes o a mano (`workflow_dispatch`, «todos»). Va en tres máquinas a la vez: `comun` (`:core` y Android), `interfaz` y `sonido` (`desktop/playback`, de una en una porque miden tiempos reales).
+- Tests que no escribir: sin asserts, lo que ya garantiza el tipo, la librería en vez de lo nuestro, o «lo quitado sigue quitado». Las capturas de las pruebas de interfaz solo salen con `OTO_CAPTURAS=1`.
 - Bug de lógica (DJ, letras, sincronización, ventanas): primero un test que falle, luego el arreglo. Bug visual: captura antes/después.
 - Empaquetar en Windows: `--no-configuration-cache` (WiX falla con la caché).
 
