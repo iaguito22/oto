@@ -24,3 +24,8 @@ dependencies {
     testImplementation(libs.ktor.serialization.json)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
+
+tasks.withType<Test>().configureEach {
+    // Paralelismo acotado para acelerar las pruebas de :core sin disparar la RAM.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 3)
+}
