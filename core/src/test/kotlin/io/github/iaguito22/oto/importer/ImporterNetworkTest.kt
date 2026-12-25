@@ -7,7 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -30,7 +30,8 @@ class ImporterNetworkTest {
     )
     private val unreachable: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val searched: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
-    private val importer = Importer(prefs, scope, searchTrack = { t ->
+    private val imports = CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.IO)
+    private val importer = Importer(prefs, imports, searchTrack = { t ->
         searched += t.title
         when {
             t.title in unreachable -> Result.failure(IOException("sin red"))
@@ -43,8 +44,9 @@ class ImporterNetworkTest {
     private suspend fun done() = withTimeout(20_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
     /** «Hecho» se publica un instante antes de que acabe la tarea, y hasta entonces reintentar no hace nada. */
     private suspend fun retried(): ImportState.Done = withTimeout(20_000) {
-        while ((importer.state.value as? ImportState.Done)?.failed?.isEmpty() != true) { importer.retry(); delay(1) }
-        importer.state.value as ImportState.Done
+        imports.coroutineContext.job.children.forEach { it.join() }
+        importer.retry()
+        importer.state.first { it is ImportState.Done && it.failed.isEmpty() } as ImportState.Done
     }
     private suspend fun saved() = prefs.storedPlaylists().single().songs.map { it.id.removePrefix("yt-") }
 
