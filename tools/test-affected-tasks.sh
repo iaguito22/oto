@@ -13,6 +13,8 @@ check "solo escritorio" ":desktopApp:test" "desktopApp/src/main/kotlin/Main.kt"
 check "solo Android" ":app:testDebugUnitTest" "app/src/main/java/X.kt"
 check "escritorio y Android" ":desktopApp:test :app:testDebugUnitTest" $'app/a.kt\ndesktopApp/b.kt'
 check "solo core" "$all" "core/src/main/kotlin/dj/DjDsp.kt"
+check "solo composeUi" ":desktopApp:test :app:testDebugUnitTest" "core/composeUi/src/main/kotlin/Shelf.kt"
+check "composeUi y core" "$all" $'core/composeUi/Shelf.kt\ncore/src/main/kotlin/dj/DjDsp.kt'
 check "solo innertube" "$all" "innertube/src/main/kotlin/YouTube.kt"
 check "solo docs" "" $'docs/agents/pendientes.md\nREADME.md\nAGENTS.md'
 check "otro workflow" "" ".github/workflows/validate-linux-release.yml"
@@ -22,7 +24,11 @@ check "build de módulo" ":app:testDebugUnitTest" "app/build.gradle.kts"
 check "settings" "$all" "settings.gradle.kts"
 check "gradle.properties" "$all" "gradle.properties"
 check "wrapper" "$all" "gradlew"
-check "tools" "$all" "tools/check.sh"
+check "tools/check.sh" "$all" "tools/check.sh"
+check "tools/check.ps1" "$all" "tools/check.ps1"
+check "tools/affected-tasks.sh" "$all" "tools/affected-tasks.sh"
+check "tools/ci-ffmpeg.sh" ":desktopApp:test" "tools/ci-ffmpeg.sh"
+check "otro script en tools" "" $'tools/turno.py\ntools/test-affected-tasks.sh\ntools/spicetify/ext.js'
 check "workflow de tests" "$all" ".github/workflows/ci.yml"
 check "nada" "" ""
 exit $fails
