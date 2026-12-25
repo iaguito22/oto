@@ -562,9 +562,11 @@ class PlaybackService : MediaLibraryService() {
 
     private fun carChanged(parents: List<String>) {
         scope.launch {
-            val counts = withContext(Dispatchers.Default) {
-                parents.distinct().map { p -> p to runCatching { library.children(p).size }.getOrDefault(0) }
-            }
+            val counts = carChildCounts(
+                parents,
+                hasSubscribers = { session.getSubscribedControllers(it).isNotEmpty() },
+                count = { library.children(it).size },
+            )
             counts.forEach { (p, n) -> session.notifyChildrenChanged(p, n, null) }
         }
     }
