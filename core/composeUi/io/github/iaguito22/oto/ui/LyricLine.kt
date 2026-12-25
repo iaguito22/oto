@@ -94,6 +94,7 @@ internal fun SungLine(
     onTap: () -> Unit,
     preview: Boolean = false,
     vibrato: Boolean = false,
+    contentModifier: Modifier = Modifier,
     layer: GraphicsLayerScope.() -> Unit = {},
 ) {
     val dur = handoverMs(line)
@@ -121,6 +122,7 @@ internal fun SungLine(
                 layer()
             }
             .combinedClickable(remember { MutableInteractionSource() }, null, onLongClick = onHold, onClick = onTap)
+            .then(contentModifier)
             .padding(horizontal = LYRIC_EDGE, vertical = 9.dp),
         horizontalAlignment = if (line.duet) Alignment.End else Alignment.Start,
     ) {

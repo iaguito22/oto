@@ -6,6 +6,7 @@ import io.github.iaguito22.oto.ui.LyricStyles
 import io.github.iaguito22.oto.ui.LyricsSourceLabel
 import io.github.iaguito22.oto.ui.OtherLyrics
 import io.github.iaguito22.oto.ui.PlayheadFollower
+import io.github.iaguito22.oto.ui.ROM_MS
 import io.github.iaguito22.oto.ui.SungLine
 import io.github.iaguito22.oto.ui.lyricRowKey
 import io.github.iaguito22.oto.ui.lyricsFade
@@ -34,6 +35,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.*
@@ -308,10 +311,152 @@ private const val UNSNAP = 0.032f
 /** Lo que Compose da a `Modifier.blur(radius)`. Se anima esto y no el radio: con cualquier radio suma 0,5 y al llegar a cero saltaría. */
 private fun blurSigma(density: Density, radius: Dp): Float = with(density) { radius.toPx() } * 0.57735f + 0.5f
 private const val MIN_SIGMA = 0.03f
+private const val BLUR_QUANT_STEP = 0.05f
+private const val BLUR_FILTER_CACHE_MAX = 96
+
+/**
+ * Caché acotada (LRU) de [RenderEffect] desenfocados por sigma cuantizado a [BLUR_QUANT_STEP] px.
+ * Evita crear un `ImageFilter.makeBlur` nativo nuevo por línea y fotograma en cada transición de foco.
+ */
+internal object LyricBlurFilterCache {
+    private val map = object : LinkedHashMap<Int, RenderEffect>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, RenderEffect>?): Boolean =
+            size > BLUR_FILTER_CACHE_MAX
+    }
+
+    @Synchronized
+    fun get(sigma: Float): RenderEffect {
+        val bucket = (sigma / BLUR_QUANT_STEP).roundToInt().coerceAtLeast(1)
+        return map.getOrPut(bucket) {
+            val q = bucket * BLUR_QUANT_STEP
+            org.jetbrains.skia.ImageFilter.makeBlur(q, q, org.jetbrains.skia.FilterTileMode.DECAL).asComposeRenderEffect()
+        }
+    }
+
+    @Synchronized
+    fun size(): Int = map.size
+
+    @Synchronized
+    fun clear() = map.clear()
+}
+
+private class BakedLineKey(
+    val line: Line,
+    val rom: String?,
+    val showRom: Boolean,
+    val styles: LyricStyles,
+    val density: Float,
+    val fontScale: Float,
+    val sigma: Float,
+    val width: Int,
+    val height: Int,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is BakedLineKey &&
+            width == other.width &&
+            height == other.height &&
+            showRom == other.showRom &&
+            density == other.density &&
+            fontScale == other.fontScale &&
+            sigma == other.sigma &&
+            rom == other.rom &&
+            (styles === other.styles || (styles.line == other.styles.line && styles.background == other.styles.background && styles.roman == other.styles.roman)) &&
+            line == other.line
+
+    override fun hashCode(): Int {
+        var r = line.hashCode()
+        r = 31 * r + (rom?.hashCode() ?: 0)
+        r = 31 * r + showRom.hashCode()
+        r = 31 * r + styles.line.hashCode()
+        r = 31 * r + density.hashCode()
+        r = 31 * r + fontScale.hashCode()
+        r = 31 * r + sigma.hashCode()
+        r = 31 * r + width
+        r = 31 * r + height
+        return r
+    }
+}
+
+private class BlurredLineCache {
+    var key: BakedLineKey? = null
+    var image: org.jetbrains.skia.Image? = null
+    var pad: Int = 0
+    var failed by mutableStateOf(false)
+
+    fun clear() {
+        image?.close()
+        image = null
+        key = null
+        pad = 0
+    }
+}
+
+/**
+ * Rasteriza el contenido de una línea quieta y aplica el mismo `ImageFilter.makeBlur(sigma, sigma, DECAL)`
+ * una sola vez en una `Surface` Skia fuera de pantalla. En los fotogramas siguientes solo se blitea la imagen.
+ */
+private fun ContentDrawScope.captureBlurredLine(
+    sigma: Float,
+    density: Density,
+    layoutDirection: LayoutDirection,
+): Pair<org.jetbrains.skia.Image, Int>? {
+    val w = size.width.roundToInt()
+    val h = size.height.roundToInt()
+    if (w <= 0 || h <= 0) return null
+    val pad = ceil(sigma * 3f).toInt().coerceAtLeast(1)
+    val bw = w + pad * 2
+    val bh = h + pad * 2
+    if (bw > 4096 || bh > 4096) return null
+    val srcSurface = org.jetbrains.skia.Surface.makeRasterN32Premul(bw, bh) ?: return null
+    val srcImage = try {
+        val sc = srcSurface.canvas
+        sc.clear(0)
+        sc.save()
+        sc.translate(pad.toFloat(), pad.toFloat())
+        val prevCanvas = drawContext.canvas
+        val prevSize = drawContext.size
+        val prevDensity = drawContext.density
+        val prevDir = drawContext.layoutDirection
+        drawContext.canvas = sc.asComposeCanvas()
+        drawContext.size = size
+        drawContext.density = density
+        drawContext.layoutDirection = layoutDirection
+        try {
+            drawContent()
+        } finally {
+            drawContext.canvas = prevCanvas
+            drawContext.size = prevSize
+            drawContext.density = prevDensity
+            drawContext.layoutDirection = prevDir
+        }
+        sc.restore()
+        srcSurface.makeImageSnapshot()
+    } finally {
+        srcSurface.close()
+    }
+    val dstSurface = org.jetbrains.skia.Surface.makeRasterN32Premul(bw, bh) ?: run {
+        srcImage.close()
+        return null
+    }
+    return try {
+        val dc = dstSurface.canvas
+        dc.clear(0)
+        org.jetbrains.skia.ImageFilter.makeBlur(sigma, sigma, org.jetbrains.skia.FilterTileMode.DECAL).use { filter ->
+            org.jetbrains.skia.Paint().use { paint ->
+                paint.imageFilter = filter
+                dc.drawImage(srcImage, 0f, 0f, paint)
+            }
+        }
+        dstSurface.makeImageSnapshot() to pad
+    } finally {
+        srcImage.close()
+        dstSurface.close()
+    }
+}
 
 /** Una línea con lo que solo tiene el PC: el desenfoque de las lejanas, el temblor de las letras sostenidas y el giro de [UNSNAP]. */
 @Composable
-private fun FocusedLine(
+internal fun FocusedLine(
     line: Line,
     dist: Int,
     order: Int?,
@@ -329,16 +474,74 @@ private fun FocusedLine(
     val density = LocalDensity.current
     val blurTarget = if (browsing) 0f else when (abs(dist)) { 0, 1 -> 0f; 2 -> blurSigma(density, 1.2.dp); else -> blurSigma(density, 2.dp) }
     val blur = animateFloatAsState(blurTarget, tween(handoverMs(line), easing = EaseOutQuart), label = "lineBlur")
+    val preview = !browsing && (dist == 1 || dist == 2) && warm(dist)
+    // Si la pronunciación se está desplegando/plegando, esperamos a que termine para hornear el snapshot.
+    var romSettled by remember { mutableStateOf(showRom) }
+    var romSettling by remember { mutableStateOf(false) }
+    LaunchedEffect(showRom) {
+        if (showRom != romSettled) {
+            romSettling = true
+            delay(ROM_MS + 32L)
+            romSettled = showRom
+            romSettling = false
+        }
+    }
+    val cache = remember { BlurredLineCache() }
+    DisposableEffect(Unit) {
+        onDispose { cache.clear() }
+    }
+    val canBake = !browsing &&
+        !preview &&
+        abs(dist) >= 2 &&
+        blurTarget > MIN_SIGMA &&
+        blur.value == blurTarget &&
+        !romSettling
+    val useBaked = canBake && !cache.failed
+    val contentModifier = if (useBaked) {
+        Modifier.drawWithContent {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) {
+                drawContent()
+                return@drawWithContent
+            }
+            val key = BakedLineKey(line, rom, showRom, styles, density.density, density.fontScale, blurTarget, w, h)
+            if (cache.key != key || cache.image == null) {
+                cache.clear()
+                val baked = runCatching { captureBlurredLine(blurTarget, this, layoutDirection) }.getOrNull()
+                if (baked != null) {
+                    cache.key = key
+                    cache.image = baked.first
+                    cache.pad = baked.second
+                } else {
+                    cache.failed = true
+                }
+            }
+            val img = cache.image
+            if (img != null) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawImage(img, -cache.pad.toFloat(), -cache.pad.toFloat())
+                }
+            } else {
+                drawContent()
+            }
+        }
+    } else {
+        Modifier
+    }
     SungLine(
         line, dist, order, rom, showRom, clock, measurer, styles, Color.White, onHold, onTap,
         // Las dos siguientes ya se componen encendidas: así el cambio de línea no tiene que medir letras en el mismo
         // fotograma en que empieza a animarse.
-        preview = !browsing && (dist == 1 || dist == 2) && warm(dist),
+        preview = preview,
         vibrato = true,
+        contentModifier = contentModifier,
     ) {
         rotationZ = UNSNAP
-        renderEffect = blur.value.takeIf { it > MIN_SIGMA }?.let {
-            org.jetbrains.skia.ImageFilter.makeBlur(it, it, org.jetbrains.skia.FilterTileMode.DECAL).asComposeRenderEffect()
+        renderEffect = if (useBaked) {
+            null
+        } else {
+            blur.value.takeIf { it > MIN_SIGMA }?.let { LyricBlurFilterCache.get(it) }
         }
     }
 }
