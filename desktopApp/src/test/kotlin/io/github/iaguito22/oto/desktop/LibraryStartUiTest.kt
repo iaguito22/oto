@@ -106,7 +106,8 @@ class LibraryStartUiTest {
     private val downloads by lazy { DesktopDownloads(prefs, scope) }
     private val player by lazy { DesktopPlayerConnection(prefs, Plays(File(dir, "plays")), YouTubeCatalog(File(dir, "dj")), LyricsStore(File(dir, "lyrics")), downloads, scope) }
 
-    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16; Thread.sleep(1) } }
+    /** Pasa [ms] de reloj simulado a fotogramas de 32 ms: aquí solo se mira cómo queda todo ya quieto, y dibujar es casi todo el test. */
+    private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { val step = minOf(left, 32L); clock += step * 1_000_000L; render(clock).close(); left -= step; Thread.sleep(2) } }
     private fun ImageComposeScene.shot(name: String) = File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
     private fun ImageComposeScene.click(label: String) {
         val at = button(label).boundsInWindow.center
