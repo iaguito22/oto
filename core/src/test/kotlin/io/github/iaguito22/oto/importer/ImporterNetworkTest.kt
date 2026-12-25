@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -40,6 +41,11 @@ class ImporterNetworkTest {
 
     private fun list(vararg titles: String) = SourceList("sp:1", "Lista", titles.map { SourceTrack(it, listOf("X"), 1000) })
     private suspend fun done() = withTimeout(20_000) { importer.state.first { it is ImportState.Done } as ImportState.Done }
+    /** «Hecho» se publica un instante antes de que acabe la tarea, y hasta entonces reintentar no hace nada. */
+    private suspend fun retried(): ImportState.Done = withTimeout(20_000) {
+        while ((importer.state.value as? ImportState.Done)?.failed?.isEmpty() != true) { importer.retry(); delay(1) }
+        importer.state.value as ImportState.Done
+    }
     private suspend fun saved() = prefs.storedPlaylists().single().songs.map { it.id.removePrefix("yt-") }
 
     @After fun close() { scope.cancel(); dir.deleteRecursively() }
@@ -73,8 +79,7 @@ class ImporterNetworkTest {
         val id = prefs.storedPlaylists().single().id
         prefs.addToPlaylist(id, Heard("yt-Mia", "Mia", "Y", null))
         unreachable.clear(); searched.clear()
-        importer.retry()
-        val second = withTimeout(20_000) { importer.state.first { it is ImportState.Done && it.failed.isEmpty() } as ImportState.Done }
+        val second = retried()
         assertEquals(listOf("B"), searched.toList())
         assertEquals(0, second.unreachable)
         assertEquals("en el orden de Spotify y sin quitar la tuya", listOf("A", "B", "C", "Mia"), saved())
@@ -87,8 +92,7 @@ class ImporterNetworkTest {
         assertEquals(listOf("Lista"), done().kept)
         assertTrue("Z" in saved())
         unreachable.clear()
-        importer.retry()
-        withTimeout(20_000) { importer.state.first { it is ImportState.Done && it.failed.isEmpty() } }
+        retried()
         assertEquals("ahora sí se reemplaza, como se pidió", listOf("B", "A"), saved())
         assertEquals("Lista", prefs.storedPlaylists().single().name)
     }

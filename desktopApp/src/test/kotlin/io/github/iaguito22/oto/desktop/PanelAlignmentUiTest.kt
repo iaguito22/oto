@@ -108,7 +108,7 @@ class PanelAlignmentUiTest {
     private fun ImageComposeScene.pass(ms: Long) { var left = ms; while (left > 0) { clock += 16_000_000L; render(clock); left -= 16; Thread.sleep(1) } }
 
     /** Dibuja [content] en una caja de [w] × [h] dp y devuelve sus píxeles cuando las carátulas ya han entrado. */
-    private fun draw(name: String, w: Int, h: Int, density: Float, content: @Composable () -> Unit): Bitmap {
+    private fun draw(name: String, w: Int, h: Int, density: Float, covers: Int = 0, content: @Composable () -> Unit): Bitmap {
         val scene = ImageComposeScene((w * density).roundToInt(), (h * density).roundToInt(), Density(density)) {
             MaterialTheme(darkColorScheme(primary = accent), typography = OtoTypography) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) {
@@ -118,6 +118,9 @@ class PanelAlignmentUiTest {
         }
         try {
             scene.pass(1500); Thread.sleep(300); scene.pass(900)
+            // Llegan por HTTP: con la máquina cargada tardan más.
+            var tries = 0
+            while (Bitmap.makeFromImage(scene.render(clock)).blobs().size < covers && tries++ < 20) { Thread.sleep(100); scene.pass(300) }
             val image = scene.render(clock)
             image.capture(File(out, "$name@${(density * 1000).roundToInt()}.png"))
             return Bitmap.makeFromImage(image)
@@ -176,7 +179,7 @@ class PanelAlignmentUiTest {
     @Test fun laBibliotecaPlegadaCentraLasCaratulas() {
         val lists = (1..3).map { LocalPlaylist("l$it", "Lista $it", songs(1)) }
         for (d in densities) for (width in listOf(72, 300)) {
-            val bitmap = draw("riel-$width", width, 620, d) {
+            val bitmap = draw("riel-$width", width, 620, d, covers = 3) {
                 SingleLibraryRail({ width.dp }, width.dp, accent, 0, null, LocalPlaylist(LIKED_ID, "Me gusta", songs(1)), lists, emptySet(), emptyList(),
                     false, {}, {}, {}, { _, _ -> }, { CollectionPlayback.Start }, {})
             }

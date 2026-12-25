@@ -87,6 +87,8 @@ class DesktopDownloadsTest {
                 downloads1.entries.first { it["song1"]?.state == DesktopDownloads.State.Done }
             }
             assertEquals(-6.5, downloads1.loudness("song1")!!, 1e-6)
+            // «Hecha» se anuncia antes de guardar el índice, que es lo que lee la siguiente.
+            withTimeout(15_000) { while (runCatching { org.json.JSONArray(File(dlDir, "index.json").readText()).length() }.getOrNull() != 1) kotlinx.coroutines.delay(10) }
         } finally {
             downloads1.stop()
         }
