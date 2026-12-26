@@ -191,7 +191,11 @@ internal object DesktopTransitionPlanner {
         val fadeMs = if (ramSaver) 0L else configuredFadeSeconds.coerceAtLeast(0) * 1000L
         if (fadeMs <= 0L || !crossfadeSupported || !nextReady) return TransitionAction.None
         if (durationMs < fadeMs * 3L) return TransitionAction.None
-        if (durationMs - positionMs <= fadeMs) return TransitionAction.StartCrossfade(fadeMs)
+        // Lo mismo que se comprueba al empezar (`performCrossfade`): pedir aquí un fundido que allí se cancela por pisar el
+        // estribillo rehacía la preparación entera (2 FFmpeg y 1 ffprobe) cada ~150 ms hasta acabar la canción.
+        if (durationMs - positionMs <= fadeMs && ChorusSafety.allowsLive(positionMs, fadeMs, 1.0, outgoingSections)) {
+            return TransitionAction.StartCrossfade(fadeMs)
+        }
         return TransitionAction.None
     }
 
