@@ -178,6 +178,8 @@ class PlaybackService : MediaLibraryService() {
     private var historyJob: Job? = null
     private var historyCounted = false
     private val retries = HashMap<String, Int>()
+    /** Canciones seguidas que se han saltado por no poder sonar ([UnplayableTracks]). */
+    private var failuresInARow = 0
     private var retryJob: Job? = null
 
     private var radio: RadioQueue<MediaItem>? = null
@@ -1356,7 +1358,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun requestPlayback(playing: Boolean) {
-        if (playing && player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (playing && player.playbackState == Player.STATE_IDLE) {
+            failuresInARow = 0
+            player.prepare()
+        }
         transportFade.request(playing, player.playWhenReady, player::play, player::pause, awaitAudio = {
             while (player.playWhenReady && !player.isPlaying && player.playbackState != Player.STATE_ENDED &&
                 player.playbackState != Player.STATE_IDLE) delay(10L)
@@ -1383,11 +1388,13 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             if (attempt > MAX_RETRIES) {
-                Timber.w("se salta %s", id)
-                if (player.hasNextMediaItem()) {
+                // En pausa no se busca otra: al volver a darle, [requestPlayback] prueba esta y, si acaso, salta.
+                if (!player.playWhenReady) return
+                if (UnplayableTracks.shouldSkip(++failuresInARow, player.hasNextMediaItem())) {
+                    Timber.w("se salta %s (%d seguidas)", id, failuresInARow)
                     player.seekToNextMediaItem()
                     player.prepare()
-                }
+                } else player.pause()
                 return
             }
         }
@@ -3104,6 +3111,7 @@ class PlaybackService : MediaLibraryService() {
             val item = player.currentMediaItem ?: return
             val id = item.mediaId
             if (state == Player.STATE_BUFFERING && player.currentPosition <= STARTED_MS) watchStart() else if (state != Player.STATE_BUFFERING) stallJob?.cancel()
+            if (state == Player.STATE_READY) failuresInARow = 0
             if (state == Player.STATE_READY && player.duration > 0) {
                 durations[id] = player.duration
                 finalizeLiveAudioAnalysis(id, player.duration)

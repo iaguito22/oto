@@ -9,6 +9,7 @@ import io.github.iaguito22.oto.lyrics.LyricsStore
 import io.github.iaguito22.oto.playback.InnerTubeXPlayer
 import io.github.iaguito22.oto.playback.Quality
 import io.github.iaguito22.oto.playback.Tier
+import io.github.iaguito22.oto.playback.UnplayableTracks
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
