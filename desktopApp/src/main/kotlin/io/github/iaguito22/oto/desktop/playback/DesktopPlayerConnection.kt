@@ -1,6 +1,7 @@
 package io.github.iaguito22.oto.desktop.playback
 
 import io.github.iaguito22.oto.playback.PlaylistModes
+import io.github.iaguito22.oto.playback.UnplayableTracks
 import io.github.iaguito22.oto.lyrics.rank
 import io.github.iaguito22.oto.dj.RadioTempoOrder
 import io.github.iaguito22.oto.dj.DjAlign

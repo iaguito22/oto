@@ -59,7 +59,7 @@
 - **Estribillo y mezcla en vivo**: solo cuenta lo que aún suena de A (`ChorusSafety.outgoingSpanMs`: en un puente, hasta su corte). Con el cruce entero, un corte en drop justo antes del estribillo no empezaba nunca en el PC (Battlecry → Energy, 24/11).
 - **Una mezcla del móvil sigue a A y B, no a sus puestos** (`BridgeHandoff.QueueSlots`). Con más de 15 canciones de historial, la radio quita la más vieja al empezar cada una y la cola se corre. Antes el puente lo tomaba por «cambió de canción» y paraba la transición mientras B aún cargaba: era un corte en cada mezcla de una radio larga (25/11, log «cancelado en saltando a B (cambió de canción)»). Sin oír.
 - **Lo escuchado es lo que sonó.** Al empezar una mezcla, la saliente cuenta hasta la mitad del cruce (`mixOutListenedMs`), no entera; el móvil apunta la posición al cambiar.
-- **Canción sin audio** («This track is unavailable»): se salta sin contarla como salto; la mezcla va a la siguiente que suena. Con más de 3 seguidas se para con aviso: es YouTube, no la canción (`UnplayableTracks`).
+- **Canción sin audio** («This track is unavailable»): se salta sin contarla como salto; la mezcla va a la siguiente que suena. Con más de 3 seguidas se para con aviso: es YouTube, no la canción (`UnplayableTracks`, en el PC y en Android; en el móvil, en pausa no se salta).
 - **La cola no se queda en «Preparando».** Si la siguiente está preparada y su plan no mezcla (fundido 0 o enlace al final), no se anuncia nada (`nextMixState` en el PC; `MixUiState.None` en Android).
 
 ## Letras

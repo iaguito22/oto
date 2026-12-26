@@ -1,11 +1,11 @@
-package io.github.iaguito22.oto.desktop.playback
+package io.github.iaguito22.oto.playback
 
 /**
  * Canciones que YouTube no deja reproducir («This track is unavailable», sin clientes que sirvan). Antes una así dejaba
  * Oto parado (10 min en la noche del 23/11): ahora se salta. Si fallan varias seguidas, el problema es YouTube (un
- * bloqueo, sin red): se para con aviso en vez de recorrer la cola entera.
+ * bloqueo, sin red): se para con aviso en vez de recorrer la cola entera, que en el móvil eran datos y batería sin fin.
  */
-internal object UnplayableTracks {
+object UnplayableTracks {
     const val MAX_SKIPS_IN_A_ROW = 3
 
     /** Falla la canción (no la red): la extracción respondió, pero sin audio que sirva. */

@@ -3,6 +3,7 @@ package io.github.iaguito22.oto.desktop.playback
 import io.github.iaguito22.oto.OtoDirs
 import io.github.iaguito22.oto.playback.Quality
 import io.github.iaguito22.oto.playback.Tier
+import io.github.iaguito22.oto.playback.UnplayableTracks
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File

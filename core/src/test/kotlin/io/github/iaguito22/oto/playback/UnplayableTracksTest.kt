@@ -1,4 +1,4 @@
-package io.github.iaguito22.oto.desktop.playback
+package io.github.iaguito22.oto.playback
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
