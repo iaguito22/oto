@@ -282,6 +282,33 @@ class DesktopPlayerConnection(
             AudioAddress(it.url, it.headers)
         }
 
+    private val nextAhead = NextAhead(scope, ::fetchAhead)
+
+    /** Deja [id] en la caché de audio, con los mismos reintentos que la que suena. De un audio largo, solo el principio. */
+    private suspend fun fetchAhead(id: String) {
+        var attempt = 0
+        while (true) {
+            val tier = prefs.desktopStreamTier()
+            val error = audioSource(id, tier).mapCatching { source ->
+                val stream = (source as? AudioSource.Remote)?.stream ?: return
+                val target = File(File(OtoDirs.cacheDir, "audio"), audioFileName(tier.key(id), stream.quality.codec))
+                if (target.length() >= AudioCacheIndex.MIN_BYTES) return
+                val audio = StreamedAudio.open(target, AudioAddress(stream.url, stream.headers), stream.contentLength, songMs(id)) { renewed(id, tier, stream) }
+                try {
+                    while (!audio.complete) { audio.failure?.let { throw it }; delay(250) }
+                } finally {
+                    audio.release()
+                }
+            }.exceptionOrNull() ?: return
+            currentCoroutineContext().ensureActive()
+            val failure = PlaybackRecovery.classify(error)
+            if (failure == PlaybackRecovery.Failure.Song) unplayable += id
+            if (failure == PlaybackRecovery.Failure.Rejected) streamRejected(id)
+            val wait = recoveryWaitMs(failure, ++attempt) ?: return
+            PlaybackRecovery.await(wait)
+        }
+    }
+
     /** Una dirección rechazada suele ser cosa del cliente que la dio o de un cifrado viejo: se cambian los dos. */
     private fun streamRejected(id: String) {
         streamClients.remove(id)?.let { InnerTubeXPlayer.markClientFailed(id, it) }
@@ -972,6 +999,10 @@ class DesktopPlayerConnection(
             } else if (fallbackEnabled && fadeSeconds == 0) 3_000L else fadeSeconds * 1000L
             val key = if (current != null && next != null) current.id to next.id else null
             val minTrackDurationOk = fallbackEnabled || activeAdhd != null || state.durationMs >= length * 3L
+
+            val mixPrepares = canPrepareCrossfade && length > 0 && minTrackDurationOk
+            // Sin duración aún no se sabe si habrá fundido: se espera, para no pedirla dos veces.
+            nextAhead.update(current?.id, state.bufferedFraction >= 1f && state.durationMs > 0L, next?.id?.takeUnless { mixPrepares })
 
             val playbackBusy = fading?.isActive == true || engine.isPlayingBridge
             if (!canPrepareCrossfade || length <= 0 || key == null || !state.playing || !minTrackDurationOk ||

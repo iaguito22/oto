@@ -178,4 +178,41 @@ class PlaybackRecoveryTest {
         val many = UnplayableTracks.MAX_SKIPS_IN_A_ROW + 1
         assertEquals(PlaybackNotice.noAudio(many), playbackResolveError(RuntimeException("boom"), songUnplayable = true, failures = many))
     }
+
+    /** Sin mezclas nadie preparaba la siguiente: se pedía al acabar la anterior, con su silencio. */
+    @Test fun sinMezclasLaSiguienteYaEstaBajada() = withPlayer { player, url, body, _ ->
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val prefs = player.javaClass.getDeclaredField("prefs").apply { isAccessible = true }.get(player) as Prefs
+        prefs.setRamSaver(true)
+        // El primer intento de la siguiente coge un corte: se repite solo mientras está puesta la primera.
+        player.resolveStream = { id, _ -> asked += id; if (id == "b" && asked.count { it == "b" } == 1) Result.failure(IOException("corte")) else Result.success(stream(url, body.size)) }
+        player.prepareTransfer(songs, 0, 0, false)
+        assertEquals("a", player.loaded().id)
+        val saved = File(OtoDirs.cacheDir, "audio/b.m4a")
+        while (saved.length() != body.size.toLong()) delay(20)
+        assertEquals("sigue la primera", "a", player.state.value.id)
+        assertEquals(listOf("a", "b", "b"), asked)
+        player.resolveStream = { id, _ -> asked += id; Result.failure(IOException("sin red")) }
+        player.next()
+        player.state.first { it.id == "b" && !it.buffering && it.durationMs > 0 && it.error == null }
+        assertEquals("no se vuelve a pedir", 1, asked.count { it == "a" })
+        assertEquals("no se vuelve a pedir", 2, asked.count { it == "b" })
+    }
+
+    @Test fun laSiguienteNoCompiteConLaQueSuena() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val running = java.util.concurrent.CopyOnWriteArraySet<String>()
+        val ahead = NextAhead(scope) { id -> running += id; try { awaitCancellation() } finally { running -= id } }
+        suspend fun settles(vararg ids: String) = withTimeout(5_000) { while (running != ids.toSet()) delay(5) }
+        ahead.update("a", loaded = false, next = "b"); delay(50); settles()
+        ahead.update("a", loaded = true, next = "b"); settles("b")
+        // Se saltó a ella a medio bajar: sigue, y la de detrás espera.
+        ahead.update("b", loaded = false, next = "c"); delay(50); settles("b")
+        ahead.update("b", loaded = true, next = "c"); settles("c")
+        // Otra canción sin cargar, o una mezcla que ya la prepara: se deja.
+        ahead.update("x", loaded = false, next = "y"); settles()
+        ahead.update("x", loaded = true, next = "y"); settles("y")
+        ahead.update("x", loaded = true, next = null); settles()
+        scope.cancel()
+    }
 }
