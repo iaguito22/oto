@@ -113,6 +113,20 @@ class EarlyStartTest {
         assertFalse(error.isCompleted)
     }
 
+    /** Lo bajado por adelantado contaba como recién llegado: parecía que faltaba un instante y se esperaba al archivo entero. */
+    @Test fun aHalfDownloadedSongStartsWithoutWaitingForTheRest() = runBlocking {
+        assumeTrue(canUseFfmpegPcm())
+        val f = audio("a.webm", "-c:a", "libopus", "-b:a", "128k")
+        val url = serve(f, 100_000)
+        val ahead = StreamedAudio.open(File(root, "cache/k.webm"), AudioAddress(url, emptyMap()), f.length(), 60_000)
+        withTimeout(20_000) { while (ahead.received < f.length() / 2) delay(20) }
+        play(f, url, "opus")
+        ahead.release()
+        position(200)
+        assertTrue("todavía bajando", engine.state.value.bufferedFraction < 1f)
+        assertFalse(error.isCompleted)
+    }
+
     @Test fun theEndOfAPipedSongIsTheEnd() = runBlocking {
         assumeTrue(canUseFfmpegPcm())
         val f = audio("a.webm", "-c:a", "libopus", "-b:a", "128k")

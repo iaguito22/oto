@@ -667,7 +667,8 @@ class DesktopAudioEngine(
             if (frac - _state.value.bufferedFraction >= .01f || frac > 0f && _state.value.bufferedFraction == 0f) _state.update { it.copy(bufferedFraction = frac) }
             // Un tramo de DJ rápido sin duración se elige con el análisis del archivo entero, salvo en uno largo.
             if (!ready && useFfmpegPcm && total > 0L && activeFile == target && playJob == null && (resolve == null || stream.isLong)) {
-                val elapsed = (System.nanoTime() - started) / 1_000_000
+                // Puede venir empezada ([NextAhead]): lo que ya había no ha llegado desde [started].
+                val elapsed = maxOf((System.nanoTime() - started) / 1_000_000, stream.spentMs)
                 val head = stream.available(0L)
                 val from = initialMs.coerceAtLeast(pausedPositionMs)
                 val playing = _state.value.playing

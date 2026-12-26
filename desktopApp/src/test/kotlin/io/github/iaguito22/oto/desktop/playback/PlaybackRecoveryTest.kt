@@ -199,6 +199,23 @@ class PlaybackRecoveryTest {
         assertEquals("no se vuelve a pedir", 2, asked.count { it == "b" })
     }
 
+    @Test fun saltarALaSiguienteAMedioBajarNoLaPideOtraVez() = withPlayer { player, url, body, _ ->
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val prefs = player.javaClass.getDeclaredField("prefs").apply { isAccessible = true }.get(player) as Prefs
+        prefs.setRamSaver(true)
+        val file = File(OtoDirs.filesDir, "b.wav").apply { writeBytes(body) }
+        AudioServer(file, 60_000).use { slow ->
+            player.resolveStream = { id, _ -> asked += id; Result.success(stream(if (id == "b") slow.url() else url, body.size)) }
+            player.prepareTransfer(songs, 0, 0, false)
+            assertEquals("a", player.loaded().id)
+            while (slow.sent.get() < 60_000) delay(10)
+            player.next()
+            player.state.first { it.id == "b" && !it.buffering && it.durationMs > 0 && it.error == null }
+            assertEquals("una sola petición", 1, asked.count { it == "b" })
+            assertEquals("y sigue por donde iba", listOf(0L), slow.froms.toList())
+        }
+    }
+
     @Test fun laSiguienteNoCompiteConLaQueSuena() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         val running = java.util.concurrent.CopyOnWriteArraySet<String>()

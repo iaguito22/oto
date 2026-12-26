@@ -262,6 +262,9 @@ class DesktopPlayerConnection(
                 return@withContext Result.success(AudioSource.Local(hit.file, hit.quality, hit.loudnessDb))
             }
         }
+        // La siguiente, a medio bajar: su dirección aún vale.
+        if (!fresh) aheadStream?.takeIf { it.id == id && it.tier == tier && System.nanoTime() - it.atNanos < AHEAD_STREAM_NANOS }
+            ?.let { return@withContext Result.success(AudioSource.Remote(it.stream)) }
         resolveStream(id, tier).fold(
             onSuccess = { stream ->
                 streamClients[id] = stream.client
@@ -284,6 +287,10 @@ class DesktopPlayerConnection(
 
     private val nextAhead = NextAhead(scope, ::fetchAhead)
 
+    private class AheadStream(val id: String, val tier: Tier, val stream: InnerTubeXPlayer.Stream, val atNanos: Long = System.nanoTime())
+    /** De dónde se está bajando la siguiente: si se salta a ella antes de que acabe, no se vuelve a pedir. */
+    @Volatile private var aheadStream: AheadStream? = null
+
     /** Deja [id] en la caché de audio, con los mismos reintentos que la que suena. De un audio largo, solo el principio. */
     private suspend fun fetchAhead(id: String) {
         var attempt = 0
@@ -291,6 +298,7 @@ class DesktopPlayerConnection(
             val tier = prefs.desktopStreamTier()
             val error = audioSource(id, tier).mapCatching { source ->
                 val stream = (source as? AudioSource.Remote)?.stream ?: return
+                if (aheadStream?.stream !== stream) aheadStream = AheadStream(id, tier, stream)
                 val target = File(File(OtoDirs.cacheDir, "audio"), audioFileName(tier.key(id), stream.quality.codec))
                 if (target.length() >= AudioCacheIndex.MIN_BYTES) return
                 val audio = StreamedAudio.open(target, AudioAddress(stream.url, stream.headers), stream.contentLength, songMs(id)) { renewed(id, tier, stream) }
@@ -311,6 +319,7 @@ class DesktopPlayerConnection(
 
     /** Una dirección rechazada suele ser cosa del cliente que la dio o de un cifrado viejo: se cambian los dos. */
     private fun streamRejected(id: String) {
+        if (aheadStream?.id == id) aheadStream = null
         streamClients.remove(id)?.let { InnerTubeXPlayer.markClientFailed(id, it) }
         scope.launch(Dispatchers.IO) {
             if (runCatching { InnerTubeXPlayer.refreshAfterStreamRejection() }.getOrDefault(false)) InnerTubeXPlayer.clearClientFailures()
@@ -4398,6 +4407,8 @@ class DesktopPlayerConnection(
         const val DROP_CUT_WAIT_EXTRA_MS = 4_000L
         /** Lo más pronto que se separan los stems de una mezcla (separar demasiado pronto arriesga un plan que cambie). */
         const val STEM_PREFETCH_MAX_LEAD_MS = 150_000L
+        /** Las direcciones de YouTube duran horas; con esto basta para saltar a la siguiente mientras baja. */
+        const val AHEAD_STREAM_NANOS = 5 * 60 * 1_000_000_000L
     }
 
     /** Lo que tarda B en sonar desde que se arranca (medido en cada corte en drop; ver [DropCutScript.resumeBAtMs]). */
