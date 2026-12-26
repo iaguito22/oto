@@ -6,6 +6,7 @@ import io.github.iaguito22.oto.dj.AdhdSegment
 import io.github.iaguito22.oto.dj.DjCrossfadeFallback
 import io.github.iaguito22.oto.dj.DjTransitionPlan
 import io.github.iaguito22.oto.dj.DjTransitionStyle
+import io.github.iaguito22.oto.dj.ChorusSafety
 import io.github.iaguito22.oto.dj.DjBridgeSpec
 import io.github.iaguito22.oto.dj.DjBridgeStyle
 import io.github.iaguito22.oto.dj.SongSections
@@ -395,6 +396,33 @@ class DesktopDjPlaybackTest {
             nextReady = true, adhdSegment = sampleSegment, plan = plan,
             outgoingSections = listOf(SongSection(100_000L, 130_000L, 1.0)),
         ))
+    }
+
+    /**
+     * El fundido sin plan (mezcla inteligente en «No», o el análisis no llegó) de una canción que acaba cantando el
+     * estribillo: se pedía, `performCrossfade` lo cancelaba y la siguiente se preparaba otra vez, cada ~150 ms hasta el
+     * final (16 vueltas y 31 FFmpeg en 2,5 s). Lo que se pide aquí tiene que poder empezar allí.
+     */
+    @Test
+    fun elFundidoSinPlanNoSePideMientrasSuenaElEstribillo() {
+        fun at(position: Long, sections: List<SongSection>, fadeSeconds: Int = 3) = DesktopTransitionPlanner.evaluate(
+            positionMs = position, durationMs = 200_000L, playing = true, buffering = false, configuredFadeSeconds = fadeSeconds,
+            ramSaver = false, crossfadeSupported = true, nextReady = true, adhdSegment = null, plan = null, outgoingSections = sections,
+        )
+        val untilTheEnd = listOf(SongSection(170_000L, 199_900L, repeat = 1.0))
+        val untilJustBefore = listOf(SongSection(170_000L, 198_000L, repeat = 1.0))
+        val verse = listOf(SongSection(170_000L, 199_900L, repeat = 0.0))
+        for (fade in listOf(3, 8, 12)) for (sections in listOf(untilTheEnd, untilJustBefore, verse, emptyList())) for (position in 185_000L until 200_000L step 50L) {
+            val rejected = !ChorusSafety.allowsLive(position, fade * 1000L, 1.0, sections)
+            val action = at(position, sections, fade)
+            if (rejected) assertEquals("a $position con $fade s", TransitionAction.None, action)
+            else assertEquals("a $position con $fade s", 200_000L - position <= fade * 1000L, action is TransitionAction.StartCrossfade)
+        }
+        assertEquals(TransitionAction.None, at(199_000L, untilTheEnd))
+        // En cuanto acaba el estribillo empieza, como antes; sin letra o en una estrofa, a los 3 s del final.
+        assertEquals(TransitionAction.StartCrossfade(3_000L), at(198_600L, untilJustBefore))
+        assertEquals(TransitionAction.StartCrossfade(3_000L), at(197_000L, verse))
+        assertEquals(TransitionAction.StartCrossfade(3_000L), at(197_000L, emptyList()))
     }
 
     /**

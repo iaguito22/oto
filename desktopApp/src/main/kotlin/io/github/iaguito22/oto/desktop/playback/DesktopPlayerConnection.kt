@@ -2233,12 +2233,14 @@ class DesktopPlayerConnection(
             isSafe = {
                 // Lock acquisition and metadata preparation are complete. No suspension follows this check.
                 val latestSections = sectionsOf(next.currentId)
+                // La posición del estado va hasta 0,4 s por detrás (1,5 en la bandeja) y aún caía en un estribillo ya acabado.
+                val positionMs = old.currentPositionMs()
                 engine === old && currentIndex == originalIndex && old.state.value.playing &&
                     nextMixIndex() == nextIndex && songQueue.getOrNull(nextIndex)?.id == song.id && dj === activeDj &&
                     // En el corte en drop A ya está cortada (el plan ya protegió su estribillo): aquí solo la cola.
                     (simple || dropCut != null || ((plan == null || ChorusSafety.allows(plan, latestSections, sectionsOf(song.id))) &&
-                        (if (plan != null) DesktopTransitionPlanner.liveSafe(plan, old.state.value.positionMs, latestSections)
-                        else ChorusSafety.allowsLive(old.state.value.positionMs, length, 1.0, latestSections))))
+                        (if (plan != null) DesktopTransitionPlanner.liveSafe(plan, positionMs, latestSections)
+                        else ChorusSafety.allowsLive(positionMs, length, 1.0, latestSections))))
             },
             commit = { resolvedNextSeg ->
                 recordBridgeStyle(plan?.bridgeSpec?.style)
