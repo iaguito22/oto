@@ -214,7 +214,7 @@ class LibraryReplicaTest {
         } finally {scope.cancel(); dir.deleteRecursively()}
     }
 
-    /** Android y el PC nunca dan el mismo resumen: sin recordar el último unido, el PC lo pedía todo con cada estado. */
+    /** Un Oto anterior de Android nunca da el mismo resumen: sin recordar el último unido, el PC lo pedía todo con cada estado. */
     @Test fun aDigestAlreadyMergedIsNotAskedAgainUntilItChanges()=runBlocking {
         val dir=Files.createTempDirectory("oto-replica-pull").toFile()
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -299,7 +299,7 @@ class LibraryReplicaTest {
             assertEquals(listOf(true,false),calls)
             assertEquals(listOf("1"),here.prefs.linkedLibrarySnapshot().likes.map{it.id})
             assertEquals(d1,here.replica.digest())
-            // Si el resumen sigue distinto incluso tras la completa (p. ej. escape \/ de Android),
+            // Si el resumen sigue distinto incluso tras la completa (p. ej. escape \/ de un Android anterior),
             // también para tras una sola vuelta atrás.
             other.prefs.setLiked(two,true)
             calls.clear()
@@ -338,4 +338,43 @@ class LibraryReplicaTest {
         } finally {scope.cancel(); dir.deleteRecursively()}
     }
 
+    /** Si deja de coincidir con el org.json del escritorio, un Oto Desktop anterior pediría la biblioteca sin parar. */
+    @Test fun textIsEscapedLikeThePublishedDesktop() {
+        fun mine(s: String)=buildString { quoteJson(s) }
+        for (c in Char.MIN_VALUE..Char.MAX_VALUE) for (s in listOf("$c","<$c","a${c}/b","$c$c")) if (mine(s)!=JSONObject.quote(s)) fail("U+%04x".format(c.code))
+        repeat(2000) { val t=Random(it).text(); assertEquals(JSONObject.quote(t),mine(t)) }
+    }
+
+    /** El mismo contenido y el mismo resumen que comprueba `AndroidReplicaTest` con el org.json de Android. */
+    @Test fun digestIsTheOneAndroidGets()=runBlocking {
+        withTestPrefs("oto-replica-shared") {
+            val replica=LibraryReplica(prefs(),File(dir,"r.json"))
+            replica.merge(JSONObject(SHARED_RECORDS))
+            assertEquals(publishedDigest(replica.export()),replica.digest())
+            assertEquals(SHARED_DIGEST,replica.digest())
+        }
+    }
+
+    /** Un Oto anterior de Android escribía `Rock\/Pop` y `80’s` en la clave: para el PC era otro registro y la carpeta volvía. */
+    @Test fun aFolderWithASlashFromAnOlderAndroidStaysDeleted()=runBlocking {
+        fun android(o: JSONObject)=JSONObject().also { out -> o.keySet().forEach { k -> out.put(JSONArray(k).let { a -> a.joinToString(",","[","]") { "\""+it.toString().replace("/","\\/")+"\"" } },o.get(k)) } }
+        for (name in listOf("Rock/Pop","80’s","Normal")) withTestPrefs("oto-replica-slash") {
+            val pc=prefs("pc");val phone=prefs("phone")
+            val rpc=LibraryReplica(pc,File(dir,"pc.json"));var rphone=LibraryReplica(phone,File(dir,"phone.json"))
+            phone.createFolder(name);rpc.merge(wire(android(rphone.export())))
+            assertEquals(setOf(name),pc.folders.first())
+            // El archivo que dejó la versión anterior se lee con la clave de ahora.
+            val file=File(dir,"phone.json");val saved=JSONObject(file.readText())
+            file.writeText(saved.put("entries",android(saved.getJSONObject("entries"))).toString())
+            rphone=LibraryReplica(phone,file);assertEquals(rpc.digest(),rphone.digest())
+            pc.ungroup(name);rphone.merge(wire(rpc.export()));rpc.merge(wire(rphone.export()))
+            assertEquals(name,emptySet<String>(),phone.folders.first());assertEquals(name,emptySet<String>(),pc.folders.first())
+            assertEquals(rpc.digest(),rphone.digest())
+        }
+    }
+
+    private companion object {
+        const val SHARED_RECORDS = """{"[\"folders\",\"Rock/Pop\"]":{"t":5,"d":"pc","v":true},"[\"folders\",\"80\\u2019s\"]":{"t":6,"d":"pc","v":true},"[\"liked\",\"a\"]":{"t":7,"d":"pc","v":{"id":"a","title":"Uno / dos – “tres” </b>","artist":"Ñu","artwork":"https://lh3.googleusercontent.com/a=w544-h544"}}}"""
+        const val SHARED_DIGEST = "d809a8e1c1d529a826b69ffd1581301410865c9ae3ef24d8b2b2998b044637c4"
+    }
 }

@@ -21,6 +21,33 @@ import java.util.UUID
 
 data class LinkedLibraryState(val lists: List<LocalPlaylist>, val likes: List<Heard>, val folders: Set<String>, val pinned: Set<String>, val flipped: Set<String>, val likeChanges: Map<String, LikeChange> = emptyMap(), val deletedLists: Set<String> = emptySet())
 
+/**
+ * [s] entre comillas, igual en Android y en el PC: `JSONObject.quote` escapa distinto en cada uno (`\/`, `’`), y con él ni
+ * el resumen ni las claves de los mismos datos coincidían nunca. Es, byte a byte, lo que escribe el org.json del PC, para
+ * coincidir también con versiones anteriores de Oto Desktop.
+ */
+internal fun StringBuilder.quoteJson(s: String) {
+    append('"')
+    var from = 0
+    for (i in s.indices) {
+        val c = s[i]
+        val escaped = when {
+            c == '"' -> "\\\""
+            c == '\\' -> "\\\\"
+            c == '/' -> if (i > 0 && s[i - 1] == '<') "\\/" else continue
+            c == '\b' -> "\\b"
+            c == '\t' -> "\\t"
+            c == '\n' -> "\\n"
+            c == '\u000c' -> "\\f"
+            c == '\r' -> "\\r"
+            c < ' ' || c in '\u0080'..'\u009f' || c in '\u2000'..'\u20ff' -> "\\u" + c.code.toString(16).padStart(4, '0')
+            else -> continue
+        }
+        append(s, from, i).append(escaped); from = i + 1
+    }
+    append(s, from, s.length).append('"')
+}
+
 /** Registros por campo y por canción: dos adiciones simultáneas no se sobrescriben. */
 class LibraryReplica(private val prefs: Prefs, private val file: File) {
     private val lock = Mutex()
@@ -63,6 +90,13 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         val ent = parsed.optJSONObject("entries")
         var maxT = 0L
         if (ent != null) {
+            // Android guardaba algunas claves con otro escape: se pasan a la común, y de dos iguales queda la más nueva.
+            for (raw in ent.keys().asSequence().filter { commonKey(it) != it }.toList()) {
+                val k = commonKey(raw); val record = ent.getJSONObject(raw); val old = ent.optJSONObject(k)
+                ent.remove(raw)
+                if (old == null || newer(record, old)) ent.put(k, record)
+                needsPersist = true
+            }
             val it = ent.keys()
             while (it.hasNext()) {
                 val k = it.next()
@@ -74,6 +108,9 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
         clock = maxT
         loaded = true
     }
+
+    private fun newer(a: JSONObject, b: JSONObject): Boolean =
+        a.getLong("t") > b.getLong("t") || (a.getLong("t") == b.getLong("t") && a.getString("d") > b.getString("d"))
 
     private fun setEntry(k: String, record: JSONObject) {
         entries.put(k, record); sortedKeys.add(k)
@@ -100,13 +137,24 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     private fun key(a: String, b: String): String =
         buildString(a.length + b.length + 8) {
-            append('[').append(JSONObject.quote(a)).append(',').append(JSONObject.quote(b)).append(']')
+            append('['); quoteJson(a); append(','); quoteJson(b); append(']')
         }
 
     private fun key(a: String, b: String, c: String): String =
         buildString(a.length + b.length + c.length + 12) {
-            append('[').append(JSONObject.quote(a)).append(',').append(JSONObject.quote(b)).append(',').append(JSONObject.quote(c)).append(']')
+            append('['); quoteJson(a); append(','); quoteJson(b); append(','); quoteJson(c); append(']')
         }
+
+    /** La clave como la escribe [key]: un Oto anterior de Android manda `Rock\/Pop` y para el PC era otro registro. */
+    private fun commonKey(raw: String): String {
+        if (raw.none { it == '\\' || it in '\u0080'..'\u009f' || it in '\u2000'..'\u20ff' }) return raw
+        val parts = JSONArray(raw)
+        return buildString(raw.length) {
+            append('[')
+            for (i in 0 until parts.length()) { if (i > 0) append(','); quoteJson(parts.getString(i)) }
+            append(']')
+        }
+    }
 
     private lateinit var observed: LinkedLibraryState
 
@@ -234,30 +282,9 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
             }
         }
 
-        /** Lo mismo que [JSONObject.quote], que es lento y distinto en Android: solo se le pide si hay algo raro que escapar. */
-        private fun quote(s: String) {
-            val start = buf.length
-            buf.append('"')
-            var from = 0
-            for (i in s.indices) {
-                val c = s[i]
-                if (c == '/' && (i == 0 || s[i - 1] != '<')) {
-                    if (SLASH.length > 1) { buf.append(s, from, i).append(SLASH); from = i + 1 }
-                } else if (c == '"' || c == '\\') { // Todas las claves llevan comillas.
-                    buf.append(s, from, i).append('\\'); from = i
-                } else if (c < ' ' || c == '/' || c in '\u007f'..'\u009f' || c in '\u2000'..'\u20ff') {
-                    buf.setLength(start); buf.append(JSONObject.quote(s))
-                    return
-                }
-            }
-            buf.append(s, from, s.length).append('"')
-        }
+        private fun quote(s: String) = buf.quoteJson(s)
 
-        private companion object {
-            const val CHUNK = 8192
-            /** Android escapa todas las barras; el org.json del escritorio, solo la de `</`. */
-            val SLASH: String = JSONObject.quote("/").removeSurrounding("\"")
-        }
+        private companion object { const val CHUNK = 8192 }
     }
 
     /** Los registros, y su resumen de paso: es la misma pasada para guardarlos y para compararlos. */
@@ -422,8 +449,7 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
 
     /**
      * Una suma por cubo de los registros de aquí. Entran la clave, la fecha y el autor, que es lo que decide [merge]: un
-     * registro que coincide en los tres no cambia nada al recibirlo. El valor no entra porque Android y el PC lo escriben
-     * distinto (`\/`), y por eso su resumen nunca coincide aunque tengan lo mismo.
+     * registro que coincide en los tres no cambia nada al recibirlo.
      */
     private fun bucketSums(count: Int): LongArray {
         val sums = LongArray(count)
@@ -515,8 +541,9 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                 unapplied = true
                 val rKeys = remote.keys()
                 while (rKeys.hasNext()) {
-                    val k = rKeys.next()
-                    val incoming = remote.getJSONObject(k)
+                    val raw = rKeys.next()
+                    val k = commonKey(raw)
+                    val incoming = remote.getJSONObject(raw)
                     val old = ent.optJSONObject(k)
                     if (old != null && old.optString("d") != incoming.optString("d")) {
                         val field = when {
@@ -539,11 +566,8 @@ class LibraryReplica(private val prefs: Prefs, private val file: File) {
                             noticeMutable.value = note; records.put("notice", note); needsPersist = true
                         }
                     }
-                    val incT = incoming.getLong("t")
-                    if (old == null || incT > old.getLong("t") || (incT == old.getLong("t") && incoming.getString("d") > old.getString("d"))) {
-                        setEntry(k, incoming)
-                    }
-                    clock = maxOf(clock, incT)
+                    if (old == null || newer(incoming, old)) setEntry(k, incoming)
+                    clock = maxOf(clock, incoming.getLong("t"))
                 }
                 val result = materialize()
                 fun get(kind: String, id: String) = result.opt(key(kind, id))?.takeUnless { it == JSONObject.NULL }
