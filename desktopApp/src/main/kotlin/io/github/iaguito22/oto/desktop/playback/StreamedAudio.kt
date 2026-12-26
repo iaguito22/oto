@@ -68,6 +68,10 @@ internal class StreamedAudio private constructor(
         private set
     @Volatile var received = 0L
         private set
+    @Volatile private var spentNanos = 0L
+    @Volatile private var fetchingSince = 0L
+    /** Lo que ha costado bajar lo que hay, sin contar los ratos parada: con esto se sabe a qué ritmo llega. */
+    val spentMs: Long get() = (spentNanos + (fetchingSince.takeIf { it != 0L }?.let { System.nanoTime() - it } ?: 0L)) / 1_000_000
     /** Entero y en [target]. */
     @Volatile var complete = false
         private set
@@ -219,6 +223,8 @@ internal class StreamedAudio private constructor(
             setRequestProperty("Range", "bytes=$from-${to - 1}")
         }
         connection = conn
+        val since = System.nanoTime()
+        fetchingSince = since
         var reusable = false
         try {
             val code = conn.responseCode
@@ -261,6 +267,8 @@ internal class StreamedAudio private constructor(
             }
             reusable = true
         } finally {
+            spentNanos += System.nanoTime() - since
+            fetchingSince = 0L
             connection = null
             // Leída hasta el final, la conexión sirve para el trozo siguiente: abrir otra cuesta una ida y vuelta o tres.
             if (!reusable) conn.disconnect()

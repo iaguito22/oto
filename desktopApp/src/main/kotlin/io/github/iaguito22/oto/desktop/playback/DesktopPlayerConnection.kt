@@ -262,6 +262,9 @@ class DesktopPlayerConnection(
                 return@withContext Result.success(AudioSource.Local(hit.file, hit.quality, hit.loudnessDb))
             }
         }
+        // La siguiente, a medio bajar: su dirección aún vale.
+        if (!fresh) aheadStream?.takeIf { it.id == id && it.tier == tier && System.nanoTime() - it.atNanos < AHEAD_STREAM_NANOS }
+            ?.let { return@withContext Result.success(AudioSource.Remote(it.stream)) }
         resolveStream(id, tier).fold(
             onSuccess = { stream ->
                 streamClients[id] = stream.client
@@ -282,8 +285,41 @@ class DesktopPlayerConnection(
             AudioAddress(it.url, it.headers)
         }
 
+    private val nextAhead = NextAhead(scope, ::fetchAhead)
+
+    private class AheadStream(val id: String, val tier: Tier, val stream: InnerTubeXPlayer.Stream, val atNanos: Long = System.nanoTime())
+    /** De dónde se está bajando la siguiente: si se salta a ella antes de que acabe, no se vuelve a pedir. */
+    @Volatile private var aheadStream: AheadStream? = null
+
+    /** Deja [id] en la caché de audio, con los mismos reintentos que la que suena. De un audio largo, solo el principio. */
+    private suspend fun fetchAhead(id: String) {
+        var attempt = 0
+        while (true) {
+            val tier = prefs.desktopStreamTier()
+            val error = audioSource(id, tier).mapCatching { source ->
+                val stream = (source as? AudioSource.Remote)?.stream ?: return
+                if (aheadStream?.stream !== stream) aheadStream = AheadStream(id, tier, stream)
+                val target = File(File(OtoDirs.cacheDir, "audio"), audioFileName(tier.key(id), stream.quality.codec))
+                if (target.length() >= AudioCacheIndex.MIN_BYTES) return
+                val audio = StreamedAudio.open(target, AudioAddress(stream.url, stream.headers), stream.contentLength, songMs(id)) { renewed(id, tier, stream) }
+                try {
+                    while (!audio.complete) { audio.failure?.let { throw it }; delay(250) }
+                } finally {
+                    audio.release()
+                }
+            }.exceptionOrNull() ?: return
+            currentCoroutineContext().ensureActive()
+            val failure = PlaybackRecovery.classify(error)
+            if (failure == PlaybackRecovery.Failure.Song) unplayable += id
+            if (failure == PlaybackRecovery.Failure.Rejected) streamRejected(id)
+            val wait = recoveryWaitMs(failure, ++attempt) ?: return
+            PlaybackRecovery.await(wait)
+        }
+    }
+
     /** Una dirección rechazada suele ser cosa del cliente que la dio o de un cifrado viejo: se cambian los dos. */
     private fun streamRejected(id: String) {
+        if (aheadStream?.id == id) aheadStream = null
         streamClients.remove(id)?.let { InnerTubeXPlayer.markClientFailed(id, it) }
         scope.launch(Dispatchers.IO) {
             if (runCatching { InnerTubeXPlayer.refreshAfterStreamRejection() }.getOrDefault(false)) InnerTubeXPlayer.clearClientFailures()
@@ -972,6 +1008,10 @@ class DesktopPlayerConnection(
             } else if (fallbackEnabled && fadeSeconds == 0) 3_000L else fadeSeconds * 1000L
             val key = if (current != null && next != null) current.id to next.id else null
             val minTrackDurationOk = fallbackEnabled || activeAdhd != null || state.durationMs >= length * 3L
+
+            val mixPrepares = canPrepareCrossfade && length > 0 && minTrackDurationOk
+            // Sin duración aún no se sabe si habrá fundido: se espera, para no pedirla dos veces.
+            nextAhead.update(current?.id, state.bufferedFraction >= 1f && state.durationMs > 0L, next?.id?.takeUnless { mixPrepares })
 
             val playbackBusy = fading?.isActive == true || engine.isPlayingBridge
             if (!canPrepareCrossfade || length <= 0 || key == null || !state.playing || !minTrackDurationOk ||
@@ -4367,6 +4407,8 @@ class DesktopPlayerConnection(
         const val DROP_CUT_WAIT_EXTRA_MS = 4_000L
         /** Lo más pronto que se separan los stems de una mezcla (separar demasiado pronto arriesga un plan que cambie). */
         const val STEM_PREFETCH_MAX_LEAD_MS = 150_000L
+        /** Las direcciones de YouTube duran horas; con esto basta para saltar a la siguiente mientras baja. */
+        const val AHEAD_STREAM_NANOS = 5 * 60 * 1_000_000_000L
     }
 
     /** Lo que tarda B en sonar desde que se arranca (medido en cada corte en drop; ver [DropCutScript.resumeBAtMs]). */

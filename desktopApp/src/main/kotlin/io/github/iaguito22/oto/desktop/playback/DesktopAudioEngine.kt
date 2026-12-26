@@ -42,6 +42,10 @@ internal val PCM_FORMAT = AudioFormat(48000f, 16, 2, true, false)
 // Remuestreo polifásico SoX/SWR de alta precisión antes de entregar muestras IEEE Float32 al motor.
 internal const val FFMPEG_RESAMPLE_FILTER = "aresample=48000:filter_size=64:phase_shift=12:cutoff=0.97"
 
+/** El nombre de una canción en la caché de audio. */
+internal fun audioFileName(cacheKey: String, codec: String): String =
+    "$cacheKey." + if (codec.contains("opus", ignoreCase = true) || codec.contains("webm", ignoreCase = true)) "webm" else "m4a"
+
 /**
  * Busca igual que `ffmpegSliceCommand`, con el que se renderizan los puentes: salto grueso antes de `-i` y ajuste
  * exacto decodificando. Con un único `-ss` de entrada, A y B podían llegar al empalme con otro origen de tiempo
@@ -583,8 +587,7 @@ class DesktopAudioEngine(
             bufferedFraction = 0f,
         )
 
-        val ext = if (codec.contains("opus", ignoreCase = true) || codec.contains("webm", ignoreCase = true)) "webm" else "m4a"
-        val targetFile = File(cacheDir, "$cacheKey.$ext")
+        val targetFile = File(cacheDir, audioFileName(cacheKey, codec))
         activeFile = targetFile
 
         downloadJob = scope.launch(Dispatchers.IO) {
@@ -664,7 +667,8 @@ class DesktopAudioEngine(
             if (frac - _state.value.bufferedFraction >= .01f || frac > 0f && _state.value.bufferedFraction == 0f) _state.update { it.copy(bufferedFraction = frac) }
             // Un tramo de DJ rápido sin duración se elige con el análisis del archivo entero, salvo en uno largo.
             if (!ready && useFfmpegPcm && total > 0L && activeFile == target && playJob == null && (resolve == null || stream.isLong)) {
-                val elapsed = (System.nanoTime() - started) / 1_000_000
+                // Puede venir empezada ([NextAhead]): lo que ya había no ha llegado desde [started].
+                val elapsed = maxOf((System.nanoTime() - started) / 1_000_000, stream.spentMs)
                 val head = stream.available(0L)
                 val from = initialMs.coerceAtLeast(pausedPositionMs)
                 val playing = _state.value.playing
